@@ -2,12 +2,14 @@
 //! `configurationDone` by itself, in the order real adapters use (`Order`), and hands every message it receives
 //! to the test, which answers the rest and can send events and reverse requests of its own.
 
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use tokio::io::{AsyncWriteExt, BufReader};
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::net::UnixStream;
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 
 use crate::lsp::client::Conn;
@@ -87,7 +89,23 @@ pub struct FakeAdapter {
 pub fn connect(capabilities: Value, order: Order) -> (Conn, FakeAdapter) {
     let (client_end, adapter_end) = tokio::io::duplex(64 * 1024);
     let (client_read, client_write) = tokio::io::split(client_end);
-    let (adapter_read, mut adapter_write) = tokio::io::split(adapter_end);
+    let (adapter_read, adapter_write) = tokio::io::split(adapter_end);
+    let adapter = serve(adapter_read, adapter_write, capabilities, order);
+    (Conn { reader: Box::new(client_read), writer: Box::new(client_write), child: None }, adapter)
+}
+
+/// The same adapter as [`connect`], dialling the unix socket at `path` as a `client-addr` adapter does.
+pub async fn dial(path: &Path, capabilities: Value, order: Order) -> FakeAdapter {
+    let stream = UnixStream::connect(path).await.expect("the socket is listening");
+    let (read, write) = stream.into_split();
+    serve(read, write, capabilities, order)
+}
+
+fn serve<R, W>(adapter_read: R, mut adapter_write: W, capabilities: Value, order: Order) -> FakeAdapter
+where
+    R: AsyncRead + Send + Unpin + 'static,
+    W: AsyncWrite + Send + Unpin + 'static,
+{
     let (seen, from_client) = mpsc::unbounded_channel();
     let (out, mut outbox) = mpsc::unbounded_channel();
     let wire = Wire { out, seq: Arc::new(AtomicI64::new(1)) };
@@ -154,7 +172,7 @@ pub fn connect(capabilities: Value, order: Order) -> (Conn, FakeAdapter) {
             }
         }
     });
-    (Conn { reader: Box::new(client_read), writer: Box::new(client_write), child: None }, FakeAdapter { from_client, wire })
+    FakeAdapter { from_client, wire }
 }
 
 impl FakeAdapter {

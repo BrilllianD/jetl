@@ -3,13 +3,18 @@
 //! frames, child exit and a tick. `Group` makes every way out of it kill the process group; EOF in particular
 //! has no `Action::Kill`. A panic in it also reports the end (`Driver`'s `Drop`).
 
+use std::ffi::OsString;
+use std::fs::DirBuilder;
 use std::future::Future;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::net::UnixListener;
 use tokio::process::Child;
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use tokio::task::JoinHandle;
@@ -98,6 +103,124 @@ impl Drop for DapClient {
     fn drop(&mut self) {
         kill_group(self.pid.swap(0, Ordering::SeqCst));
     }
+}
+
+/// The longest socket path jetl binds, in bytes: Linux `sun_path` holds 108 with its NUL, macOS 104.
+pub const MAX_SOCKET_PATH: usize = 100;
+
+/// How many times a taken directory name is replaced by a new one.
+const SOCKET_DIR_TRIES: u32 = 8;
+
+/// A private directory (mode 0700) holding the debug socket. Dropping it removes the directory and the socket in it.
+#[derive(Debug)]
+pub struct SocketDir {
+    dir: PathBuf,
+}
+
+impl SocketDir {
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    pub fn socket(&self) -> PathBuf {
+        self.dir.join("sock")
+    }
+}
+
+impl Drop for SocketDir {
+    fn drop(&mut self) {
+        if let Err(e) = std::fs::remove_dir_all(&self.dir)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::debug!("removing {}: {e}", self.dir.display());
+        }
+    }
+}
+
+/// Where a socket directory may go, best first: the runtime dir when set and absolute, then the temp dir.
+fn socket_bases(runtime_dir: Option<OsString>) -> Vec<PathBuf> {
+    let runtime = runtime_dir.map(PathBuf::from).filter(|p| p.is_absolute());
+    runtime.into_iter().chain(std::iter::once(std::env::temp_dir())).collect()
+}
+
+fn socket_dir_name() -> String {
+    static COUNTER: AtomicU32 = AtomicU32::new(0);
+    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
+    format!("jetl-dap-{}-{}-{nanos:x}", std::process::id(), COUNTER.fetch_add(1, Ordering::Relaxed))
+}
+
+/// Make a fresh 0700 directory under the first of `bases` where the socket path fits [`MAX_SOCKET_PATH`], and listen on
+/// `<dir>/sock`. The exclusive `mkdir` fails on an existing file or link, so a planted name is never reused.
+/// Must run inside the runtime.
+pub fn listen_in(bases: &[PathBuf]) -> std::io::Result<(UnixListener, SocketDir)> {
+    let mut last = None;
+    for base in bases {
+        let mut taken = 0;
+        loop {
+            let dir = base.join(socket_dir_name());
+            let sock = dir.join("sock");
+            let fits = sock.to_str().is_some_and(|s| s.len() <= MAX_SOCKET_PATH);
+            last = Some(sock.clone());
+            if !fits {
+                break;
+            }
+            match DirBuilder::new().mode(0o700).create(&dir) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && taken < SOCKET_DIR_TRIES => {
+                    taken += 1;
+                    continue;
+                }
+                Err(e) => return Err(e),
+            }
+            // From here the guard removes the directory on every way out, a bind error included.
+            let guard = SocketDir { dir };
+            // The umask may have cut the mode `mkdir` was given, never widened it; set it as meant.
+            std::fs::set_permissions(guard.dir(), std::fs::Permissions::from_mode(0o700))?;
+            let listener = UnixListener::bind(&sock)?;
+            return Ok((listener, guard));
+        }
+    }
+    let shown = last.map(|p| p.display().to_string()).unwrap_or_default();
+    Err(std::io::Error::other(format!("no directory for the debug socket: {shown} is too long or not UTF-8")))
+}
+
+/// [`listen_in`] under `$XDG_RUNTIME_DIR`, else the temp dir.
+pub fn listen_local() -> std::io::Result<(UnixListener, SocketDir)> {
+    listen_in(&socket_bases(std::env::var_os("XDG_RUNTIME_DIR")))
+}
+
+/// A [`Conn`] for an adapter that dials `listener` (`client-addr`) instead of speaking on its stdio. The adapter is
+/// not there yet, so the connection comes later: a task accepts one connection within `wait` and copies bytes
+/// between it and one end of a `duplex`, whose other end is the `Conn` the driver reads and writes at once.
+/// One connection only: the listener and the directory go as soon as it is accepted.
+///
+/// The task ends when the connection closes either way, when `accept` fails and when `wait` runs out (`on_timeout` runs
+/// first, once). Ending drops the task's end of the `duplex`, which the driver reads as EOF: the session ends
+/// as when an adapter exits, and the driver's `Group` kills the process group; this task does not kill. The listener and
+/// the directory live in the task, so the runtime's shutdown removes the directory too.
+pub fn accept_conn(
+    listener: UnixListener,
+    dir: SocketDir,
+    child: Option<Child>,
+    wait: Duration,
+    on_timeout: impl FnOnce() + Send + 'static,
+) -> Conn {
+    let (client_end, mut bridge_end) = tokio::io::duplex(64 * 1024);
+    tokio::spawn(async move {
+        match tokio::time::timeout(wait, listener.accept()).await {
+            Ok(Ok((mut stream, _))) => {
+                drop(listener);
+                drop(dir);
+                if let Err(e) = tokio::io::copy_bidirectional(&mut stream, &mut bridge_end).await {
+                    tracing::debug!("debug socket bridge: {e}");
+                }
+            }
+            Ok(Err(e)) => tracing::warn!("accepting the debug adapter: {e}"),
+            Err(_) => on_timeout(),
+        }
+    });
+    let (reader, writer) = tokio::io::split(client_end);
+    Conn { reader: Box::new(reader), writer: Box::new(writer), child }
 }
 
 /// Everything the loop acts on between awaits. `feed` and `apply` are synchronous on purpose: `emit` is not
@@ -445,6 +568,113 @@ mod tests {
             assert_eq!(bodies.last(), Some(&DapBody::Ended { reason: String::new() }), "{order:?}");
             adapter.closed().await;
         }
+    }
+
+    /// A test's own base directory for socket directories; the test removes it.
+    fn socket_base(name: &str) -> PathBuf {
+        let base = std::env::temp_dir().join(format!("jetl-test-dap-sock-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        base
+    }
+
+    #[tokio::test]
+    async fn a_socket_session_runs_in_every_order() {
+        for order in fake::ORDERS {
+            let (listener, dir) = listen_local().unwrap();
+            let path = dir.socket();
+            let conn = accept_conn(listener, dir, None, Duration::from_secs(5), || panic!("the adapter dials at once"));
+            let (emit, mut rx) = collector();
+            let client = DapClient::start(spec(&[("/a.c", &[2, 4]), ("/b.c", &[0])]), conn, emit);
+            let mut adapter = fake::dial(&path, caps(), order).await;
+
+            let seen = answer_configuration(&mut adapter).await;
+            assert_eq!(
+                commands(&seen),
+                ["initialize", "launch", "setBreakpoints", "setBreakpoints", "setExceptionBreakpoints", "configurationDone"],
+                "{order:?}"
+            );
+            let mut bodies = Vec::new();
+            let is_bps = |b: &DapBody| matches!(b, DapBody::Breakpoints { .. });
+            while !(bodies.contains(&DapBody::Phase(Phase::Running)) && bodies.iter().filter(|b| is_bps(b)).count() == 2) {
+                bodies.push(next_body(&mut rx).await);
+            }
+            assert!(matches!(bodies[0], DapBody::Started { .. }), "{order:?}");
+
+            client.send(Command::Stop);
+            let terminate = adapter.recv("terminate").await;
+            adapter.respond(&terminate, Value::Null);
+            adapter.event("terminated", Value::Null);
+            let disconnect = adapter.recv("disconnect").await;
+            adapter.respond(&disconnect, Value::Null);
+            bodies.extend(rest(&mut rx).await);
+
+            let phases: Vec<Phase> = bodies.iter().filter_map(|b| if let DapBody::Phase(p) = b { Some(*p) } else { None }).collect();
+            assert_eq!(phases, [Phase::Starting, Phase::Running, Phase::Stopping, Phase::Ended], "{order:?}");
+            assert!(!bodies.iter().any(|b| matches!(b, DapBody::Error(_))), "{order:?}: {bodies:?}");
+            assert_eq!(bodies.last(), Some(&DapBody::Ended { reason: String::new() }), "{order:?}");
+            adapter.closed().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn the_socket_dir_is_private_and_goes_after_the_accept() {
+        let base = socket_base("private");
+        let (listener, dir) = listen_in(std::slice::from_ref(&base)).unwrap();
+        let (path, dir_path) = (dir.socket(), dir.dir().to_path_buf());
+        assert_eq!(dir_path.parent(), Some(base.as_path()));
+        assert_eq!(std::fs::metadata(&dir_path).unwrap().permissions().mode() & 0o777, 0o700);
+        assert_eq!(path, dir_path.join("sock"));
+        assert!(path.exists());
+
+        let conn = accept_conn(listener, dir, None, Duration::from_secs(5), || panic!("the adapter dials at once"));
+        let (emit, _rx) = collector();
+        let _client = DapClient::start(spec(&[]), conn, emit);
+        let mut adapter = fake::dial(&path, caps(), Order::LaunchDeferred).await;
+        adapter.recv("initialize").await;
+        assert!(!dir_path.exists(), "the directory goes at the accept");
+        assert!(tokio::net::UnixStream::connect(&path).await.is_err(), "a second connection finds nothing");
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[tokio::test]
+    async fn nobody_dialing_ends_the_session_after_the_wait() {
+        let base = socket_base("nobody");
+        let (listener, dir) = listen_in(std::slice::from_ref(&base)).unwrap();
+        let dir_path = dir.dir().to_path_buf();
+        let timed_out = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = Arc::clone(&timed_out);
+        let conn = accept_conn(listener, dir, None, Duration::from_millis(200), move || flag.store(true, Ordering::SeqCst));
+        let (emit, mut rx) = collector();
+        let _client = DapClient::start(spec(&[]), conn, emit);
+        let bodies = tokio::time::timeout(Duration::from_secs(2), rest(&mut rx)).await.expect("the session ends well before INIT_TIMEOUT");
+        assert_eq!(bodies.last(), Some(&DapBody::Ended { reason: "adapter exited".into() }), "{bodies:?}");
+        assert!(timed_out.load(Ordering::SeqCst));
+        assert!(!dir_path.exists(), "the directory goes after the wait");
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_too_long_base_falls_back() {
+        let short = socket_base("fallback");
+        let long = PathBuf::from(format!("/tmp/{}", "a".repeat(115)));
+        assert_eq!(long.as_os_str().len(), 120);
+        let (_listener, dir) = listen_in(&[long.clone(), short.clone()]).unwrap();
+        assert_eq!(dir.dir().parent(), Some(short.as_path()));
+        let err = listen_in(std::slice::from_ref(&long)).unwrap_err();
+        assert!(err.to_string().starts_with("no directory for the debug socket:"), "{err}");
+        assert!(!long.exists(), "nothing is created under a base that is too long");
+        drop(dir);
+        std::fs::remove_dir_all(&short).unwrap();
+    }
+
+    #[test]
+    fn socket_bases_prefer_the_runtime_dir() {
+        let tmp = std::env::temp_dir();
+        assert_eq!(socket_bases(Some("/run/user/1".into())), [PathBuf::from("/run/user/1"), tmp.clone()]);
+        assert_eq!(socket_bases(None), std::slice::from_ref(&tmp));
+        assert_eq!(socket_bases(Some("".into())), std::slice::from_ref(&tmp));
+        assert_eq!(socket_bases(Some("rel".into())), std::slice::from_ref(&tmp));
     }
 
     #[tokio::test]
