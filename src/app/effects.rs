@@ -39,6 +39,10 @@ impl App {
                     // A deleted file saved again with its last snapshot's
                     // text stores nothing, yet its project view row is back.
                     self.history_files_changed(&p);
+                    // The watcher reports jetl's own writes too; without one the save is the change.
+                    if self.watcher.is_none() {
+                        self.coverage_fs_changed(std::slice::from_ref(&p));
+                    }
                     if !quiet {
                         self.log_only(Level::Info, format!("Saved {}", p.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()));
                     }

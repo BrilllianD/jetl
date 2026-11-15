@@ -334,6 +334,44 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn own_save_marks_stale_without_a_watcher() {
+        use crate::actions::{Action, EditorAction};
+        let (mut app, dir, a) = fixture("cov-save").await;
+        assert!(app.watcher.is_none(), "test_app starts no watcher");
+        app.load_coverage();
+        wait(&mut app).await;
+        assert!(app.editor.coverage().unwrap().file(&a).is_some());
+        // The fixture back-dated the file after the load: tell the buffer, or the save asks about a conflict.
+        app.editor.active_buffer_mut().unwrap().disk_mtime = std::fs::metadata(&a).and_then(|m| m.modified()).ok();
+        app.perform(Action::Editor(EditorAction::InsertChar('x')));
+        app.perform(Action::Editor(EditorAction::Save));
+        assert!(std::fs::read_to_string(&a).unwrap().starts_with('x'), "saved to disk");
+        assert!(app.editor.coverage().unwrap().file(&a).is_none(), "the save is the change");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn own_save_leaves_marking_to_the_watcher() {
+        use crate::actions::{Action, EditorAction};
+        let (mut app, dir, a) = fixture("cov-save-watch").await;
+        // At once: `wait` below would drop the message.
+        handle_next(&mut app, |m| matches!(m, AppMsg::WatcherStarted { .. })).await;
+        assert!(app.watcher.is_some());
+        app.load_coverage();
+        wait(&mut app).await;
+        assert!(app.editor.coverage().unwrap().file(&a).is_some());
+        // The fixture back-dated the file after the load: tell the buffer, or the save asks about a conflict.
+        app.editor.active_buffer_mut().unwrap().disk_mtime = std::fs::metadata(&a).and_then(|m| m.modified()).ok();
+        app.perform(Action::Editor(EditorAction::InsertChar('x')));
+        app.perform(Action::Editor(EditorAction::Save));
+        assert!(std::fs::read_to_string(&a).unwrap().starts_with('x'), "saved to disk");
+        // No bus message handled since: the watcher's own batch marks it
+        // (watcher_change_of_a_source_marks_it_stale), not the save.
+        assert!(app.editor.coverage().unwrap().file(&a).is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
     async fn root_switch_reloads_coverage() {
         let (mut app, dir, _) = fixture("cov-root").await;
         app.load_coverage();

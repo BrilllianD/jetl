@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - A comment line that only starts with the word region (no matching endregion) no longer splits its block of line comments into separate folds (yman 482).
+- With file watching off (`[files] watch = false`) or unavailable, saving a file now hides its stale coverage colours at once instead of when the terminal next regains focus (yman 488).
 
 ## [0.11.0] - 2026-11-09
 
