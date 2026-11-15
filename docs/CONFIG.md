@@ -448,11 +448,25 @@ first one found on `PATH` is the default for a language:
 | `lldb-dap` | `lldb-dap` | rust, c, cpp | `console = "internalConsole"` |
 | `gdb` | `gdb -q -i=dap` | c, cpp, rust | none |
 | `debugpy` | `python3 -P -m debugpy.adapter` | python | `console = "internalConsole"`, `subProcess = false` |
+| `dlv` | `dlv dap --client-addr=unix:${socket}` (transport `client-addr`) | go | `mode = "debug"`, `outputMode = "remote"` |
 
-Only `gdb` has been tried here; the launch arguments of the other three come
-from reading their sources. `jetl --doctor` and Settings > Dependencies show
+Only `gdb` has been tried here; the launch arguments of the other three come from reading their sources. `jetl --doctor` and Settings > Dependencies show
 which are found; debugpy's row checks `python3` only, since checking the
 module would run a process.
+
+Go with delve: a `[debug.<name>]` table in `.jetl/run.toml` that names the
+adapter and a package directory.
+
+```toml
+[debug.hello]
+adapter = "dlv"
+launch = { program = "${workspaceFolder}" }
+```
+
+`program` is a package directory. `buildFlags`, `args` and `stopOnEntry` are
+delve's own keys; `mode = "test"` has not been tried. delve builds in the
+project root, so a `go.mod` elsewhere needs delve's `dlvCwd`. The built-in
+`outputMode = "remote"` brings the program's output to the Console.
 
 `[debug] inline_values` (default `true`, Live) draws the paused frame's
 variables after the lines of the function that uses them, as `name = value`

@@ -190,6 +190,15 @@ const BUILTIN: &[Builtin] = &[
         install_hint: "pip install debugpy, Arch python-debugpy",
         transport: Transport::Stdio,
     },
+    Builtin {
+        name: "dlv",
+        command: &["dlv", "dap", "--client-addr=unix:${socket}"],
+        languages: &["go"],
+        launch: || json!({"mode": "debug", "outputMode": "remote"}),
+        exact_env: false,
+        install_hint: "go install github.com/go-delve/delve/cmd/dlv@v1.27.2, Arch delve",
+        transport: Transport::ClientAddr,
+    },
 ];
 
 fn strings(v: &[&str]) -> Vec<String> {
@@ -530,22 +539,34 @@ mod tests {
         cfg.adapters().into_iter().map(|a| a.name).collect()
     }
 
-    const ALL: &[&str] = &["codelldb", "lldb-dap", "gdb", "debugpy", "python3"];
+    const ALL: &[&str] = &["codelldb", "lldb-dap", "gdb", "debugpy", "dlv", "python3"];
 
     #[test]
     fn builtins_come_in_order_with_their_values() {
         let all = DebugConfig::default().adapters();
-        assert_eq!(all.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), ["codelldb", "lldb-dap", "gdb", "debugpy"]);
-        let expect: [(&[&str], &[&str], Value); 4] = [
-            (&["codelldb"], &["rust", "c", "cpp"], json!({"terminal": "console", "sourceLanguages": ["${language}"]})),
-            (&["lldb-dap"], &["rust", "c", "cpp"], json!({"console": "internalConsole"})),
-            (&["gdb", "-q", "-i=dap"], &["c", "cpp", "rust"], json!({})),
-            (&["python3", "-P", "-m", "debugpy.adapter"], &["python"], json!({"console": "internalConsole", "subProcess": false})),
+        assert_eq!(all.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), ["codelldb", "lldb-dap", "gdb", "debugpy", "dlv"]);
+        let expect: [(&[&str], &[&str], Value, Transport); 5] = [
+            (&["codelldb"], &["rust", "c", "cpp"], json!({"terminal": "console", "sourceLanguages": ["${language}"]}), Transport::Stdio),
+            (&["lldb-dap"], &["rust", "c", "cpp"], json!({"console": "internalConsole"}), Transport::Stdio),
+            (&["gdb", "-q", "-i=dap"], &["c", "cpp", "rust"], json!({}), Transport::Stdio),
+            (
+                &["python3", "-P", "-m", "debugpy.adapter"],
+                &["python"],
+                json!({"console": "internalConsole", "subProcess": false}),
+                Transport::Stdio,
+            ),
+            (
+                &["dlv", "dap", "--client-addr=unix:${socket}"],
+                &["go"],
+                json!({"mode": "debug", "outputMode": "remote"}),
+                Transport::ClientAddr,
+            ),
         ];
-        for (a, (command, languages, launch)) in all.iter().zip(expect) {
+        for (a, (command, languages, launch, transport)) in all.iter().zip(expect) {
             assert_eq!(a.command, command, "{}", a.name);
             assert_eq!(a.languages, languages, "{}", a.name);
             assert_eq!(a.launch, launch, "{}", a.name);
+            assert_eq!(a.transport, transport, "{}", a.name);
             assert_eq!(a.exact_env, a.name == "gdb", "{}", a.name);
             assert!(!a.install_hint.is_empty(), "{}", a.name);
         }
@@ -555,7 +576,7 @@ mod tests {
     fn an_override_keeps_omitted_keys() {
         let c = cfg("[debug.adapters.gdb]\nlanguages = [\"c\"]\n");
         let all = c.adapters();
-        assert_eq!(names(&c), ["codelldb", "lldb-dap", "gdb", "debugpy"]);
+        assert_eq!(names(&c), ["codelldb", "lldb-dap", "gdb", "debugpy", "dlv"]);
         let gdb = &all[2];
         assert_eq!(gdb.command, ["gdb", "-q", "-i=dap"]);
         assert!(gdb.exact_env);
@@ -573,9 +594,9 @@ mod tests {
     #[test]
     fn an_empty_command_turns_an_adapter_off() {
         for text in ["[debug.adapters.codelldb]\ncommand = []\n", "[debug.adapters.codelldb]\ncommand = [\"\"]\n"] {
-            assert_eq!(names(&cfg(text)), ["lldb-dap", "gdb", "debugpy"], "{text}");
+            assert_eq!(names(&cfg(text)), ["lldb-dap", "gdb", "debugpy", "dlv"], "{text}");
         }
-        assert_eq!(names(&cfg("[debug.adapters.nocmd]\nlanguages = [\"go\"]\n")), ["codelldb", "lldb-dap", "gdb", "debugpy"]);
+        assert_eq!(names(&cfg("[debug.adapters.nocmd]\nlanguages = [\"go\"]\n")), ["codelldb", "lldb-dap", "gdb", "debugpy", "dlv"]);
     }
 
     #[test]
@@ -583,7 +604,7 @@ mod tests {
         let c = cfg(
             "[debug.adapters.zeta]\ncommand = [\"z\"]\nlanguages = [\"go\"]\n[debug.adapters.alpha]\ncommand = [\"a\"]\nlanguages = [\"go\"]\n",
         );
-        assert_eq!(names(&c), ["alpha", "zeta", "codelldb", "lldb-dap", "gdb", "debugpy"]);
+        assert_eq!(names(&c), ["alpha", "zeta", "codelldb", "lldb-dap", "gdb", "debugpy", "dlv"]);
         let alpha = &c.adapters()[0];
         assert!(!alpha.exact_env);
         assert_eq!(alpha.install_hint, "");
@@ -640,8 +661,13 @@ mod tests {
             .collect();
         assert_eq!(hints.len(), 3);
         assert_eq!(err, format!("No debug adapter found for rust. Install one of: {}", hints.join("; ")));
+        let err = choose_adapter(&c, &none, Some("lua"), &finder(&[])).unwrap_err();
+        assert_eq!(err, "No debug adapter for lua: add one as [debug.adapters.<name>] in config.toml");
         let err = choose_adapter(&c, &none, Some("go"), &finder(&[])).unwrap_err();
-        assert_eq!(err, "No debug adapter for go: add one as [debug.adapters.<name>] in config.toml");
+        assert_eq!(
+            err,
+            "No debug adapter found for go. Install one of: dlv (go install github.com/go-delve/delve/cmd/dlv@v1.27.2, Arch delve)"
+        );
         let err = choose_adapter(&c, &none, None, &finder(&[])).unwrap_err();
         assert_eq!(
             err,
@@ -652,7 +678,10 @@ mod tests {
         assert!(!err.contains("lldb-dap") && err.contains("codelldb") && err.contains("gdb"), "{err}");
         let bare = cfg("[debug.adapters.mine]\ncommand = [\"mine\"]\nlanguages = [\"go\"]\n");
         let err = choose_adapter(&bare, &none, Some("go"), &finder(&[])).unwrap_err();
-        assert_eq!(err, "No debug adapter found for go. Install one of: mine");
+        assert_eq!(
+            err,
+            "No debug adapter found for go. Install one of: mine; dlv (go install github.com/go-delve/delve/cmd/dlv@v1.27.2, Arch delve)"
+        );
     }
 
     #[test]
