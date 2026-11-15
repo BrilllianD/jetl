@@ -842,7 +842,7 @@ under the caret, sending it only its own diagnostics; the Context Actions list
 shows the main server's rows first, then each extra server's by name, marked
 `(server)`. A row is resolved and run by the server that offered it. A slow or
 failing extra server never holds up or empties the list (its late rows are
-dropped), and a file with no main server gets the extras' rows alone.
+added at the end of the open list), and a file with no main server gets the extras' rows alone.
 `languages = ["*"]`, valid only with `extra = true`, means
 every file that has a language; `"plaintext"`, also valid only with
 `extra = true`, means every file with a path and no language (`.txt`; the server

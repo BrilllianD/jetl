@@ -472,6 +472,31 @@ with `XDG_CONFIG_HOME`, `XDG_STATE_HOME` and `XDG_DATA_HOME` under /tmp/jetl-463
    about 3 s (harper sends no `version` and lints off the main loop, so right after fast typing a stale mark can
    outlive the last edit for a while). Ctrl+Q exits 0 (harper's shutdown takes about 3 s).
 
+Yman 484 (Alt+Enter across servers, `"plaintext"`), at 120x40 and 80x24 with typos-lsp 0.1.58 and harper-ls 3.2.0
+built under /tmp/jetl28-tools (`CARGO_HOME=/tmp/jetl28-tools/cargo-home CARGO_TARGET_DIR=/tmp/jetl28-tools/target
+cargo install --locked --root /tmp/jetl28-tools typos-lsp harper-ls`, run from /tmp). Project `/tmp/jetl-484/proj`:
+the files above (no `README.md`) plus `notes.txt` (`Recieve teh notes.\n`); `XDG_*` under /tmp/jetl-484/home (harper-ls
+writes its user dictionary under `$XDG_CONFIG_HOME/harper-ls`, so remove it between runs). `config.toml`: `[ui]`
+`toolbar = false`, `[lsp.servers.typos]` and `[lsp.servers.harper-ls]`, each `command = ["sh", "-c", "tee -a
+/tmp/jetl-484/<name>-in.log | /tmp/jetl28-tools/bin/<binary>"]` (harper-ls with `--stdio`),
+`languages = ["*", "plaintext"]`, `extra = true`.
+
+7. `main.rs`, rust-analyzer up, Ctrl+G `1:5`, Alt+Enter: the list holds rust-analyzer's rows unsuffixed, then
+   harper-ls's and typos's marked ` (harper-ls)` and ` (typos)` (type `(typos)` to filter). Choosing `the (typos)`
+   makes line 1 `// the speling`; Ctrl+Z undoes it. typos also offers ``Ignore `teh` in the project`` (a command: it
+   writes `typos.toml` in the project, so delete that file between runs). On line 3 `"s"` (`3:19`) the list holds
+   rust-analyzer's rows only, unsuffixed.
+8. Ctrl+N `notes.txt`: the status bar reads `Plain text` and `harper-ls` (the first extra that is on, as
+   `harper-ls` sorts first); `grep -ao '"languageId":"plaintext"' /tmp/jetl-484/typos-in.log` finds the `didOpen`.
+   On `Recieve` (`1:2`) Alt+Enter lists `Receive (typos)` first and harper-ls's rows after it: with no main server
+   the list opens on the first extra's answer and the slower server's rows are appended to the open list. harper-ls's
+   `Replace with: "Receive"` row makes the line `Receive teh notes.`.
+9. On `teh` (`1:10`) harper-ls offers `Add "teh" to the user/workspace/file dictionary.`; the user one sends
+   `workspace/executeCommand` (`HarperAddToUserDict`, after a `HarperRecordLint` from the earlier replace) to harper-ls only,
+   `$XDG_CONFIG_HOME/harper-ls/dictionary.txt` holds `teh`, and harper-ls's mark on `teh` goes (typos's stays).
+10. Ctrl+Q exits 0 with no dialog, stderr is empty, and after about 5 s no
+    `typos-lsp` or `harper-ls` process is left.
+
 ### Scenario: Find status row
 
 At 80x24 and 120x40, with a scratch project holding `n.txt` of three `foo` lines. Alt+3: the row under `Find:`

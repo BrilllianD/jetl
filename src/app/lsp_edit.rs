@@ -889,12 +889,27 @@ impl App {
             let mut items = Self::code_actions_of(value, ActionsFor::Context);
             preferred_first(&mut items);
             if shown {
-                tracing::debug!("dropping {} late {name} context actions", items.len());
+                self.append_late_rows(name, items);
             } else if let Some(m) = self.lsp.edit.merge.as_mut() {
                 m.rows.extend(items.into_iter().map(|a| (name.to_string(), a)));
             }
         }
         self.context_step();
+    }
+
+    /// Rows of an extra server that answered after the dialog opened join the open list, at its end.
+    /// Dropped when the dialog is gone or is not this merge's.
+    fn append_late_rows(&mut self, name: &str, items: Vec<CodeActionOrCommand>) {
+        let Some(seq) = self.lsp.edit.merge.as_ref().map(|m| m.tag.seq) else { return };
+        let open = self.dialog.as_ref().is_some_and(|d| matches!(&d.id, DialogId::LspCodeAction(t) if t.seq == seq));
+        let (Some(dialog), Some((_, rows))) =
+            (self.dialog.as_mut().filter(|_| open), self.lsp.edit.actions.as_mut().filter(|a| a.0 == seq))
+        else {
+            return tracing::debug!("dropping {} late {name} context actions", items.len());
+        };
+        let titles = items.iter().map(|a| format!("{} ({name})", action_title(a))).collect();
+        rows.extend(items.into_iter().map(|a| (name.to_string(), a)));
+        dialog.push_choices(titles);
     }
 
     /// The main server answered Alt+Enter's request `seq` with an error (toasted already).
@@ -1900,6 +1915,22 @@ mod tests {
         reply(&ty, &t, json!([]));
         handle_next(&mut app, is_lsp).await;
         assert_eq!((none(&app), app.dialog.is_none()), (before + 1, true));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_late_extra_answer_joins_the_open_list() {
+        let (mut app, dir, a, mut ra, mut ty) = two_servers("lsp-actions-late-extra").await;
+        let (r, t) = ask(&mut app, &mut ra, &mut ty).await;
+        reply(&ra, &r, json!([{"title": "Change type"}]));
+        handle_next(&mut app, is_lsp).await;
+        assert_eq!(items(&app), ["Change type"]);
+        reply(&ty, &t, json!([{"title": "Fix teh", "edit": {"changes": {uri(&a): [edit(0, 0, 0, 0, "// ")]}}}]));
+        handle_next(&mut app, is_lsp).await;
+        assert_eq!(items(&app), ["Change type", "Fix teh (typos)"]);
+        let d = app.dialog.take().unwrap();
+        app.finish_dialog(d.id, DialogResult::Choice(1));
+        assert_eq!(text(&app), format!("// {A}"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

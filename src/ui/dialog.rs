@@ -529,6 +529,17 @@ impl Dialog {
         }
     }
 
+    /// Add rows at the end of a choice list; the selection and the filter stay. No effect on another kind.
+    pub fn push_choices(&mut self, more: Vec<String>) {
+        if let DialogKind::Choice { items, .. } = &mut self.kind {
+            items.extend(more);
+        }
+        let shown = self.filtered().len();
+        if let DialogKind::Choice { list, .. } = &mut self.kind {
+            list.set_len(shown);
+        }
+    }
+
     /// The New Task form of the Tasks window.
     pub fn new_task(form: crate::ui::new_task::NewTaskForm) -> Self {
         Self {
@@ -1088,6 +1099,26 @@ mod tests {
 
     fn list(names: &[&str]) -> PathHint {
         PathHint::List(names.iter().map(|s| s.to_string()).collect())
+    }
+
+    #[test]
+    fn pushed_choices_keep_the_selection_and_follow_the_filter() {
+        let press = |d: &mut Dialog, code| d.handle_key(KeyEvent::new(code, KeyModifiers::NONE));
+        let mut d = Dialog::choice(DialogId::Info, "T", "", vec!["alpha".into(), "beta".into(), "bravo".into()]);
+        press(&mut d, KeyCode::Char('b'));
+        press(&mut d, KeyCode::Down);
+        d.push_choices(vec!["blue (x)".into(), "other (x)".into()]);
+        let DialogKind::Choice { items, .. } = &d.kind else { panic!() };
+        assert_eq!(items.len(), 5);
+        // Still on "bravo", the second row matching "b".
+        assert!(matches!(press(&mut d, KeyCode::Enter), Some(DialogResult::Choice(2))));
+        // The pushed row matching the filter is next; "other (x)" is filtered out.
+        press(&mut d, KeyCode::Down);
+        assert!(matches!(press(&mut d, KeyCode::Enter), Some(DialogResult::Choice(3))));
+        press(&mut d, KeyCode::Down);
+        assert!(matches!(press(&mut d, KeyCode::Enter), Some(DialogResult::Choice(3))));
+        let mut other = Dialog::confirm(DialogId::Info, "T", "", &["0"]);
+        other.push_choices(vec!["x".into()]);
     }
 
     #[test]
