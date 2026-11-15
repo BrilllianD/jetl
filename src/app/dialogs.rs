@@ -216,6 +216,18 @@ impl App {
                     self.focus.set(PanelId::Editor);
                 }
             }
+            (DialogId::Bookmarks(targets), DialogResult::Reorder { item, down, filter }) => {
+                if let Some(t) = targets.get(item) {
+                    if let Some(group) = self.editor.bookmark_group_of(t) {
+                        self.editor.move_bookmark_group(&group, down);
+                    }
+                    let mut cx = ctx!(self);
+                    self.editor.show_bookmarks_at(Some(t), &filter, &mut cx);
+                    let fx = cx.effects;
+                    self.apply_effects(fx);
+                    self.request_session_save();
+                }
+            }
             (DialogId::BookmarkMnemonic(id, line), DialogResult::Button(d)) => {
                 if let Some(m) = u8::try_from(d).ok().and_then(Mnemonic::digit) {
                     self.editor.set_bookmark_mnemonic(id, line, m);

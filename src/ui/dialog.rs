@@ -417,6 +417,13 @@ pub enum DialogResult {
     Choice(usize),
     /// An upper-case ASCII letter, from a Confirm dialog with letter keys.
     Letter(char),
+    /// Alt+Shift+Up/Down in a Choice dialog with reorder keys: move the group of the row `item` (an index into the
+    /// original items) up or down; `filter` is the filter text at that moment.
+    Reorder {
+        item: usize,
+        down: bool,
+        filter: String,
+    },
     NewTask(crate::yman::cli::NewTask),
     Rebase(crate::git::rebase::RebasePlan),
     Cancel,
@@ -436,6 +443,8 @@ pub struct Dialog {
     history: Option<Box<InputHistory>>,
     /// A letter key answers `DialogResult::Letter` (a Confirm dialog that opts in with [`Dialog::with_letter_keys`]).
     letter_keys: bool,
+    /// Alt+Shift+Up/Down answer `DialogResult::Reorder` (a Choice dialog that opts in with [`Dialog::with_reorder_keys`]).
+    reorder_keys: bool,
     button_rects: Vec<Rect>,
     body_rect: Rect,
     input_rect: Rect,
@@ -470,6 +479,7 @@ impl Dialog {
             paths: None,
             history: None,
             letter_keys: false,
+            reorder_keys: false,
             button_rects: vec![],
             body_rect: Rect::default(),
             input_rect: Rect::default(),
@@ -488,6 +498,7 @@ impl Dialog {
             paths: None,
             history: None,
             letter_keys: false,
+            reorder_keys: false,
             button_rects: vec![],
             body_rect: Rect::default(),
             input_rect: Rect::default(),
@@ -506,6 +517,33 @@ impl Dialog {
     pub fn with_letter_keys(mut self) -> Self {
         self.letter_keys = true;
         self
+    }
+
+    /// Alt+Shift+Up/Down answer `DialogResult::Reorder` for the selected row; for a Choice dialog, no effect on another kind.
+    pub fn with_reorder_keys(mut self) -> Self {
+        self.reorder_keys = true;
+        self
+    }
+
+    /// Set the filter text of a choice list and select its first row. No effect on another kind.
+    pub fn set_filter(&mut self, text: &str) {
+        if let DialogKind::Choice { filter, .. } = &mut self.kind {
+            filter.set_text(text);
+        }
+        let shown = self.filtered().len();
+        if let DialogKind::Choice { list, .. } = &mut self.kind {
+            list.set_len(shown);
+            list.select(0);
+        }
+    }
+
+    /// Select the row of original item `item` (nothing when the filter hides it). No effect on another kind.
+    pub fn select_item(&mut self, item: usize) {
+        if let Some(pos) = self.filtered().iter().position(|&i| i == item)
+            && let DialogKind::Choice { list, .. } = &mut self.kind
+        {
+            list.select(pos);
+        }
     }
 
     /// Let Up and Down walk `items` (newest first) in an input dialog, which
@@ -534,6 +572,7 @@ impl Dialog {
             paths: None,
             history: None,
             letter_keys: false,
+            reorder_keys: false,
             button_rects: vec![],
             body_rect: Rect::default(),
             input_rect: Rect::default(),
@@ -562,6 +601,7 @@ impl Dialog {
             paths: None,
             history: None,
             letter_keys: false,
+            reorder_keys: false,
             button_rects: vec![],
             body_rect: Rect::default(),
             input_rect: Rect::default(),
@@ -581,6 +621,7 @@ impl Dialog {
             paths: None,
             history: None,
             letter_keys: false,
+            reorder_keys: false,
             button_rects: vec![],
             body_rect: Rect::default(),
             input_rect: Rect::default(),
@@ -598,6 +639,7 @@ impl Dialog {
             paths: None,
             history: None,
             letter_keys: false,
+            reorder_keys: false,
             button_rects: vec![],
             body_rect: Rect::default(),
             input_rect: Rect::default(),
@@ -751,6 +793,18 @@ impl Dialog {
                     let f = self.filtered();
                     let DialogKind::Choice { list, .. } = &self.kind else { unreachable!() };
                     return f.get(list.selected).map(|i| DialogResult::Choice(*i));
+                }
+                if self.reorder_keys
+                    && key.modifiers == (KeyModifiers::ALT | KeyModifiers::SHIFT)
+                    && matches!(key.code, KeyCode::Up | KeyCode::Down)
+                {
+                    let f = self.filtered();
+                    let DialogKind::Choice { list, filter, .. } = &self.kind else { unreachable!() };
+                    return f.get(list.selected).map(|i| DialogResult::Reorder {
+                        item: *i,
+                        down: key.code == KeyCode::Down,
+                        filter: filter.text.clone(),
+                    });
                 }
                 let DialogKind::Choice { list, filter, .. } = &mut self.kind else { unreachable!() };
                 match key.code {
@@ -1133,6 +1187,38 @@ mod tests {
         let before = format!("{other:?}");
         other.push_choices(vec!["x".into()]);
         assert_eq!(format!("{other:?}"), before, "a confirm dialog takes no pushed rows");
+    }
+
+    #[test]
+    fn reorder_keys_answer_only_when_asked() {
+        let both = KeyModifiers::ALT | KeyModifiers::SHIFT;
+        let items = || vec!["a: x".to_string(), "b: y".to_string(), "b: z".to_string()];
+        let mut d = Dialog::choice(DialogId::Info, "T", "", items());
+        assert!(d.handle_key(KeyEvent::new(KeyCode::Down, both)).is_none());
+        let DialogKind::Choice { list, .. } = &d.kind else { panic!() };
+        assert_eq!(list.selected, 1, "without the opt-in Alt+Shift+Down just moves the selection");
+
+        let mut d = Dialog::choice(DialogId::Info, "T", "", items()).with_reorder_keys();
+        assert!(d.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE)).is_none());
+        assert!(d.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::ALT)).is_none());
+        let Some(DialogResult::Reorder { item, down, filter }) = d.handle_key(KeyEvent::new(KeyCode::Down, both)) else {
+            panic!("no Reorder")
+        };
+        assert_eq!((item, down, filter.as_str()), (2, true, ""), "Down and Alt+Down moved the selection to row 2");
+    }
+
+    #[test]
+    fn reorder_carries_the_original_index_under_a_filter() {
+        let both = KeyModifiers::ALT | KeyModifiers::SHIFT;
+        let mut d = Dialog::choice(DialogId::Info, "T", "", vec!["a: x".into(), "b: y".into(), "b: z".into()]).with_reorder_keys();
+        d.set_filter("b");
+        d.select_item(2);
+        let Some(DialogResult::Reorder { item, down, filter }) = d.handle_key(KeyEvent::new(KeyCode::Up, both)) else {
+            panic!("no Reorder")
+        };
+        assert_eq!((item, down, filter.as_str()), (2, false, "b"));
+        d.set_filter("nothing");
+        assert!(d.handle_key(KeyEvent::new(KeyCode::Up, both)).is_none(), "no row, no answer");
     }
 
     #[test]

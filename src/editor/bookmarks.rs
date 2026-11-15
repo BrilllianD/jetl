@@ -119,6 +119,12 @@ impl Editor {
     /// then those of closed files, group by group (the default group first;
     /// a prefix names the group once any named group exists).
     pub(super) fn show_bookmarks(&mut self, cx: &mut Ctx) {
+        self.show_bookmarks_at(None, "", cx);
+    }
+
+    /// [`Self::show_bookmarks`] with the filter text `filter` typed and the row of `keep` selected (the dialog
+    /// reopened after a group moved). With two or more named groups the dialog takes Alt+Shift+Up/Down.
+    pub fn show_bookmarks_at(&mut self, keep: Option<&BookmarkTarget>, filter: &str, cx: &mut Ctx) {
         let root = cx.workspace.root();
         let rel = |p: &Path| p.strip_prefix(root).unwrap_or(p).display().to_string();
         let default = self.default_group().to_string();
@@ -147,8 +153,27 @@ impl Editor {
         rows.sort_by_key(|r| r.0);
         let named = !groups.is_empty();
         let items = rows.iter().map(|(_, g, text, _)| if named { format!("{g}: {text}") } else { text.clone() }).collect();
-        let targets = rows.into_iter().map(|r| r.3).collect();
-        cx.effects.push(Effect::Dialog(Dialog::choice(DialogId::Bookmarks(targets), "Bookmarks", "Go to bookmark:", items)));
+        let targets: Vec<BookmarkTarget> = rows.into_iter().map(|r| r.3).collect();
+        let keep = keep.and_then(|k| targets.iter().position(|t| t == k));
+        let reorder = groups.len() >= 2;
+        let message = if reorder { "Go to bookmark (Alt+Shift+Up/Down moves its group):" } else { "Go to bookmark:" };
+        let mut dialog = Dialog::choice(DialogId::Bookmarks(targets), "Bookmarks", message, items);
+        if reorder {
+            dialog = dialog.with_reorder_keys();
+        }
+        dialog.set_filter(filter);
+        if let Some(i) = keep {
+            dialog.select_item(i);
+        }
+        cx.effects.push(Effect::Dialog(dialog));
+    }
+
+    /// The named group of the bookmark `t` points at (`None`: the default group, or the bookmark is gone).
+    pub fn bookmark_group_of(&self, t: &BookmarkTarget) -> Option<String> {
+        match t {
+            BookmarkTarget::Open(id, line) => self.buffers.iter().find(|b| b.id == *id)?.bookmarks.get(line)?.group.clone(),
+            BookmarkTarget::Closed(path, line) => self.closed_bookmarks.get(path)?.get(line)?.group.clone(),
+        }
     }
 
     /// Go to an item of the bookmarks dialog.
@@ -1187,6 +1212,78 @@ mod tests {
         assert_eq!(app.editor.groups_in_use(), ["Web", "later", "b"]);
         app.perform(Action::Editor(EditorAction::MoveBookmarkToGroup));
         assert_eq!(items(&app), ["Bookmarks", "Web", "later", "b", "New Group…"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    /// The filter text and the selected item of the open Choice dialog (every row matches the filters used here).
+    fn selected(app: &App) -> (String, String) {
+        let Some(DialogKind::Choice { items, list, filter }) = app.dialog.as_ref().map(|d| &d.kind) else { panic!("no choice dialog") };
+        (filter.text.clone(), items[list.selected].clone())
+    }
+
+    #[tokio::test]
+    async fn bookmarks_dialog_moves_a_group_and_keeps_the_selection() {
+        let (mut app, dir) = test_app("bookmark-dialog-reorder");
+        open(&mut app, "a.txt", "one\ntwo\nthree\n");
+        app.perform(Action::Editor(EditorAction::ToggleBookmark));
+        let id = app.editor.active_buffer().unwrap().id;
+        for (line, group) in [(1, "API"), (2, "later")] {
+            goto(&mut app, line);
+            app.perform(Action::Editor(EditorAction::ToggleBookmark));
+            app.editor.move_bookmark_to_group(id, line, Some(group.into()));
+        }
+        let alt_shift = KeyModifiers::ALT | KeyModifiers::SHIFT;
+        app.perform(Action::Editor(EditorAction::ShowBookmarks));
+        assert_eq!(items(&app), ["Bookmarks: ◆ a.txt:1 one", "API: ◆ a.txt:2 two", "later: ◆ a.txt:3 three"]);
+        key(&mut app, KeyCode::Down, KeyModifiers::NONE);
+        key(&mut app, KeyCode::Down, KeyModifiers::NONE);
+        key(&mut app, KeyCode::Up, alt_shift);
+        assert_eq!(app.editor.groups_in_use(), ["later", "API"]);
+        assert_eq!(items(&app), ["Bookmarks: ◆ a.txt:1 one", "later: ◆ a.txt:3 three", "API: ◆ a.txt:2 two"]);
+        assert_eq!(selected(&app), (String::new(), "later: ◆ a.txt:3 three".to_string()));
+        // A typed filter survives, and the selection follows the bookmark down.
+        for c in "a.txt".chars() {
+            key(&mut app, KeyCode::Char(c), KeyModifiers::NONE);
+        }
+        key(&mut app, KeyCode::Down, KeyModifiers::NONE);
+        key(&mut app, KeyCode::Down, KeyModifiers::NONE);
+        assert_eq!(selected(&app).1, "API: ◆ a.txt:2 two");
+        key(&mut app, KeyCode::Up, KeyModifiers::NONE);
+        key(&mut app, KeyCode::Down, alt_shift);
+        assert_eq!(app.editor.groups_in_use(), ["API", "later"]);
+        assert_eq!(selected(&app), ("a.txt".to_string(), "later: ◆ a.txt:3 three".to_string()));
+        // The default group's row moves nothing.
+        key(&mut app, KeyCode::Home, KeyModifiers::NONE);
+        key(&mut app, KeyCode::Down, alt_shift);
+        assert_eq!(app.editor.groups_in_use(), ["API", "later"]);
+        assert_eq!(selected(&app), ("a.txt".to_string(), "Bookmarks: ◆ a.txt:1 one".to_string()));
+        // Past an end: unchanged, still open.
+        key(&mut app, KeyCode::End, KeyModifiers::NONE);
+        key(&mut app, KeyCode::Down, alt_shift);
+        assert_eq!(app.editor.groups_in_use(), ["API", "later"]);
+        assert!(matches!(app.dialog.as_ref().map(|d| &d.id), Some(DialogId::Bookmarks(_))));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn bookmarks_dialog_offers_the_keys_from_two_named_groups() {
+        let (mut app, dir) = test_app("bookmark-dialog-hint");
+        open(&mut app, "a.txt", "one\ntwo\n");
+        let id = app.editor.active_buffer().unwrap().id;
+        for (line, group) in [(0, "API"), (1, "later")] {
+            goto(&mut app, line);
+            app.perform(Action::Editor(EditorAction::ToggleBookmark));
+            app.editor.move_bookmark_to_group(id, line, Some(group.into()));
+        }
+        let message = |app: &App| app.dialog.as_ref().unwrap().message.clone();
+        app.perform(Action::Editor(EditorAction::ShowBookmarks));
+        assert_eq!(message(&app), "Go to bookmark (Alt+Shift+Up/Down moves its group):");
+        key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+        app.editor.delete_bookmark_group("later");
+        app.perform(Action::Editor(EditorAction::ShowBookmarks));
+        assert_eq!(message(&app), "Go to bookmark:");
+        key(&mut app, KeyCode::Down, KeyModifiers::ALT | KeyModifiers::SHIFT);
+        assert!(matches!(app.dialog.as_ref().map(|d| &d.id), Some(DialogId::Bookmarks(_))), "no opt-in: just moves");
+        assert_eq!(app.editor.groups_in_use(), ["API"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

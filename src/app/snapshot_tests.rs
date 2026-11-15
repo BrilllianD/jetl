@@ -1297,6 +1297,38 @@ async fn bookmarks_dialog_with_groups() {
 }
 
 #[tokio::test]
+async fn bookmarks_dialog_reordered() {
+    let mut fx = stable_app("bookmarks-dialog-reordered");
+    let app = &mut fx.app;
+    // notes.log: a plain bookmark on line 1 and K on line 2 in API; other.log,
+    // closed: a plain one on line 1 in later and 2 on line 2 in API.
+    load(app, "notes.log", PLAIN);
+    editor(app, EditorAction::ToggleBookmark);
+    moves(app, Motion::Down, 1);
+    editor(app, EditorAction::ToggleNumberedBookmark);
+    app.handle_key(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::NONE));
+    let id = app.editor.active_buffer().unwrap().id;
+    app.editor.move_bookmark_to_group(id, 1, Some("API".into()));
+    let other = load(app, "other.log", PLAIN);
+    let id = app.editor.active_buffer().unwrap().id;
+    app.editor.move_bookmark_to_group(id, 0, Some("later".into()));
+    moves(app, Motion::Down, 1);
+    editor(app, EditorAction::ToggleNumberedBookmark);
+    app.handle_key(KeyEvent::new(KeyCode::Char('2'), KeyModifiers::NONE));
+    app.editor.move_bookmark_to_group(id, 1, Some("API".into()));
+    app.editor.force_close(app.editor.index_of(&other).unwrap());
+    editor(app, EditorAction::ShowBookmarks);
+    // Select the first `later:` row and move its group above API.
+    for _ in 0..3 {
+        app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    }
+    app.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::ALT | KeyModifiers::SHIFT));
+    let term = draw_app(app, 80, 24);
+    let marks = [Mark::bg('L', "selected", app.theme.list_selected.bg.unwrap())];
+    assert_snapshot!("bookmarks_dialog_reordered", snapshot(&term, &marks, None));
+}
+
+#[tokio::test]
 async fn bookmark_group_dialog() {
     let mut fx = stable_app("bookmark-group-dialog");
     let app = &mut fx.app;

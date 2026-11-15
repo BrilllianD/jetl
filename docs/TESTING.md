@@ -1153,7 +1153,21 @@ with `/tmp/tm.sh` as in "Run it", `[lsp]` `enabled = false` and `[ui]` `toolbar 
    `closed_plain_bookmarks` (lines `[19]`).
 9. Start jetl again on `$T` (notes.md closed): `M-b` `3` opens notes.md at line 40;
    Shift+F11 still shows `Net: 3 ...` and `Bookmarks: K ...`.
-10. `/tmp/tm.sh kill-server`; no `tmux -L jetl` server and no `jetl` process is left.
+10. Default group name and order, on a fresh `$H`: with F11 bookmarks on line 20 (default group), line 40 (moved to a new
+    group `API`) and line 60 (new group `later`) (Move to Group, New Group…), F1, `rename bookmark group`, Enter: the picker lists
+    `Bookmarks`, `API`, `later`. Enter on `Bookmarks`, Ctrl+A, type `Inbox`, Enter: Shift+F11 rows read
+    `Inbox: ◆ docs/notes.md:20 ...`, `API: ◆ ...:40 ...`, `later: ◆ ...:60 ...`, and its message reads `Go to bookmark (Alt+Shift+Up/Down moves its group):`.
+11. Down, Down (the `later` row), Alt+Shift+Up (`M-S-Up`): the dialog stays open with `later:` before `API:`; type
+    `notes`, Down (the `later` row again), Alt+Shift+Down: the filter text `notes` is still shown and `API:` is
+    back before `later:`. Home (the `Inbox` row), Alt+Shift+Down: nothing moves. Escape. Move to Group lists
+    `Inbox`, `API`, `later`, `New Group…` in the same order.
+12. F1, `delete bookmark group`, Enter, Enter on `API`: a `Delete Bookmark Group` confirm reads `Delete the group 'API'?`
+    and `Its bookmarks move to 'Inbox'.`; Enter on `Delete`: Shift+F11 shows no `API:` row.
+    The old `API` bookmark is now an `Inbox:` row; with only `later` left the message is `Go to bookmark:` and
+    Alt+Shift+Up/Down just moves the selection.
+13. `C-q`, then `jq` of the session file shows `bookmark_default_group` `"Inbox"`; start jetl again: Shift+F11
+    reads `Inbox: ...` rows (the name is back), and `bookmark_group_order` holds `["later"]`.
+14. `/tmp/tm.sh kill-server`; no `tmux -L jetl` server and no `jetl` process is left.
 
 Ctrl+F11 then the same mnemonic on its line removes the bookmark; the same
 letter on another line moves it there.
