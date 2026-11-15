@@ -88,6 +88,9 @@ pub struct Session {
     /// The group of the closed bookmarks outside the default group, digit, letter or plain.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub closed_bookmark_groups: Vec<SessionGroupBookmark>,
+    /// The name of the default bookmark group; `None` is `Bookmarks`. Per root, never per branch set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bookmark_default_group: Option<String>,
     /// Breakpoint lines of files without a tab, with their specs in `specs`; never their state.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub closed_breakpoints: Vec<SessionClosedFile>,
@@ -305,7 +308,7 @@ pub struct SessionGroupBookmark {
 
 /// The bookmarks of closed files a session lists, merged per (path, line): plain first, then digits, then
 /// letters; a group entry sets the group of a bookmark that exists and never makes one.
-fn closed_bookmarks_of(session: &Session) -> Vec<(PathBuf, usize, crate::editor::Bookmark)> {
+fn closed_bookmarks_of(session: &Session, default: &str) -> Vec<(PathBuf, usize, crate::editor::Bookmark)> {
     use crate::editor::{Bookmark, Mnemonic, group_name};
     let mut merged: std::collections::BTreeMap<(PathBuf, usize), Bookmark> = Default::default();
     let mut put = |path: &Path, line: usize, bookmark: Bookmark| match merged.entry((path.to_path_buf(), line)) {
@@ -330,7 +333,7 @@ fn closed_bookmarks_of(session: &Session) -> Vec<(PathBuf, usize, crate::editor:
         }
     }
     for g in &session.closed_bookmark_groups {
-        if let (Some(b), Ok(group)) = (merged.get_mut(&(g.path.clone(), g.line)), group_name(&g.group)) {
+        if let (Some(b), Ok(group)) = (merged.get_mut(&(g.path.clone(), g.line)), group_name(&g.group, default)) {
             b.group = group;
         }
     }
@@ -900,6 +903,7 @@ impl App {
             closed_plain_bookmarks,
             closed_bookmark_letters,
             closed_bookmark_groups,
+            bookmark_default_group: self.editor.stored_default_group(),
             closed_breakpoints: self
                 .editor
                 .closed_breakpoint_marks()
@@ -1087,6 +1091,7 @@ impl App {
     /// the active tab. Open tabs stay; missing and unreadable files are
     /// skipped.
     pub(crate) fn open_editor_set(&mut self, set: &BranchSet, files: Vec<std::io::Result<Vec<u8>>>) {
+        let default = self.editor.default_group().to_string();
         for (f, result) in set.files.iter().zip(files) {
             if self.editor.index_of(&f.path).is_some() {
                 continue;
@@ -1104,7 +1109,7 @@ impl App {
             self.editor.buffers[i].set_bookmarks(&f.bookmarks);
             self.editor.restore_digits(i, &f.bookmark_digits);
             self.editor.restore_letters(i, &f.bookmark_letters);
-            self.editor.buffers[i].set_bookmark_groups(&f.bookmark_groups);
+            self.editor.buffers[i].set_bookmark_groups(&f.bookmark_groups, &default);
             self.editor.buffers[i].set_breakpoints(&f.breakpoints);
             self.editor.buffers[i].restore_breakpoint_specs(&loaded_specs(&f.breakpoint_specs));
             if f.pinned {
@@ -1136,8 +1141,9 @@ impl App {
             tracing::debug!("dropping stale session for {}", session.root.display());
             return;
         }
+        self.editor.set_default_group(session.bookmark_default_group.as_deref());
         self.open_editor_set(&session.editor_set(), files);
-        self.editor.restore_closed_bookmarks(&closed_bookmarks_of(&session));
+        self.editor.restore_closed_bookmarks(&closed_bookmarks_of(&session, self.editor.default_group()));
         let breakpoints: Vec<_> = session
             .closed_breakpoints
             .iter()
@@ -1319,6 +1325,7 @@ mod tests {
             closed_plain_bookmarks: vec![SessionClosedFile { path: root.join("src/lib.rs"), lines: vec![3, 40], specs: vec![] }],
             closed_bookmark_letters: vec![SessionLetterBookmark { letter: 'Q', path: root.join("src/lib.rs"), line: 40 }],
             closed_bookmark_groups: vec![SessionGroupBookmark { group: "API".into(), path: root.join("src/lib.rs"), line: 12 }],
+            bookmark_default_group: Some("Inbox".into()),
             closed_breakpoints: vec![SessionClosedFile { path: root.join("src/lib.rs"), lines: vec![5], specs: vec![] }],
             watches: vec!["a".into(), "b.c".into()],
             exception_filters: BTreeMap::new(),
@@ -1705,6 +1712,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn default_group_name_survives_a_session() {
+        let (mut app, dir) = crate::app::tests::test_app("session-default-group");
+        let path = app.workspace.root.join("a.txt");
+        app.editor.open_text(path, "l0\nl1\n", false, &app.theme);
+        app.editor.buffers[0].set_bookmarks(&[1]);
+        app.editor.set_default_group(Some("Inbox"));
+        let session = app.session();
+        assert_eq!(session.bookmark_default_group.as_deref(), Some("Inbox"));
+        assert!(serde_json::to_string(&session).unwrap().contains("\"bookmark_default_group\":\"Inbox\""));
+        session.save(&app.paths.sessions_dir()).unwrap();
+        let mut loaded = Session::load(&app.paths.sessions_dir(), &app.workspace.root).unwrap();
+        assert_eq!(loaded, session);
+        // A group entry named `Bookmarks` is a named group once the default has another name.
+        loaded.files[0].bookmark_groups = vec![("Bookmarks".to_string(), 1)];
+        let (mut fresh, fresh_dir) = crate::app::tests::test_app("session-default-group-2");
+        fresh.workspace.root = app.workspace.root.clone();
+        let generation = fresh.workspace.generation;
+        fresh.session_loaded(generation, loaded, vec![Ok(b"l0\nl1\n".to_vec())]);
+        assert_eq!(fresh.editor.default_group(), "Inbox");
+        assert_eq!(fresh.editor.buffers[0].bookmarks[&1].group.as_deref(), Some("Bookmarks"));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&fresh_dir);
+    }
+
+    #[tokio::test]
     async fn session_without_letters_or_groups_writes_no_new_keys() {
         let (mut app, dir) = crate::app::tests::test_app("session-no-letters");
         let path = app.workspace.root.join("a.txt");
@@ -1715,7 +1747,7 @@ mod tests {
         let gone = app.workspace.root.join("gone.txt");
         app.editor.restore_closed_bookmarks(&[(gone.clone(), 4, digit(2)), (gone, 1, plain())]);
         let json = serde_json::to_string(&app.session()).unwrap();
-        for key in ["bookmark_letters", "bookmark_groups", "closed_bookmark_letters", "closed_bookmark_groups"] {
+        for key in ["bookmark_letters", "bookmark_groups", "closed_bookmark_letters", "closed_bookmark_groups", "bookmark_default_group"] {
             assert!(!json.contains(key), "{key} in {json}");
         }
         assert!(json.contains("bookmark_digits") && json.contains("closed_plain_bookmarks"));

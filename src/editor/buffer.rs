@@ -1784,9 +1784,9 @@ impl Buffer {
 
     /// Put bookmarks into groups (from a session): (group, line); a line
     /// with no bookmark is skipped, and so is an invalid group name.
-    pub fn set_bookmark_groups(&mut self, groups: &[(String, usize)]) {
+    pub fn set_bookmark_groups(&mut self, groups: &[(String, usize)], default: &str) {
         for (name, line) in groups {
-            if let (Some(b), Ok(group)) = (self.bookmarks.get_mut(line), super::bookmarks::group_name(name)) {
+            if let (Some(b), Ok(group)) = (self.bookmarks.get_mut(line), super::bookmarks::group_name(name, default)) {
                 b.group = group;
             }
         }

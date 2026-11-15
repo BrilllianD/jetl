@@ -21,7 +21,7 @@ use crate::app::Ctx;
 use crate::event::{Effect, Level};
 use crate::ui::dialog::{Dialog, DialogId, DialogKind};
 
-/// The default group's name; a bookmark with `group: None` is in it. Never stored.
+/// The default group's name when none is stored (`Editor::default_group`); a bookmark with `group: None` is in it.
 pub const DEFAULT_GROUP: &str = "Bookmarks";
 
 /// A bookmark's mnemonic. Digits sort before letters.
@@ -79,14 +79,14 @@ impl Bookmark {
     }
 }
 
-/// A group name typed or loaded: trimmed; the default group's name is `None`.
-pub fn group_name(text: &str) -> Result<Option<String>, &'static str> {
+/// A group name typed or loaded: trimmed; the default group's name (`default`) is `None`.
+pub fn group_name(text: &str, default: &str) -> Result<Option<String>, &'static str> {
     let name = text.trim();
     if name.is_empty() {
         Err("A bookmark group needs a name")
     } else if name.chars().any(char::is_control) {
         Err("A bookmark group name cannot hold control characters")
-    } else if name == DEFAULT_GROUP {
+    } else if name == default {
         Ok(None)
     } else {
         Ok(Some(name.to_string()))
@@ -121,6 +121,7 @@ impl Editor {
     pub(super) fn show_bookmarks(&mut self, cx: &mut Ctx) {
         let root = cx.workspace.root();
         let rel = |p: &Path| p.strip_prefix(root).unwrap_or(p).display().to_string();
+        let default = self.default_group().to_string();
         let groups = self.groups_in_use();
         let rank = |g: &Option<String>| g.as_ref().map_or(0, |g| 1 + groups.iter().position(|n| n == g).unwrap_or(0));
         let mut rows: Vec<(usize, String, String, BookmarkTarget)> = Vec::new();
@@ -128,14 +129,14 @@ impl Editor {
             let name = b.path.as_deref().map(rel).unwrap_or_else(|| b.name.clone());
             for (&line, bm) in &b.bookmarks {
                 let text = format!("{} {name}:{} {}", glyph(bm.mnemonic), line + 1, b.line_text(line).trim());
-                let group = bm.group.clone().unwrap_or_else(|| DEFAULT_GROUP.to_string());
+                let group = bm.group.clone().unwrap_or_else(|| default.clone());
                 rows.push((rank(&bm.group), group, text, BookmarkTarget::Open(b.id, line)));
             }
         }
         for (path, lines) in &self.closed_bookmarks {
             for (&line, bm) in lines {
                 let text = format!("{} {}:{} (closed)", glyph(bm.mnemonic), rel(path), line + 1);
-                let group = bm.group.clone().unwrap_or_else(|| DEFAULT_GROUP.to_string());
+                let group = bm.group.clone().unwrap_or_else(|| default.clone());
                 rows.push((rank(&bm.group), group, text, BookmarkTarget::Closed(path.clone(), line)));
             }
         }
@@ -283,7 +284,7 @@ impl Editor {
         let Some(b) = self.active_buffer() else { return };
         let line = b.cursor_line_col().0;
         let current = b.bookmarks.get(&line).and_then(|bm| bm.group.clone());
-        let mut groups = vec![DEFAULT_GROUP.to_string()];
+        let mut groups = vec![self.default_group().to_string()];
         groups.extend(self.groups_in_use());
         let mut items = groups.clone();
         items.push("New Group…".to_string());
@@ -303,14 +304,28 @@ impl Editor {
         self.buffers[i].bookmarks.entry(line).or_default().group = group;
     }
 
-    /// Rename Bookmark Group: ask which named group to rename.
+    /// The default group's name: the stored one, else `DEFAULT_GROUP`.
+    pub fn default_group(&self) -> &str {
+        self.bookmark_default_group.as_deref().unwrap_or(DEFAULT_GROUP)
+    }
+
+    /// The stored default group name; `None` when it is `DEFAULT_GROUP`.
+    pub fn stored_default_group(&self) -> Option<String> {
+        self.bookmark_default_group.clone()
+    }
+
+    /// Set the default group's name (from a session); an empty, invalid or `DEFAULT_GROUP` name stores `None`.
+    pub fn set_default_group(&mut self, name: Option<&str>) {
+        self.bookmark_default_group = name.and_then(|n| group_name(n, DEFAULT_GROUP).ok().flatten());
+    }
+
+    /// Rename Bookmark Group: ask which group to rename; row 0 is the default group.
     pub(super) fn choose_group_to_rename(&mut self, cx: &mut Ctx) {
-        let groups = self.groups_in_use();
-        if groups.is_empty() {
-            cx.notify(Level::Info, "No bookmark groups; Move Bookmark to Group makes one");
-            return;
-        }
-        let items = groups.clone();
+        let named = self.groups_in_use();
+        let mut items = vec![self.default_group().to_string()];
+        items.extend(named.iter().cloned());
+        let mut groups = vec![None];
+        groups.extend(named.into_iter().map(Some));
         cx.effects.push(Effect::Dialog(Dialog::choice(
             DialogId::RenameBookmarkGroupPick(groups),
             "Rename Bookmark Group",
@@ -319,18 +334,28 @@ impl Editor {
         )));
     }
 
-    /// Rename the group `old` to `new` (typed): every bookmark in it, open
-    /// or closed, moves. The same name changes nothing.
-    pub fn rename_bookmark_group(&mut self, old: &str, new: &str) -> Result<(), String> {
-        let new = match group_name(new)? {
-            Some(n) => n,
-            None => return Err(format!("'{DEFAULT_GROUP}' is the default group")),
+    /// Rename the group `old` (`None`: the default group) to `new` (typed). A named group's bookmarks, open
+    /// or closed, move; the default group only changes the name shown. The same name changes nothing.
+    pub fn rename_bookmark_group(&mut self, old: Option<&str>, new: &str) -> Result<(), String> {
+        let new = group_name(new, self.default_group())?;
+        let exists = |n: &String| format!("A bookmark group named '{n}' exists");
+        let (old, new) = match (old, new) {
+            (None, None) => return Ok(()),
+            (None, Some(n)) => {
+                if self.groups_in_use().contains(&n) {
+                    return Err(exists(&n));
+                }
+                self.bookmark_default_group = (n != DEFAULT_GROUP).then_some(n);
+                return Ok(());
+            }
+            (Some(_), None) => return Err(format!("'{}' is the default group", self.default_group())),
+            (Some(old), Some(n)) => (old, n),
         };
         if new == old {
             return Ok(());
         }
         if self.groups_in_use().contains(&new) {
-            return Err(format!("A bookmark group named '{new}' exists"));
+            return Err(exists(&new));
         }
         let moved = |bm: &mut Bookmark| {
             if bm.group.as_deref() == Some(old) {
@@ -470,6 +495,7 @@ impl Editor {
 
 #[cfg(test)]
 mod tests {
+    use crate::editor::DEFAULT_GROUP;
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
     use super::{Bookmark, Mnemonic, group_name};
@@ -741,7 +767,7 @@ mod tests {
             key(app, KeyCode::Down, KeyModifiers::NONE);
         }
         key(app, KeyCode::Enter, KeyModifiers::NONE);
-        assert!(matches!(app.dialog.as_ref().map(|d| &d.id), Some(DialogId::RenameBookmarkGroup(o)) if o == old));
+        assert!(matches!(app.dialog.as_ref().map(|d| &d.id), Some(DialogId::RenameBookmarkGroup(_))));
         key(app, KeyCode::Char('a'), KeyModifiers::CONTROL);
         type_in(app, new);
     }
@@ -767,10 +793,12 @@ mod tests {
         let mut b = lettered(Some("Y"));
         b.merge(named("X"));
         assert_eq!(b, lettered(Some("Y")));
-        assert_eq!(group_name("  API "), Ok(Some("API".to_string())));
-        assert!(group_name("").is_err() && group_name("   ").is_err());
-        assert!(group_name("a\tb").is_err());
-        assert_eq!(group_name("Bookmarks"), Ok(None));
+        assert_eq!(group_name("  API ", DEFAULT_GROUP), Ok(Some("API".to_string())));
+        assert!(group_name("", DEFAULT_GROUP).is_err() && group_name("   ", DEFAULT_GROUP).is_err());
+        assert!(group_name("a\tb", DEFAULT_GROUP).is_err());
+        assert_eq!(group_name("Bookmarks", DEFAULT_GROUP), Ok(None));
+        assert_eq!(group_name("Bookmarks", "Inbox"), Ok(Some("Bookmarks".to_string())));
+        assert_eq!(group_name("Inbox", "Inbox"), Ok(None));
     }
 
     #[tokio::test]
@@ -899,12 +927,60 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn default_group_renames_and_shows() {
+        let (mut app, dir) = test_app("bookmark-default-group");
+        open(&mut app, "a.txt", "one\ntwo\nthree\n");
+        app.perform(Action::Editor(EditorAction::ToggleBookmark));
+        goto(&mut app, 1);
+        move_to_group(&mut app, 1);
+        type_in(&mut app, "API");
+        let warned = |app: &App, warn: &str| app.notifications.iter().any(|n| n.text == warn);
+        rename_group(&mut app, "Bookmarks", "Inbox");
+        assert_eq!(app.editor.default_group(), "Inbox");
+        assert_eq!(app.editor.stored_default_group(), Some("Inbox".to_string()));
+        app.perform(Action::Editor(EditorAction::MoveBookmarkToGroup));
+        assert_eq!(items(&app), ["Inbox", "API", "New Group…"]);
+        key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+        app.perform(Action::Editor(EditorAction::ShowBookmarks));
+        assert_eq!(items(&app), ["Inbox: ◆ a.txt:1 one", "API: ◆ a.txt:2 two"]);
+        app.dialog = None;
+        // New Group… with the default's current name is the default group.
+        goto(&mut app, 2);
+        move_to_group(&mut app, 2);
+        type_in(&mut app, "Inbox");
+        assert_eq!(marks(&app)[2].1.group, None);
+        // A named group cannot take the default's name; the default cannot take a named one's.
+        app.notifications.clear();
+        rename_group(&mut app, "API", "Inbox");
+        assert!(warned(&app, "'Inbox' is the default group"), "{:?}", app.notifications);
+        app.notifications.clear();
+        rename_group(&mut app, "Inbox", "API");
+        assert!(warned(&app, "A bookmark group named 'API' exists"), "{:?}", app.notifications);
+        assert_eq!(app.editor.default_group(), "Inbox");
+        // Once the default has another name, a group may be called Bookmarks.
+        rename_group(&mut app, "API", "Bookmarks");
+        assert_eq!(app.editor.groups_in_use(), ["Bookmarks"]);
+        app.notifications.clear();
+        rename_group(&mut app, "Inbox", "Bookmarks");
+        assert!(warned(&app, "A bookmark group named 'Bookmarks' exists"), "{:?}", app.notifications);
+        assert_eq!(app.editor.default_group(), "Inbox");
+        // Rename that group away; the default may go back to Bookmarks, which stores nothing.
+        rename_group(&mut app, "Bookmarks", "Net");
+        rename_group(&mut app, "Inbox", "Bookmarks");
+        assert_eq!(app.editor.default_group(), "Bookmarks");
+        assert_eq!(app.editor.stored_default_group(), None);
+        assert_eq!(app.editor.groups_in_use(), ["Net"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
     async fn groups_move_rename_and_list() {
         let (mut app, dir) = test_app("bookmark-groups");
-        // Nothing to rename in a fresh app.
+        // A fresh app has only the default group to rename.
         app.perform(Action::Editor(EditorAction::RenameBookmarkGroup));
+        assert_eq!(items(&app), ["Bookmarks"]);
+        key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
         assert!(app.dialog.is_none());
-        assert!(app.notifications.iter().any(|n| n.text == "No bookmark groups; Move Bookmark to Group makes one"));
         open(&mut app, "a.txt", "one\ntwo\n");
         app.perform(Action::Editor(EditorAction::ToggleBookmark));
         goto(&mut app, 1);

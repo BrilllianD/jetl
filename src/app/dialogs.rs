@@ -228,7 +228,7 @@ impl App {
             }
             (DialogId::BookmarkGroup { buffer, line, groups }, DialogResult::Choice(i)) => {
                 if let Some(g) = groups.get(i) {
-                    self.editor.move_bookmark_to_group(buffer, line, group_name(g).ok().flatten());
+                    self.editor.move_bookmark_to_group(buffer, line, group_name(g, self.editor.default_group()).ok().flatten());
                 } else if i == groups.len() {
                     self.dialog = Some(Dialog::input(
                         DialogId::NewBookmarkGroup { buffer, line },
@@ -239,19 +239,25 @@ impl App {
                     ));
                 }
             }
-            (DialogId::NewBookmarkGroup { buffer, line }, DialogResult::Text(t)) => match group_name(&t) {
+            (DialogId::NewBookmarkGroup { buffer, line }, DialogResult::Text(t)) => match group_name(&t, self.editor.default_group()) {
                 Ok(group) => self.editor.move_bookmark_to_group(buffer, line, group),
                 Err(e) => self.notify(Level::Warn, e),
             },
             (DialogId::RenameBookmarkGroupPick(groups), DialogResult::Choice(i)) => {
                 if let Some(old) = groups.get(i) {
-                    let message = format!("New name of '{old}':");
-                    self.dialog =
-                        Some(Dialog::input(DialogId::RenameBookmarkGroup(old.clone()), "Rename Bookmark Group", &message, old, "Rename"));
+                    let shown = old.clone().unwrap_or_else(|| self.editor.default_group().to_string());
+                    let message = format!("New name of '{shown}':");
+                    self.dialog = Some(Dialog::input(
+                        DialogId::RenameBookmarkGroup(old.clone()),
+                        "Rename Bookmark Group",
+                        &message,
+                        &shown,
+                        "Rename",
+                    ));
                 }
             }
             (DialogId::RenameBookmarkGroup(old), DialogResult::Text(t)) => {
-                if let Err(e) = self.editor.rename_bookmark_group(&old, &t) {
+                if let Err(e) = self.editor.rename_bookmark_group(old.as_deref(), &t) {
                     self.notify(Level::Warn, e);
                 }
             }

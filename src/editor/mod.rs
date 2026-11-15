@@ -201,6 +201,9 @@ pub struct Editor {
     /// Bookmarks of files without a tab: path to line and bookmark, as in
     /// `Buffer::bookmarks` (see `bookmarks.rs`).
     closed_bookmarks: std::collections::BTreeMap<PathBuf, std::collections::BTreeMap<usize, Bookmark>>,
+    /// The name the default bookmark group shows; `None` is `DEFAULT_GROUP`. Per root; its bookmarks keep
+    /// `group: None` (see `bookmarks.rs`).
+    bookmark_default_group: Option<String>,
     /// Breakpoint lines and their specs of files without a tab (see `breakpoints.rs`); a breakpoint's state is
     /// never kept.
     closed_breakpoints: std::collections::BTreeMap<PathBuf, std::collections::BTreeMap<usize, buffer::BreakpointSpec>>,
@@ -308,6 +311,7 @@ impl Editor {
             nav: NavRing::default(),
             pending_nav: None,
             closed_bookmarks: Default::default(),
+            bookmark_default_group: None,
             closed_breakpoints: Default::default(),
             execution_point: None,
             coverage: None,
