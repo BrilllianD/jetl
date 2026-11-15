@@ -268,15 +268,49 @@ impl Editor {
         self.closed_bookmarks.retain(|_, lines| !lines.is_empty());
     }
 
-    /// The named groups in use, across open buffers and closed files, in
-    /// group order (case-insensitive alphabetical).
+    /// The named groups in use, across open buffers and closed files: the ones in the manual order first,
+    /// then the rest case-insensitive alphabetical.
     pub fn groups_in_use(&self) -> Vec<String> {
         let open = self.buffers.iter().flat_map(|b| b.bookmarks.values());
         let closed = self.closed_bookmarks.values().flat_map(|lines| lines.values());
         let mut groups: Vec<String> = open.chain(closed).filter_map(|bm| bm.group.clone()).collect();
-        groups.sort_by_key(|g| (g.to_lowercase(), g.clone()));
+        let rank = |g: &String| self.bookmark_group_order.iter().position(|o| o == g).unwrap_or(usize::MAX);
+        groups.sort_by_key(|g| (rank(g), g.to_lowercase(), g.clone()));
         groups.dedup();
         groups
+    }
+
+    /// The manual group order, only the groups in use.
+    pub fn group_order(&self) -> Vec<String> {
+        let in_use = self.groups_in_use();
+        self.bookmark_group_order.iter().filter(|g| in_use.contains(g)).cloned().collect()
+    }
+
+    /// Set the manual group order (from a session); an invalid name, the default name and a repeat are skipped.
+    pub fn set_group_order(&mut self, order: &[String]) {
+        let mut kept: Vec<String> = Vec::new();
+        for name in order {
+            if let Ok(Some(n)) = group_name(name, self.default_group())
+                && !kept.contains(&n)
+            {
+                kept.push(n);
+            }
+        }
+        self.bookmark_group_order = kept;
+    }
+
+    /// Move the named group `group` one place up or down in `groups_in_use()` and keep the result as the order.
+    /// `false` at either end or for a group not in use.
+    pub fn move_bookmark_group(&mut self, group: &str, down: bool) -> bool {
+        let mut groups = self.groups_in_use();
+        let Some(i) = groups.iter().position(|g| g == group) else { return false };
+        let j = if down { i + 1 } else { i.wrapping_sub(1) };
+        if j >= groups.len() {
+            return false;
+        }
+        groups.swap(i, j);
+        self.bookmark_group_order = groups;
+        true
     }
 
     /// Move Bookmark to Group: ask for the group of the caret line's bookmark.
@@ -360,6 +394,7 @@ impl Editor {
                 if self.groups_in_use().contains(&n) {
                     return Err(exists(&n));
                 }
+                self.bookmark_group_order.retain(|g| *g != n);
                 self.bookmark_default_group = (n != DEFAULT_GROUP).then_some(n);
                 return Ok(());
             }
@@ -379,6 +414,9 @@ impl Editor {
         };
         self.buffers.iter_mut().flat_map(|b| b.bookmarks.values_mut()).for_each(moved);
         self.closed_bookmarks.values_mut().flat_map(|lines| lines.values_mut()).for_each(moved);
+        for g in self.bookmark_group_order.iter_mut().filter(|g| *g == old) {
+            *g = new.clone();
+        }
         Ok(())
     }
 
@@ -391,6 +429,7 @@ impl Editor {
         };
         self.buffers.iter_mut().flat_map(|b| b.bookmarks.values_mut()).for_each(moved);
         self.closed_bookmarks.values_mut().flat_map(|lines| lines.values_mut()).for_each(moved);
+        self.bookmark_group_order.retain(|g| g != name);
     }
 
     /// Keep the bookmarks of buffer `i`, which is closing.
@@ -1122,6 +1161,32 @@ mod tests {
                 (1, Bookmark { mnemonic: Mnemonic::digit(2), group: Some("Net".into()) })
             ]
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn group_order_moves_and_follows_rename_and_delete() {
+        let (mut app, dir) = test_app("bookmark-group-order");
+        open(&mut app, "a.txt", "0\n1\n2\n3\n");
+        let id = app.editor.active_buffer().unwrap().id;
+        for (line, g) in [(0, "API"), (1, "later"), (2, "Net")] {
+            app.editor.move_bookmark_to_group(id, line, Some(g.into()));
+        }
+        assert_eq!(app.editor.groups_in_use(), ["API", "later", "Net"]);
+        assert!(app.editor.move_bookmark_group("Net", false));
+        assert_eq!(app.editor.groups_in_use(), ["API", "Net", "later"]);
+        assert!(!app.editor.move_bookmark_group("API", false));
+        assert!(!app.editor.move_bookmark_group("later", true));
+        assert!(!app.editor.move_bookmark_group("nope", true));
+        app.editor.move_bookmark_to_group(id, 3, Some("b".into()));
+        assert_eq!(app.editor.groups_in_use(), ["API", "Net", "later", "b"]);
+        app.editor.rename_bookmark_group(Some("Net"), "Web").unwrap();
+        assert_eq!(app.editor.groups_in_use(), ["API", "Web", "later", "b"]);
+        app.editor.delete_bookmark_group("API");
+        assert_eq!(app.editor.group_order(), ["Web", "later"]);
+        assert_eq!(app.editor.groups_in_use(), ["Web", "later", "b"]);
+        app.perform(Action::Editor(EditorAction::MoveBookmarkToGroup));
+        assert_eq!(items(&app), ["Bookmarks", "Web", "later", "b", "New Group…"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

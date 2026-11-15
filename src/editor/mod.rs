@@ -204,6 +204,8 @@ pub struct Editor {
     /// The name the default bookmark group shows; `None` is `DEFAULT_GROUP`. Per root; its bookmarks keep
     /// `group: None` (see `bookmarks.rs`).
     bookmark_default_group: Option<String>,
+    /// The named bookmark groups in manual order; a group in use but not listed sorts after them.
+    bookmark_group_order: Vec<String>,
     /// Breakpoint lines and their specs of files without a tab (see `breakpoints.rs`); a breakpoint's state is
     /// never kept.
     closed_breakpoints: std::collections::BTreeMap<PathBuf, std::collections::BTreeMap<usize, buffer::BreakpointSpec>>,
@@ -312,6 +314,7 @@ impl Editor {
             pending_nav: None,
             closed_bookmarks: Default::default(),
             bookmark_default_group: None,
+            bookmark_group_order: Vec::new(),
             closed_breakpoints: Default::default(),
             execution_point: None,
             coverage: None,

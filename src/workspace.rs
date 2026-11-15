@@ -91,6 +91,9 @@ pub struct Session {
     /// The name of the default bookmark group; `None` is `Bookmarks`. Per root, never per branch set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bookmark_default_group: Option<String>,
+    /// The named bookmark groups in manual order, only those in use. Per root, never per branch set.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bookmark_group_order: Vec<String>,
     /// Breakpoint lines of files without a tab, with their specs in `specs`; never their state.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub closed_breakpoints: Vec<SessionClosedFile>,
@@ -917,6 +920,7 @@ impl App {
             closed_bookmark_letters,
             closed_bookmark_groups,
             bookmark_default_group: self.editor.stored_default_group(),
+            bookmark_group_order: self.editor.group_order(),
             closed_breakpoints: self
                 .editor
                 .closed_breakpoint_marks()
@@ -1167,6 +1171,7 @@ impl App {
             return;
         }
         self.editor.set_default_group(session.bookmark_default_group.as_deref());
+        self.editor.set_group_order(&session.bookmark_group_order);
         self.open_editor_set(&session.editor_set(), files);
         self.editor.restore_closed_bookmarks(&closed_bookmarks_of(&session, self.editor.default_group()));
         let breakpoints: Vec<_> = session
@@ -1351,6 +1356,7 @@ mod tests {
             closed_bookmark_letters: vec![SessionLetterBookmark { letter: 'Q', path: root.join("src/lib.rs"), line: 40 }],
             closed_bookmark_groups: vec![SessionGroupBookmark { group: "API".into(), path: root.join("src/lib.rs"), line: 12 }],
             bookmark_default_group: Some("Inbox".into()),
+            bookmark_group_order: vec!["API".into(), "Net".into()],
             closed_breakpoints: vec![SessionClosedFile { path: root.join("src/lib.rs"), lines: vec![5], specs: vec![] }],
             watches: vec!["a".into(), "b.c".into()],
             exception_filters: BTreeMap::new(),
@@ -1804,6 +1810,44 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn group_order_survives_a_session() {
+        let (mut app, dir) = crate::app::tests::test_app("session-group-order");
+        let path = app.workspace.root.join("a.txt");
+        app.editor.open_text(path, "l0\nl1\nl2\n", false, &app.theme);
+        let id = app.editor.buffers[0].id;
+        for (line, g) in [(0, "API"), (1, "later"), (2, "Net")] {
+            app.editor.move_bookmark_to_group(id, line, Some(g.into()));
+        }
+        assert!(app.editor.move_bookmark_group("Net", false));
+        assert!(app.editor.move_bookmark_group("Net", false));
+        // A listed group without bookmarks is not written.
+        app.editor.set_group_order(&["Net".to_string(), "ghost".to_string(), "API".to_string(), "later".to_string()]);
+        let session = app.session();
+        assert_eq!(session.bookmark_group_order, ["Net", "API", "later"]);
+        assert!(serde_json::to_string(&session).unwrap().contains("\"bookmark_group_order\":[\"Net\",\"API\",\"later\"]"));
+        session.save(&app.paths.sessions_dir()).unwrap();
+        let loaded = Session::load(&app.paths.sessions_dir(), &app.workspace.root).unwrap();
+        assert_eq!(loaded, session);
+        let (mut fresh, fresh_dir) = crate::app::tests::test_app("session-group-order-2");
+        fresh.workspace.root = app.workspace.root.clone();
+        let generation = fresh.workspace.generation;
+        fresh.session_loaded(generation, loaded, vec![Ok(b"l0\nl1\nl2\n".to_vec())]);
+        assert_eq!(fresh.editor.groups_in_use(), ["Net", "API", "later"]);
+        // An old session without the key loads alphabetical.
+        let mut json = serde_json::to_value(&session).unwrap();
+        json.as_object_mut().unwrap().remove("bookmark_group_order").unwrap();
+        let old: Session = serde_json::from_value(json).unwrap();
+        let (mut older, older_dir) = crate::app::tests::test_app("session-group-order-3");
+        older.workspace.root = app.workspace.root.clone();
+        let generation = older.workspace.generation;
+        older.session_loaded(generation, old, vec![Ok(b"l0\nl1\nl2\n".to_vec())]);
+        assert_eq!(older.editor.groups_in_use(), ["API", "later", "Net"]);
+        for d in [&dir, &fresh_dir, &older_dir] {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
+
+    #[tokio::test]
     async fn session_without_letters_or_groups_writes_no_new_keys() {
         let (mut app, dir) = crate::app::tests::test_app("session-no-letters");
         let path = app.workspace.root.join("a.txt");
@@ -1814,7 +1858,14 @@ mod tests {
         let gone = app.workspace.root.join("gone.txt");
         app.editor.restore_closed_bookmarks(&[(gone.clone(), 4, digit(2)), (gone, 1, plain())]);
         let json = serde_json::to_string(&app.session()).unwrap();
-        for key in ["bookmark_letters", "bookmark_groups", "closed_bookmark_letters", "closed_bookmark_groups", "bookmark_default_group"] {
+        for key in [
+            "bookmark_letters",
+            "bookmark_groups",
+            "closed_bookmark_letters",
+            "closed_bookmark_groups",
+            "bookmark_default_group",
+            "bookmark_group_order",
+        ] {
             assert!(!json.contains(key), "{key} in {json}");
         }
         assert!(json.contains("bookmark_digits") && json.contains("closed_plain_bookmarks"));
