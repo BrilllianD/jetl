@@ -419,7 +419,8 @@ pub fn server_name(client: &str) -> &str {
 pub struct ServerOverride {
     /// The command and its arguments; empty turns the server off.
     pub command: Option<Vec<String>>,
-    /// jetl language ids (`LanguageDef::name`) the server is used for.
+    /// jetl language ids (`LanguageDef::name`) the server is used for. On an `extra` server `"*"` means
+    /// every language and `"plaintext"` the buffers with no language.
     pub languages: Option<Vec<String>>,
     /// `initializationOptions` of `initialize`.
     pub init_options: Option<Value>,
@@ -443,9 +444,16 @@ pub struct ServerConfig {
 /// The language entry that stands for every language (only on an `extra` server).
 pub const ANY_LANGUAGE: &str = "*";
 
+/// The language entry that stands for buffers with no language (only on an `extra` server); `languageId` of those buffers.
+pub const PLAIN_TEXT: &str = "plaintext";
+
 impl ServerConfig {
     /// Whether the server takes buffers of `language`: listed, or [`ANY_LANGUAGE`] on an extra server.
+    /// [`PLAIN_TEXT`] is only served when listed by an extra server; `"*"` does not cover it.
     pub fn serves(&self, language: &str) -> bool {
+        if language == PLAIN_TEXT {
+            return self.extra && self.languages.iter().any(|l| l == PLAIN_TEXT);
+        }
         self.languages.iter().any(|l| l == language || (self.extra && l == ANY_LANGUAGE))
     }
 }
@@ -475,7 +483,21 @@ impl LspConfig {
     /// Every server, user-defined ones first (by name), then the built-in
     /// ones with the user's changes; servers turned off are left out.
     pub fn servers(&self) -> Vec<ServerConfig> {
-        self.all().into_iter().filter(|s| s.extra || !s.languages.iter().any(|l| l == ANY_LANGUAGE)).collect()
+        let mut servers: Vec<ServerConfig> =
+            self.all().into_iter().filter(|s| s.extra || !s.languages.iter().any(|l| l == ANY_LANGUAGE)).collect();
+        for s in servers.iter_mut().filter(|s| !s.extra) {
+            s.languages.retain(|l| l != PLAIN_TEXT);
+        }
+        servers
+    }
+
+    /// Names of the main servers `servers()` strips `"plaintext"` from (those `misplaced_wildcards` names are left out whole).
+    pub fn misplaced_plain_text(&self) -> Vec<String> {
+        self.all()
+            .into_iter()
+            .filter(|s| !s.extra && !s.languages.iter().any(|l| l == ANY_LANGUAGE) && s.languages.iter().any(|l| l == PLAIN_TEXT))
+            .map(|s| s.name)
+            .collect()
     }
 
     /// Names of the servers `servers()` leaves out because `languages = ["*"]` needs `extra = true`.
@@ -569,6 +591,34 @@ mod tests {
         };
         assert!(!plain.serves("rust"), "the wildcard needs extra");
         assert!(super::ServerConfig { extra: true, ..plain }.serves("rust"));
+    }
+
+    #[test]
+    fn plaintext_is_served_only_by_extras_that_list_it() {
+        let text = "[lsp.servers.typos]\ncommand = [\"typos-lsp\"]\nlanguages = [\"*\"]\nextra = true\n\
+                    [lsp.servers.harper]\ncommand = [\"harper-ls\"]\nlanguages = [\"*\", \"plaintext\"]\nextra = true\n\
+                    [lsp.servers.pl]\ncommand = [\"pl\"]\nlanguages = [\"python\", \"plaintext\"]\n\
+                    [lsp.servers.bad]\ncommand = [\"bad\"]\nlanguages = [\"*\", \"plaintext\"]\n";
+        let cfg = Config::parse(text).unwrap().lsp;
+        let servers = cfg.servers();
+        let names = |l: &'static str| super::extra_servers(&servers, l).map(|s| s.name.clone()).collect::<Vec<_>>();
+        assert_eq!(names(super::PLAIN_TEXT), ["harper"]);
+        assert_eq!(names("rust"), ["harper", "typos"]);
+        let pl = servers.iter().find(|s| s.name == "pl").unwrap();
+        assert_eq!(pl.languages, ["python"]);
+        assert_eq!(cfg.misplaced_plain_text(), ["pl"]);
+        assert_eq!(cfg.misplaced_wildcards(), ["bad"]);
+        assert!(super::main_server(&servers, super::PLAIN_TEXT).is_none());
+        let hand = super::ServerConfig {
+            name: "h".into(),
+            command: vec!["h".into()],
+            languages: vec!["plaintext".into()],
+            init_options: None,
+            settings: None,
+            extra: false,
+        };
+        assert!(!hand.serves(super::PLAIN_TEXT), "a main server never serves plaintext");
+        assert!(crate::editor::syntax::LANGUAGES.iter().all(|l| l.name != super::PLAIN_TEXT));
     }
 
     #[test]

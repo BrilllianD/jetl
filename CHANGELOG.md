@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `"plaintext"` in `languages` of an extra language server (`extra = true`) covers files with a path and no language (`.txt`, `.log`), sent as `languageId` `"plaintext"`; `["*", "plaintext"]` covers every file. `["*"]` alone still skips them, and a main server listing `"plaintext"` ignores that entry with a warning. The status bar names the server (yman 484).
+
 ### Fixed
 
 - Closing the terminal window (SIGHUP) or `kill` (SIGTERM) now keeps unsaved changes the way a quit does: hot exit, or a crash-recovery dump with `hot_exit = false`. A closed terminal no longer gets escape codes written to it on exit (yman 483).

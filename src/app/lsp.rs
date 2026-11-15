@@ -493,6 +493,11 @@ impl App {
                 let text = format!("Language server {name} is ignored: languages = [\"*\"] needs extra = true in [lsp.servers.{name}]");
                 notes.push((Level::Warn, text));
             }
+            for name in self.config.lsp.misplaced_plain_text() {
+                let text =
+                    format!("Language server {name}: \"plaintext\" in languages is ignored; it needs extra = true in [lsp.servers.{name}]");
+                notes.push((Level::Warn, text));
+            }
         }
         let servers = Arc::clone(self.lsp.servers.get_or_insert_with(|| Arc::new(self.config.lsp.servers())));
         let gone: HashSet<BufferId> = self
@@ -523,8 +528,9 @@ impl App {
             let server = language.and_then(|language| crate::lsp::main_server(&servers, language));
             let key = server.map(|server| if is_scratch { crate::lsp::scratch_client(&server.name) } else { server.name.clone() });
             // Extra servers never take scratch files.
-            let extras: Vec<&ServerConfig> = match (language, &buf.path) {
-                (Some(language), Some(_)) if !is_scratch => crate::lsp::extra_servers(&servers, language).collect(),
+            let extra_language = language.unwrap_or(crate::lsp::PLAIN_TEXT);
+            let extras: Vec<&ServerConfig> = match &buf.path {
+                Some(_) if !is_scratch => crate::lsp::extra_servers(&servers, extra_language).collect(),
                 _ => Vec::new(),
             };
             if lsp.docs.get(&buf.id).is_some_and(|d| {
@@ -539,7 +545,7 @@ impl App {
                 .iter()
                 .filter(|((id, n), d)| {
                     *id == buf.id
-                        && (buf.path.as_ref() != Some(&d.path) || language != Some(d.language) || !extras.iter().any(|s| &s.name == n))
+                        && (buf.path.as_ref() != Some(&d.path) || extra_language != d.language || !extras.iter().any(|s| &s.name == n))
                 })
                 .map(|(k, _)| k.clone())
                 .collect();
@@ -551,7 +557,10 @@ impl App {
             if !lsp.has_doc(buf.id) {
                 untrack(buf);
             }
-            let (Some(language), Some(path)) = (language, buf.path.clone()) else { continue };
+            let Some(path) = buf.path.clone() else { continue };
+            if language.is_none() && extras.is_empty() {
+                continue;
+            }
             // Taken once for every document of the buffer.
             let edits = std::mem::take(&mut buf.lsp_pending);
             let full = std::mem::replace(&mut buf.lsp_full_resync, false);
@@ -579,13 +588,13 @@ impl App {
                         ));
                     }
                 } else if extra_size_ok(buf, &self.config)
-                    && let Some(doc) = open_doc(&lsp.clients[&s.name], buf, language, &path, s.name.clone())
+                    && let Some(doc) = open_doc(&lsp.clients[&s.name], buf, extra_language, &path, s.name.clone())
                 {
                     lsp.extra_docs.insert((buf.id, s.name.clone()), doc);
                     buf.lsp_tracked = true;
                 }
             }
-            let (Some(server), Some(key)) = (server, key) else { continue };
+            let (Some(language), Some(server), Some(key)) = (language, server, key) else { continue };
             // Scratch files belong to no project: no server for them unless
             // `[lsp] scratches` is on (one saved into the directory was
             // closed above).
@@ -996,7 +1005,7 @@ impl App {
     /// nor for files `lsp_sync` will not open: over `max_highlight_bytes` and
     /// not already open on an extra, which keeps syncing as the file grows).
     fn buffer_extra(&self, b: &Buffer) -> Option<String> {
-        let language = b.language()?.name;
+        let language = b.language().map_or(crate::lsp::PLAIN_TEXT, |l| l.name);
         if b.path.as_ref().is_some_and(|p| p.starts_with(self.paths.scratches_dir())) {
             return None;
         }
@@ -1019,7 +1028,6 @@ impl App {
     pub fn lsp_status(&self) -> Option<LspStatus> {
         let b = self.editor.active_buffer()?;
         b.path.as_ref()?;
-        b.language()?;
         let name = self.buffer_server(b).or_else(|| self.buffer_extra(b))?;
         if !self.config.lsp.enabled {
             return Some(LspStatus::Down("LSP: off".into()));
@@ -2055,6 +2063,67 @@ pub(crate) mod tests {
         handle_next(&mut app, is_lsp).await;
         let counts = app.problem_counts().unwrap();
         assert_eq!((counts.errors, counts.warnings), (0, 1));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_plain_text_file_opens_only_on_plaintext_extras() {
+        let (mut app, dir) = test_app("lsp-plaintext");
+        let mut rx = with_named_fake_servers(&mut app, incremental(), &[]);
+        typos(&mut app);
+        let harper = crate::lsp::ServerOverride {
+            command: Some(vec!["harper-ls".into()]),
+            languages: Some(vec!["*".into(), "plaintext".into()]),
+            extra: true,
+            ..Default::default()
+        };
+        app.config.lsp.servers.insert("harper".into(), harper);
+        let path = load(&mut app, "notes.txt", "teh cat\n");
+        app.lsp_sync();
+        let mut servers = started(&mut app, &mut rx, &["harper"]).await;
+        let server = servers.get_mut("harper").unwrap();
+        let open = server.recv("textDocument/didOpen").await;
+        assert_eq!(open["params"]["textDocument"]["languageId"], "plaintext");
+        assert_eq!(app.lsp_status(), Some(LspStatus::Idle("harper".into())));
+        act(&mut app, EditorAction::InsertChar('x'));
+        let change = server.recv("textDocument/didChange").await;
+        assert_eq!(change["params"]["textDocument"]["version"], 2);
+        publish_v(server, &path, None, json!([diag_json(0, 0, 0, 3, 2, "teh")]));
+        handle_next(&mut app, is_lsp).await;
+        let counts = app.problem_counts().unwrap();
+        assert_eq!((counts.errors, counts.warnings), (0, 1));
+        app.editor.force_close(app.editor.active().unwrap());
+        app.lsp_sync();
+        server.recv("textDocument/didClose").await;
+        assert!(!app.lsp.clients.contains_key("typos"), "a `*` alone never covers a file with no language");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_main_server_with_plaintext_keeps_its_languages_with_a_warning() {
+        let (mut app, dir) = test_app("lsp-plaintext-main");
+        let mut rx = with_named_fake_servers(&mut app, incremental(), &[]);
+        let spell = crate::lsp::ServerOverride {
+            command: Some(vec!["spell".into()]),
+            languages: Some(vec!["rust".into(), "plaintext".into()]),
+            ..Default::default()
+        };
+        app.config.lsp.servers.insert("spell".into(), spell);
+        let off = crate::lsp::ServerOverride { command: Some(vec![]), ..Default::default() };
+        app.config.lsp.servers.insert("rust-analyzer".into(), off);
+        let text = "Language server spell: \"plaintext\" in languages is ignored; it needs extra = true in [lsp.servers.spell]";
+        let warns = |app: &App| app.notifications.iter().filter(|n| n.level == Level::Warn && n.text == text).count();
+        load(&mut app, "a.txt", "hello\n");
+        app.lsp_sync();
+        app.lsp_sync();
+        assert_eq!(warns(&app), 1);
+        assert!(app.lsp.clients.is_empty() && rx.try_recv().is_err());
+        app.lsp_restart();
+        assert_eq!(warns(&app), 2);
+        assert!(app.lsp.clients.is_empty());
+        load(&mut app, "a.rs", "fn main() {}\n");
+        app.lsp_sync();
+        started(&mut app, &mut rx, &["spell"]).await;
         let _ = std::fs::remove_dir_all(&dir);
     }
 

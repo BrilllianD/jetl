@@ -245,7 +245,7 @@ scratches = false              # language servers for scratch files too (own cli
 # name adds a server. Omitted keys keep the built-in values.
 # [lsp.servers.rust-analyzer]
 # command = ["rust-analyzer"]    # the command and its arguments; [] turns the server off
-# languages = ["rust"]           # language ids, as the status bar shows them
+# languages = ["rust"]           # language ids, as the status bar shows them; an extra also takes "*" (every language) and "plaintext" (files with no language)
 # init_options = {}              # sent as initializationOptions
 # settings = { rust-analyzer = { check = { command = "clippy" } } }  # answers workspace/configuration
 # extra = false                  # run next to the language's main server: sync and diagnostics only (spell checkers)
@@ -837,8 +837,11 @@ closes), `didCreateFiles`/`didRenameFiles`/`didDeleteFiles` and
 editor, the Problems window and the status bar counts. It gets no requests, so
 no completion, navigation, rename or quick fixes from it (Alt+Enter asks the
 main server only). `languages = ["*"]`, valid only with `extra = true`, means
-every file that has a language (plain `.txt` has none); a main server with `"*"`
-is ignored with a warning. A language with no main server (Markdown) opens on
+every file that has a language; `"plaintext"`, also valid only with
+`extra = true`, means every file with a path and no language (`.txt`; the server
+is sent `languageId` `"plaintext"`), and `["*", "plaintext"]` covers both. `["*"]`
+alone never opens a file with no language. A main server with `"*"` is ignored
+with a warning, and one listing `"plaintext"` loses that entry with a warning. A language with no main server (Markdown) opens on
 the extra server alone, and the status bar names it. Extras do not open scratch
 files, nor files over `[editor] max_highlight_bytes`. Changes apply after
 Help > Restart Language Servers. Recipes:
@@ -849,7 +852,7 @@ misspellings in identifiers, comments and strings, as Information:
 ```toml
 [lsp.servers.typos]
 command = ["typos-lsp"]
-languages = ["*"]
+languages = ["*", "plaintext"]
 extra = true
 # init_options = { diagnosticSeverity = "Hint" }   # Error, Warning, Information (default) or Hint
 ```
@@ -861,7 +864,7 @@ it for prose:
 ```toml
 [lsp.servers.harper-ls]
 command = ["harper-ls", "--stdio"]
-languages = ["*"]               # or e.g. ["markdown", "gitcommit", "rust"]
+languages = ["*", "plaintext"]  # or e.g. ["markdown", "gitcommit", "rust"]
 extra = true
 settings = { harper-ls = { diagnosticSeverity = "information" } }   # hint (default), information, warning or error
 ```
