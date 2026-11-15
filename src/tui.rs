@@ -198,6 +198,27 @@ pub fn restore() {
     let _ = disable_raw_mode();
 }
 
+/// Forget the terminal without writing to it: the tty is gone (SIGHUP or EIO),
+/// so a later `restore()` (the panic hook) returns early.
+pub fn abandon() {
+    ACTIVE.store(false, Ordering::Relaxed);
+    ENHANCED.store(false, Ordering::Relaxed);
+    CARET_BLOCK.store(false, Ordering::Relaxed);
+}
+
+/// True when `e` is the EIO a hung-up tty returns from a read or write.
+pub fn is_hangup(e: &io::Error) -> bool {
+    #[cfg(unix)]
+    {
+        e.raw_os_error() == Some(libc::EIO)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = e;
+        false
+    }
+}
+
 /// Which thread a panic ran on, relative to the one that installed the hook.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PanicRoute {
@@ -316,6 +337,14 @@ mod tests {
     use ratatui::style::Style;
 
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn is_hangup_is_true_only_for_eio() {
+        assert!(is_hangup(&io::Error::from_raw_os_error(libc::EIO)));
+        assert!(!is_hangup(&io::Error::from_raw_os_error(libc::EPIPE)));
+        assert!(!is_hangup(&io::Error::other("x")));
+    }
 
     #[test]
     fn route_is_main_only_on_the_installing_thread() {

@@ -523,8 +523,8 @@ its busy id before the generation check, so the spinner never sticks.
   adapter (after the stop stages, or on quit with an adapter that does not answer), the debuggee ends
   only if the adapter's death takes it. With gdb it did: `kill -9` of the gdb (step 8 of the "Debug and Stop"
   scenario in TESTING.md), and `kill -STOP` of it followed by Ctrl+F2 or Ctrl+Q (steps 10 and 11), left
-  no debuggee. Other adapters are not verified. jetl has no signal handler, so its death by SIGKILL, SIGTERM or SIGHUP
-  reaches gdb in one of two ways. Stdin's EOF ends a gdb that runs (`main_loop` then `quit`), which takes the debuggee.
+  no debuggee. Other adapters are not verified. SIGTERM and SIGHUP quit as Ctrl+Q does (`AppMsg::ExitSignal`, posted by the signal task in `main.rs`), so
+  `shutdown` ends the debug session; only SIGKILL (or a jetl that never finishes its shutdown) reaches gdb in one of two ways. Stdin's EOF ends a gdb that runs (`main_loop` then `quit`), which takes the debuggee.
   A gdb that is stopped cannot read it, so the adapter named `gdb` is started by `spawn_tied_to_thread`
   (`PR_SET_PDEATHSIG` = SIGKILL, Linux only, the one signal a stopped process acts on), and its death takes the debuggee
   through ptrace. The kernel's rule is about the forking thread, so this has to be called on the main loop:
@@ -553,6 +553,11 @@ its busy id before the generation check, so the spinner never sticks.
   `App::run` writes it again after the loop unless "Discard and exit" was
   chosen. The next session load of the root restores it silently through
   the crash-recovery restore code. A root switch is not a hot exit.
+  A SIGHUP or SIGTERM ends the loop with no dialog (`AppMsg::ExitSignal`,
+  `App::loop_end_writes`), and with `hot_exit = false` it writes a crash dump
+  instead. It skips `quit_merge`, so an unfinished conflict resolution is
+  lost, as on a crash. A hung-up tty (SIGHUP, or EIO from a read, `clear` or
+  `draw`) makes jetl skip every draw and `tui::restore` (`tui::abandon`).
 
 ## Carets
 

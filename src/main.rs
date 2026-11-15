@@ -71,11 +71,16 @@ async fn main() -> Result<()> {
     #[cfg(unix)]
     listen_exit_signals(app.bus_tx.clone());
     let result = app.run(&mut terminal).await;
-    // A failed draw ends the loop without the quit prompt: keep the
-    // unsaved buffers the way the panic hook does, then clean up as a quit
-    // does, without drawing.
+    // A draw error other than EIO ends the loop without the quit prompt: keep
+    // the unsaved buffers the way the panic hook does, then clean up as a
+    // quit does, without drawing. An EIO or SIGHUP means the tty is gone: it
+    // is a hot exit like a quit, and nothing more is written to the terminal.
     let saved = if result.is_err() { app.finish_after_error().await } else { None };
-    tui::restore();
+    if app.terminal_gone() {
+        tui::abandon();
+    } else {
+        tui::restore();
+    }
     if let Some((dir, n)) = saved {
         jetl::recovery::print_dump_note(&dir, n);
     }

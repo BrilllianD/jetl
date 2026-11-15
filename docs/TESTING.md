@@ -924,9 +924,21 @@ Then, one start each:
   Warn toast says "Changed on disk since the last session: notes.txt; saving
   asks before overwriting". Ctrl+S: the "File changed on disk" dialog with
   Overwrite, Reload, Cancel; Cancel leaves the file `pulled`.
-- Terminal closed: start, type, then `/tmp/tm.sh kill-session -t jetl`
-  (SIGHUP). jetl has no signal handler, so nothing is kept (as for crash
-  recovery); the next start shows no dialog and the original text.
+Each of the next three runs at 80x24 and at 120x40, with
+`RUST_LOG=jetl=debug` added to `run()`'s environment for these starts:
+
+- Terminal closed: start, type `HUP `, then `/tmp/tm.sh kill-session -t jetl`
+  and `sleep 3`. `$H/state/jetl/hot_exit/*/manifest.json` names notes.txt,
+  `jetl.log` has `exit signal: SIGHUP` and no flood of `terminal event error`
+  lines, `pgrep -f "$PWD/target/debug/jetl"` prints nothing, and the next
+  `run` restores `HUP one` silently.
+- SIGTERM: start, type `TERM `, then
+  `kill -TERM $(pgrep -f "$PWD/target/debug/jetl")` and `sleep 2`. The capture
+  shows a normal shell screen with `EXIT=0` (the terminal was restored), and
+  the next `run` restores `TERM one`.
+- SIGTERM with hot exit off: use the Off config, type, `kill -TERM`. There is
+  no `hot_exit` entry for `$T`, a `recovery/<pid>-<secs>` dump exists, and the
+  next start offers "Recover Unsaved Changes", where Enter restores the text.
 - `/tmp/tm.sh kill-server; /tmp/tm.sh ls` reports no server.
 
 ### Scenario: worker panic

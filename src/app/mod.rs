@@ -730,6 +730,7 @@ impl App {
                     urgent = true;
                     match ev {
                         Some(Ok(ev)) => self.handle_term_event(ev),
+                        Some(Err(e)) if crate::tui::is_hangup(&e) => self.terminal_hung_up(&e),
                         Some(Err(e)) => { tracing::error!("terminal event error: {e}"); }
                         None => { self.should_quit = true; }
                     }
@@ -748,20 +749,44 @@ impl App {
             self.recovery_snapshot();
             self.lsp_sync();
             if self.needs_clear {
-                term.clear()?;
+                if let Err(e) = term.clear() {
+                    if crate::tui::is_hangup(&e) {
+                        self.terminal_hung_up(&e);
+                        break;
+                    }
+                    return Err(e.into());
+                }
                 self.needs_clear = false;
                 self.dirty_frame = true;
                 urgent = true;
             }
             let now = Instant::now();
             if self.dirty_frame && pacer.due(urgent, now) {
-                term.draw(|f| crate::ui::render(self, f))?;
+                if let Err(e) = term.draw(|f| crate::ui::render(self, f)) {
+                    if crate::tui::is_hangup(&e) {
+                        self.terminal_hung_up(&e);
+                        break;
+                    }
+                    return Err(e.into());
+                }
                 crate::tui::set_caret_style(self.caret_style());
                 self.dirty_frame = false;
                 pacer.drawn(now);
             }
         }
         Ok(())
+    }
+
+    /// True once the terminal is gone (SIGHUP, or EIO from the tty): nothing may be written to it.
+    pub fn terminal_gone(&self) -> bool {
+        self.exit_signal == Some(true)
+    }
+
+    /// The tty failed with EIO: quit like a SIGHUP.
+    pub(crate) fn terminal_hung_up(&mut self, e: &std::io::Error) {
+        tracing::info!("terminal hung up: {e}");
+        self.exit_signal = Some(true);
+        self.should_quit = true;
     }
 
     /// Leaving jetl, after a quit or a run loop error; nothing here draws.

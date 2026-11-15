@@ -685,6 +685,21 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn a_hung_up_tty_quits_like_a_sighup() {
+        let (mut app, dir) = test_app("hung-up-tty");
+        dirty_a_and_notes(&mut app);
+        app.terminal_hung_up(&std::io::Error::from_raw_os_error(libc::EIO));
+        assert!(app.should_quit && app.terminal_gone());
+        assert!(app.loop_end_writes());
+        assert_eq!(manifest(&app).buffers.len(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+        let (mut fresh, dir) = test_app("hung-up-tty-sigterm");
+        fresh.handle_msg(AppMsg::ExitSignal { hangup: false });
+        assert!(!fresh.terminal_gone());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
     async fn quit_keeps_unsaved_buffers_without_asking() {
         let (mut app, dir) = test_app("hot-exit-quit");
         dirty_a_and_notes(&mut app);
