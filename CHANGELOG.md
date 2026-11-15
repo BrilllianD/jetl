@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Rename Macro… and Delete Macro… (Find Action, no keys) rename or delete a saved keyboard macro; a rename onto a name already saved is refused, and a delete asks first (yman 485).
+- Edit > Rename Macro… and Delete Macro… (Find Action too, no keys) rename or delete a saved keyboard macro; a rename onto a name already saved is refused, and a delete asks first (yman 485).
 - `"plaintext"` in `languages` of an extra language server (`extra = true`) covers files with a path and no language (`.txt`, `.log`), sent as `languageId` `"plaintext"`; `["*", "plaintext"]` covers every file. `["*"]` alone still skips them, and a main server listing `"plaintext"` ignores that entry with a warning. The status bar names the server (yman 484).
 - Alt+Enter also asks each extra language server (typos-lsp, harper-ls) that has a diagnostic under the caret, and lists its quick fixes after the main server's, marked `(server)`; a picked row is resolved and run by the server that offered it, and a slow or failing extra server never holds up the list; rows of an extra server that answers after the list opened are added at its end (yman 484).
 

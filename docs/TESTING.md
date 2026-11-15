@@ -4087,6 +4087,9 @@ Recorded: keymap actions, typed text, bracketed pastes into the editor and the f
 6. Two processes: start another jetl on another root with the same `XDG_STATE_HOME`; save `first` in one and `second` in the other. The file lists both, and Find Action in the first lists `Play macro 'second'` without a restart.
 7. Corrupt store: write `{bad` to the file, start, Save As `z`: a warning starting `macros ` and containing `not valid JSON`, and the file still reads `{bad`.
 8. Restart: Ctrl+Shift+F5 says `No macro recorded yet` (the unnamed macro is not kept); Find Action still lists `Play macro 'bang'`.
+9. Seed `bang` and `dash`. F1, `rename macro`, Enter: picker `Rename Macro`, `Macro to rename:`, rows `bang` and `dash`. Pick `bang`: input `Rename Macro`, `New name for 'bang':`, field `bang`, `Rename`. Type `dash`, Enter: error toast `A macro named 'dash' already exists`, the file is byte-identical. Rename again to `boom`: toast `Renamed macro 'bang' to 'boom'`, the file has `boom` and no `bang`, Find Action `boom` shows `Play macro 'boom'`.
+10. F1, `delete macro`, Enter, pick `dash`: dialog `Delete Macro`, `Delete macro 'dash'?`, `Delete` and `Cancel`. Escape leaves the file unchanged; again and `Delete`: toast `Deleted macro 'dash'`, the file holds only `boom`. With no saved macros both actions toast `No saved macros` and open no dialog.
+11. F10, Edit: `Rename Macro…` and `Delete Macro…` follow `Save Macro As…`. At 80x24 say whether the menu scrolls to reach them.
 
 ### Scenario: shelf
 

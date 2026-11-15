@@ -105,6 +105,8 @@ pub const MAIN_MENU: &[(&str, char, &[Row])] = &[
             Item("Start/Stop Macro Recording", "editor.macro_record"),
             Item("Play Back Last Macro", "editor.macro_play"),
             Item("Save Macro As…", "editor.macro_save_as"),
+            Item("Rename Macro…", "editor.macro_rename"),
+            Item("Delete Macro…", "editor.macro_delete"),
             Sep,
             Item("Rename…", "lsp.rename"),
             Item("Show Context Actions", "lsp.context_actions"),
