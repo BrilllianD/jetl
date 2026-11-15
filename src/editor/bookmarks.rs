@@ -439,6 +439,7 @@ impl Editor {
         };
         self.buffers.iter_mut().flat_map(|b| b.bookmarks.values_mut()).for_each(moved);
         self.closed_bookmarks.values_mut().flat_map(|lines| lines.values_mut()).for_each(moved);
+        self.bookmark_group_order.retain(|g| *g != new);
         for g in self.bookmark_group_order.iter_mut().filter(|g| *g == old) {
             *g = new.clone();
         }
@@ -1078,6 +1079,37 @@ mod tests {
         assert_eq!(app.editor.groups_in_use(), ["later"]);
         assert_eq!(marks(&app), vec![(0, plain()), (2, in_group("later"))]);
         assert_eq!(app.editor.closed_bookmarks(), vec![(gone.clone(), 1, plain()), (gone, 3, in_group("later"))]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn rename_onto_a_name_kept_in_the_stored_order_leaves_no_duplicate() {
+        let (mut app, dir) = test_app("bookmark-rename-order-dup");
+        open(&mut app, "a.txt", "0\n1\n");
+        let id = app.editor.active_buffer().unwrap().id;
+        app.editor.move_bookmark_to_group(id, 0, Some("A".into()));
+        // "B" is in the stored order (a session) but no bookmark is in it.
+        app.editor.set_group_order(&["A".to_string(), "B".to_string()]);
+        app.editor.rename_bookmark_group(Some("A"), "B").unwrap();
+        assert_eq!(app.editor.group_order(), ["B"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn bookmark_dialogs_open_with_no_tab() {
+        let (mut app, dir) = test_app("bookmark-no-tab");
+        let gone = app.workspace.root.join("gone.txt");
+        let in_group = |g: &str| Bookmark { mnemonic: None, group: Some(g.into()) };
+        app.editor.restore_closed_bookmarks(&[(gone.clone(), 1, in_group("API"))]);
+        assert!(app.editor.active_buffer().is_none());
+        app.perform(Action::Editor(EditorAction::ShowBookmarks));
+        assert_eq!(items(&app), ["API: ◆ gone.txt:2 (closed)"]);
+        app.dialog = None;
+        app.perform(Action::Editor(EditorAction::RenameBookmarkGroup));
+        assert_eq!(items(&app), ["Bookmarks", "API"]);
+        app.dialog = None;
+        app.perform(Action::Editor(EditorAction::DeleteBookmarkGroup));
+        assert_eq!(items(&app), ["API"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

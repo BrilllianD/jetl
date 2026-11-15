@@ -312,8 +312,9 @@ pub const MAIN_MENU: &[(&str, char, &[Row])] = &[
 ];
 
 /// Whether a menu row needs an active editor tab: editor actions (but
-/// Back/Forward, which reopen closed files, and the app-wide macro rename
-/// and delete), language server actions (but
+/// Back/Forward, which reopen closed files, the app-wide macro rename and
+/// delete, and the bookmark list and group rename and delete, which read
+/// only the bookmarks), language server actions (but
 /// Restart), file history and Select in Project. Such rows are disabled
 /// while no tab is open.
 pub fn needs_buffer(action: &Action) -> bool {
@@ -326,6 +327,9 @@ pub fn needs_buffer(action: &Action) -> bool {
                 | EditorAction::SwitcherBack
                 | EditorAction::MacroRename
                 | EditorAction::MacroDelete
+                | EditorAction::ShowBookmarks
+                | EditorAction::RenameBookmarkGroup
+                | EditorAction::DeleteBookmarkGroup
         ),
         Action::Lsp(a) => !matches!(a, LspAction::Restart),
         Action::Git(GitAction::FileHistory)
@@ -495,6 +499,14 @@ mod tests {
         assert!(!needs_buffer(&Action::Editor(EditorAction::MacroRename)));
         assert!(!needs_buffer(&Action::Editor(EditorAction::MacroDelete)));
         assert!(needs_buffer(&Action::Editor(EditorAction::MacroPlay)));
+    }
+
+    #[test]
+    fn bookmark_list_and_group_rename_and_delete_need_no_open_tab() {
+        assert!(!needs_buffer(&Action::Editor(EditorAction::ShowBookmarks)));
+        assert!(!needs_buffer(&Action::Editor(EditorAction::RenameBookmarkGroup)));
+        assert!(!needs_buffer(&Action::Editor(EditorAction::DeleteBookmarkGroup)));
+        assert!(needs_buffer(&Action::Editor(EditorAction::MoveBookmarkToGroup)));
     }
 
     fn bar() -> MenuBar {

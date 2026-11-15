@@ -1167,7 +1167,11 @@ with `/tmp/tm.sh` as in "Run it", `[lsp]` `enabled = false` and `[ui]` `toolbar 
     Alt+Shift+Up/Down just moves the selection.
 13. `C-q`, then `jq` of the session file shows `bookmark_default_group` `"Inbox"`; start jetl again: Shift+F11
     reads `Inbox: ...` rows (the name is back), and `bookmark_group_order` holds `["later"]`.
-14. `/tmp/tm.sh kill-server`; no `tmux -L jetl` server and no `jetl` process is left.
+14. Close every tab (the `later` bookmark's file included), on the same `$H`: F10, Navigate: `Bookmarks…`, `Rename Bookmark Group…` and
+    `Delete Bookmark Group…` are enabled (no file needed). `Bookmarks…` lists the closed file's rows ending `(closed)`;
+    Escape; `Rename Bookmark Group…` opens the picker; Escape; `Delete Bookmark Group…` opens its picker (or, with no
+    named group, the toast `No bookmark groups`).
+15. `/tmp/tm.sh kill-server`; no `tmux -L jetl` server and no `jetl` process is left.
 
 Ctrl+F11 then the same mnemonic on its line removes the bookmark; the same
 letter on another line moves it there.
