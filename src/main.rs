@@ -73,8 +73,9 @@ async fn main() -> Result<()> {
     let result = app.run(&mut terminal).await;
     // A draw error other than EIO ends the loop without the quit prompt: keep
     // the unsaved buffers the way the panic hook does, then clean up as a
-    // quit does, without drawing. An EIO or SIGHUP means the tty is gone: it
-    // is a hot exit like a quit, and nothing more is written to the terminal.
+    // quit does, without drawing. An EIO from the terminal means the tty is
+    // gone: it is a hot exit like a quit, and nothing more is written to the
+    // terminal. A SIGHUP alone restores with errors ignored.
     let saved = if result.is_err() { app.finish_after_error().await } else { None };
     if app.terminal_gone() {
         tui::abandon();

@@ -186,6 +186,8 @@ pub struct App {
     /// An exit signal arrived: `Some(true)` for SIGHUP (the terminal is gone), `Some(false)` for SIGTERM.
     /// Once `Some(true)` it stays so.
     pub(crate) exit_signal: Option<bool>,
+    /// The run loop itself saw EIO from the terminal: nothing may be written to it.
+    tty_failed: bool,
     pub dirty_frame: bool,
     needs_clear: bool,
     pub bus_tx: UnboundedSender<AppMsg>,
@@ -438,6 +440,7 @@ impl App {
             should_quit: false,
             quit_discards: false,
             exit_signal: None,
+            tty_failed: false,
             dirty_frame: true,
             needs_clear: false,
             bus_tx,
@@ -777,15 +780,17 @@ impl App {
         Ok(())
     }
 
-    /// True once the terminal is gone (SIGHUP, or EIO from the tty): nothing may be written to it.
+    /// True once the run loop saw EIO from the tty: nothing may be written to it.
+    /// A bare SIGHUP does not count: its writes fail at once with EIO and are ignored.
     pub fn terminal_gone(&self) -> bool {
-        self.exit_signal == Some(true)
+        self.tty_failed
     }
 
     /// The tty failed with EIO: quit like a SIGHUP.
     pub(crate) fn terminal_hung_up(&mut self, e: &std::io::Error) {
         tracing::info!("terminal hung up: {e}");
         self.exit_signal = Some(true);
+        self.tty_failed = true;
         self.should_quit = true;
     }
 

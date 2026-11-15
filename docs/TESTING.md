@@ -932,11 +932,12 @@ Each of the next three runs at 80x24 and at 120x40, with
   `jetl.log` has `exit signal: SIGHUP` and no flood of `terminal event error`
   lines, `pgrep -f "$PWD/target/debug/jetl"` prints nothing, and the next
   `run` restores `HUP one` silently.
-- SIGTERM: start, type `TERM `, then
-  `kill -TERM $(pgrep -f "$PWD/target/debug/jetl")` and `sleep 2`. The capture
+- SIGTERM: `/tmp/tm.sh kill-server;` then start, type `TERM `, then
+  `kill -TERM $(pgrep -f "^$PWD/target/debug/jetl")` and `sleep 2`. The capture
   shows a normal shell screen with `EXIT=0` (the terminal was restored), and
   the next `run` restores `TERM one`.
-- SIGTERM with hot exit off: use the Off config, type, `kill -TERM`. There is
+- SIGTERM with hot exit off: `/tmp/tm.sh kill-server;` then the Off config,
+  type, `kill -TERM $(pgrep -f "^$PWD/target/debug/jetl")`. There is
   no `hot_exit` entry for `$T`, a `recovery/<pid>-<secs>` dump exists, and the
   next start offers "Recover Unsaved Changes", where Enter restores the text.
 - `/tmp/tm.sh kill-server; /tmp/tm.sh ls` reports no server.

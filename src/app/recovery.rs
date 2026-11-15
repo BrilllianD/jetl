@@ -681,6 +681,7 @@ pub(crate) mod tests {
         app.handle_msg(AppMsg::ExitSignal { hangup: true });
         app.handle_msg(AppMsg::ExitSignal { hangup: false });
         assert_eq!(app.exit_signal, Some(true));
+        assert!(!app.terminal_gone(), "a bare SIGHUP still restores the terminal");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
