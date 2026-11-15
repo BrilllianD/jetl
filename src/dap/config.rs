@@ -53,6 +53,27 @@ pub struct AdapterOverride {
     /// Arguments of the adapter's `launch` request; replaces the built-in ones whole. `${language}` becomes the language in use.
     #[serde(deserialize_with = "table_opt")]
     pub launch: Option<Value>,
+    /// How the adapter and jetl talk; omitted keeps the built-in's, else `stdio`.
+    pub transport: Option<Transport>,
+}
+
+/// How jetl reaches an adapter.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Transport {
+    /// The adapter's stdin and stdout.
+    #[default]
+    Stdio,
+    /// The adapter dials a unix socket jetl listens on; `${socket}` in the command is its path.
+    ClientAddr,
+}
+
+/// In an adapter's command with `client-addr`: becomes the socket's path.
+pub const SOCKET_VAR: &str = "${socket}";
+
+/// `command` with `${socket}` replaced by `path` in every word; `None` when no word holds it.
+pub fn fill_socket(command: &[String], path: &str) -> Option<Vec<String>> {
+    command.iter().any(|w| w.contains(SOCKET_VAR)).then(|| command.iter().map(|w| w.replace(SOCKET_VAR, path)).collect())
 }
 
 /// An adapter as started: the built-in values with the user's changes.
@@ -67,6 +88,7 @@ pub struct AdapterConfig {
     pub exact_env: bool,
     /// Where to get it, shown when it is missing; empty for a user-defined adapter.
     pub install_hint: &'static str,
+    pub transport: Transport,
 }
 
 /// Which request starts the session; `launch` in a block holds that request's arguments.
@@ -127,6 +149,7 @@ struct Builtin {
     launch: fn() -> Value,
     exact_env: bool,
     install_hint: &'static str,
+    transport: Transport,
 }
 
 /// In order: the first one found is the default for a language.
@@ -138,6 +161,7 @@ const BUILTIN: &[Builtin] = &[
         launch: || json!({"terminal": "console", "sourceLanguages": [LANGUAGE_VAR]}),
         exact_env: false,
         install_hint: "the VSIX from github.com/vadimcn/codelldb releases, or AUR codelldb",
+        transport: Transport::Stdio,
     },
     Builtin {
         name: "lldb-dap",
@@ -146,6 +170,7 @@ const BUILTIN: &[Builtin] = &[
         launch: || json!({"console": "internalConsole"}),
         exact_env: false,
         install_hint: "the LLVM packages, Arch lldb",
+        transport: Transport::Stdio,
     },
     Builtin {
         name: "gdb",
@@ -154,6 +179,7 @@ const BUILTIN: &[Builtin] = &[
         launch: || json!({}),
         exact_env: true,
         install_hint: "your distribution's gdb package",
+        transport: Transport::Stdio,
     },
     Builtin {
         name: "debugpy",
@@ -162,6 +188,7 @@ const BUILTIN: &[Builtin] = &[
         launch: || json!({"console": "internalConsole", "subProcess": false}),
         exact_env: false,
         install_hint: "pip install debugpy, Arch python-debugpy",
+        transport: Transport::Stdio,
     },
 ];
 
@@ -185,6 +212,7 @@ impl DebugConfig {
                 launch: o.launch.clone().unwrap_or_else(|| b.map_or_else(|| json!({}), |b| (b.launch)())),
                 exact_env: b.is_some_and(|b| b.exact_env),
                 install_hint: b.map_or("", |b| b.install_hint),
+                transport: o.transport.or(b.map(|b| b.transport)).unwrap_or_default(),
             })
             .filter(|a| a.command.first().is_some_and(|c| !c.is_empty()))
             .collect()
@@ -434,6 +462,29 @@ mod tests {
     }
 
     #[test]
+    fn transport_defaults_to_stdio_and_parses_client_addr() {
+        let by = |c: &DebugConfig, n: &str| c.adapters().into_iter().find(|a| a.name == n).unwrap();
+        let c = cfg(
+            "[debug.adapters.mine]\ncommand = [\"x\"]\n[debug.adapters.other]\ncommand = [\"y\"]\ntransport = \"client-addr\"\n[debug.adapters.gdb]\nlanguages = [\"c\"]\n",
+        );
+        assert_eq!(by(&c, "mine").transport, Transport::Stdio);
+        assert_eq!(by(&c, "other").transport, Transport::ClientAddr);
+        assert_eq!(by(&c, "gdb").transport, Transport::Stdio, "an override without transport keeps the built-in's");
+        let c = cfg("[debug.adapters.gdb]\ntransport = \"client-addr\"\n");
+        assert_eq!(by(&c, "gdb").transport, Transport::ClientAddr);
+        let e = Config::parse("[debug.adapters.x]\ntransport = \"tcp\"\n").unwrap_err().to_string();
+        assert!(e.contains("stdio") && e.contains("client-addr"), "{e}");
+    }
+
+    #[test]
+    fn fill_socket_replaces_every_occurrence() {
+        let words = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let c = words(&["dlv", "--a=unix:${socket}", "${socket}", "${socket}:${socket}"]);
+        assert_eq!(fill_socket(&c, "/r/s"), Some(words(&["dlv", "--a=unix:/r/s", "/r/s", "/r/s:/r/s"])));
+        assert_eq!(fill_socket(&words(&["dlv", "dap"]), "/r/s"), None);
+    }
+
+    #[test]
     fn inline_values_default_on() {
         assert!(cfg("").inline_values);
         assert!(toml::from_str::<DebugConfig>("").unwrap().inline_values);
@@ -620,7 +671,15 @@ mod tests {
     }
 
     fn adapter(launch: Value, exact_env: bool) -> AdapterConfig {
-        AdapterConfig { name: "t".into(), command: vec!["t".into()], languages: vec![], launch, exact_env, install_hint: "" }
+        AdapterConfig {
+            name: "t".into(),
+            command: vec!["t".into()],
+            languages: vec![],
+            launch,
+            exact_env,
+            install_hint: "",
+            transport: Transport::Stdio,
+        }
     }
 
     #[test]

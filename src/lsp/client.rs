@@ -74,10 +74,11 @@ pub fn spawn_tied_to_thread(name: &str, argv: &[String], cwd: &Path) -> std::io:
     spawn_server(name, argv, cwd, true)
 }
 
-fn spawn_server(name: &str, argv: &[String], cwd: &Path, tied: bool) -> std::io::Result<Conn> {
+/// The command shared by the stdio and the logged spawn: own session, `tied` as in [`spawn_tied_to_thread`].
+fn server_command(argv: &[String], cwd: &Path, tied: bool) -> std::io::Result<tokio::process::Command> {
     let program = argv.first().filter(|p| !p.is_empty()).ok_or_else(|| std::io::Error::other("empty command"))?;
     let mut cmd = tokio::process::Command::new(program);
-    cmd.args(&argv[1..]).current_dir(cwd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+    cmd.args(&argv[1..]).current_dir(cwd).kill_on_drop(true);
     #[cfg(not(target_os = "linux"))]
     let _ = tied;
     #[cfg(target_os = "linux")]
@@ -100,21 +101,46 @@ fn spawn_server(name: &str, argv: &[String], cwd: &Path, tied: bool) -> std::io:
             Ok(())
         });
     }
+    Ok(cmd)
+}
+
+/// Log `r` line by line at debug level as `"{name} {stream}: …"`.
+fn log_lines(name: String, stream: &'static str, r: impl AsyncRead + Send + Unpin + 'static) {
+    tokio::spawn(async move {
+        // By bytes: stopping at a line that is not UTF-8 would close the pipe and kill the writer with SIGPIPE.
+        let mut r = BufReader::new(r);
+        let mut line = Vec::new();
+        while r.read_until(b'\n', &mut line).await.is_ok_and(|n| n > 0) {
+            tracing::debug!("{name} {stream}: {}", String::from_utf8_lossy(&line).trim_end());
+            line.clear();
+        }
+    });
+}
+
+fn spawn_server(name: &str, argv: &[String], cwd: &Path, tied: bool) -> std::io::Result<Conn> {
+    let mut cmd = server_command(argv, cwd, tied)?;
+    cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = cmd.spawn()?;
     let (Some(stdin), Some(stdout), Some(stderr)) = (child.stdin.take(), child.stdout.take(), child.stderr.take()) else {
         return Err(std::io::Error::other("no pipes to the server"));
     };
-    let name = name.to_string();
-    tokio::spawn(async move {
-        // By bytes: stopping at a line that is not UTF-8 would close the pipe and kill the writer with SIGPIPE.
-        let mut stderr = BufReader::new(stderr);
-        let mut line = Vec::new();
-        while stderr.read_until(b'\n', &mut line).await.is_ok_and(|n| n > 0) {
-            tracing::debug!("{name} stderr: {}", String::from_utf8_lossy(&line).trim_end());
-            line.clear();
-        }
-    });
+    log_lines(name.to_string(), "stderr", stderr);
     Ok(Conn { reader: Box::new(stdout), writer: Box::new(stdin), child: Some(child) })
+}
+
+/// Start `argv` in `cwd` in its own session for an adapter that talks over a socket: stdin null, stdout and stderr
+/// to the log at debug level. The caller owns the child (`kill_on_drop`).
+pub fn spawn_logged(name: &str, argv: &[String], cwd: &Path) -> std::io::Result<tokio::process::Child> {
+    let mut cmd = server_command(argv, cwd, false)?;
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = cmd.spawn()?;
+    if let Some(out) = child.stdout.take() {
+        log_lines(name.to_string(), "stdout", out);
+    }
+    if let Some(err) = child.stderr.take() {
+        log_lines(name.to_string(), "stderr", err);
+    }
+    Ok(child)
 }
 
 /// What the driver needs to start a server.
@@ -634,6 +660,23 @@ mod tests {
         tokio::io::AsyncReadExt::read_to_string(&mut reader, &mut out).await.unwrap();
         assert_eq!(out, "alive\n");
         drop(child);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn spawn_logged_runs_in_its_own_session_without_stdin() {
+        let dir = std::env::temp_dir().join(format!("jetl-test-spawn-logged-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let out = dir.join("f");
+        let script = format!("read x; echo $? > {}", out.display());
+        let argv = ["sh", "-c", script.as_str()].map(String::from);
+        let mut child = spawn_logged("test", &argv, Path::new("/tmp")).unwrap();
+        let pid = child.id().unwrap() as libc::pid_t;
+        // SAFETY: getpgid only reads the process table.
+        assert_eq!(unsafe { libc::getpgid(pid) }, pid, "its own session leads its own group");
+        tokio::time::timeout(Duration::from_secs(5), child.wait()).await.expect("exits in time").unwrap();
+        assert_eq!(std::fs::read_to_string(&out).unwrap().trim(), "1", "read hit EOF on a null stdin");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     const GEN: u64 = 3;
