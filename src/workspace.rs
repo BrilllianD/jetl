@@ -133,6 +133,19 @@ pub struct BranchSet {
     pub splits: Option<SessionSplits>,
 }
 
+impl BranchSet {
+    /// Rename the bookmark group `old` in every file's stored groups, or drop it when `new` is `None`
+    /// (its bookmarks fall back to the default group, which is never stored).
+    pub fn rename_bookmark_group(&mut self, old: &str, new: Option<&str>) {
+        for file in &mut self.files {
+            match new {
+                Some(n) => file.bookmark_groups.iter_mut().filter(|(g, _)| g == old).for_each(|(g, _)| *g = n.to_string()),
+                None => file.bookmark_groups.retain(|(g, _)| g != old),
+            }
+        }
+    }
+}
+
 /// How often the running app saves the session when it changed.
 pub(crate) const SESSION_SAVE_EVERY: Duration = Duration::from_secs(5);
 
@@ -981,6 +994,18 @@ impl App {
         }
     }
 
+    /// A group rename (`new`) or delete (`None`) also reaches the bookmark sets stored for other branches,
+    /// including the one a branch swap has in flight.
+    pub(crate) fn rewrite_stored_bookmark_group(&mut self, old: &str, new: Option<&str>) {
+        for set in self.branch_sets.values_mut() {
+            set.rename_bookmark_group(old, new);
+        }
+        if let Some((_, set)) = &mut self.branch_swap.pending {
+            set.rename_bookmark_group(old, new);
+        }
+        self.request_session_save();
+    }
+
     /// The next tick saves the session (when loaded and changed).
     pub(crate) fn request_session_save(&mut self) {
         self.session_save.due = Some(Instant::now());
@@ -1709,6 +1734,48 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&fresh_dir);
+    }
+
+    #[tokio::test]
+    async fn group_rename_and_delete_rewrite_stored_branch_sets() {
+        use crate::ui::dialog::{DialogId, DialogResult};
+        let (mut app, dir) = crate::app::tests::test_app("session-group-rewrite");
+        let path = app.workspace.root.join("a.txt");
+        app.editor.open_text(path.clone(), "l0\nl1\nl2\nl3\n", false, &app.theme);
+        let id = app.editor.buffers[0].id;
+        app.editor.move_bookmark_to_group(id, 1, Some("API".into()));
+        app.editor.move_bookmark_to_group(id, 3, Some("later".into()));
+        app.session_branch = Some("main".into());
+        let set = |groups: &[(&str, usize)]| BranchSet {
+            files: vec![SessionFile {
+                path: path.clone(),
+                bookmark_groups: groups.iter().map(|(g, l)| (g.to_string(), *l)).collect(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        app.branch_sets.insert("feature".into(), set(&[("API", 1), ("later", 3), ("x", 5)]));
+        app.branch_swap.pending = Some((1, set(&[("API", 0)])));
+        let groups = |s: &BranchSet| s.files[0].bookmark_groups.clone();
+        let pair = |g: &str, l: usize| (g.to_string(), l);
+        app.finish_dialog(DialogId::RenameBookmarkGroup(Some("API".into())), DialogResult::Text(" Net ".into()));
+        assert_eq!(groups(&app.branch_sets["feature"]), [pair("Net", 1), pair("later", 3), pair("x", 5)]);
+        assert_eq!(groups(&app.branch_swap.pending.as_ref().unwrap().1), [pair("Net", 0)]);
+        assert_eq!(groups(&app.session().branches["feature"]), [pair("Net", 1), pair("later", 3), pair("x", 5)]);
+        // A refused rename changes no store.
+        let before = (app.branch_sets.clone(), app.branch_swap.pending.clone());
+        app.finish_dialog(DialogId::RenameBookmarkGroup(Some("Net".into())), DialogResult::Text("Bookmarks".into()));
+        assert_eq!((app.branch_sets.clone(), app.branch_swap.pending.clone()), before);
+        // Cancel keeps the group; Delete moves its bookmarks to the default group.
+        app.finish_dialog(DialogId::DeleteBookmarkGroup("later".into()), DialogResult::Button(1));
+        assert_eq!((app.branch_sets.clone(), app.branch_swap.pending.clone()), before);
+        assert_eq!(app.editor.groups_in_use(), ["later", "Net"]);
+        app.finish_dialog(DialogId::DeleteBookmarkGroup("later".into()), DialogResult::Button(0));
+        assert_eq!(groups(&app.branch_sets["feature"]), [pair("Net", 1), pair("x", 5)]);
+        assert_eq!(groups(&app.branch_swap.pending.as_ref().unwrap().1), [pair("Net", 0)]);
+        assert_eq!(app.editor.buffers[0].bookmarks[&3].group, None);
+        assert_eq!(app.editor.groups_in_use(), ["Net"]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]

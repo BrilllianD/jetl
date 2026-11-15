@@ -196,6 +196,10 @@ pub enum DialogId {
     RenameBookmarkGroupPick(Vec<Option<String>>),
     /// The new name of the group `.0`; `None` is the default group.
     RenameBookmarkGroup(Option<String>),
+    /// Delete Bookmark Group, the pick: item `i` deletes `.0[i]`.
+    DeleteBookmarkGroupPick(Vec<String>),
+    /// Delete Bookmark Group, the confirmation for group `.0`: Delete / Cancel.
+    DeleteBookmarkGroup(String),
     /// Line ending of the buffer: item 0 is LF, 1 is CRLF.
     LineEnding(crate::editor::buffer::BufferId),
     /// Language of the buffer: item 0 is plain text, `i` is `LANGUAGES[i - 1]`.

@@ -367,6 +367,17 @@ impl Editor {
         Ok(())
     }
 
+    /// Delete the group `name`: its bookmarks, open or closed, move to the default group.
+    pub fn delete_bookmark_group(&mut self, name: &str) {
+        let moved = |bm: &mut Bookmark| {
+            if bm.group.as_deref() == Some(name) {
+                bm.group = None;
+            }
+        };
+        self.buffers.iter_mut().flat_map(|b| b.bookmarks.values_mut()).for_each(moved);
+        self.closed_bookmarks.values_mut().flat_map(|lines| lines.values_mut()).for_each(moved);
+    }
+
     /// Keep the bookmarks of buffer `i`, which is closing.
     pub(super) fn park_bookmarks(&mut self, i: usize) {
         let b = &self.buffers[i];
@@ -970,6 +981,24 @@ mod tests {
         assert_eq!(app.editor.default_group(), "Bookmarks");
         assert_eq!(app.editor.stored_default_group(), None);
         assert_eq!(app.editor.groups_in_use(), ["Net"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn delete_moves_open_and_closed_bookmarks_to_the_default_group() {
+        let (mut app, dir) = test_app("bookmark-delete-group");
+        open(&mut app, "a.txt", "a0\na1\na2\n");
+        let id = app.editor.active_buffer().unwrap().id;
+        app.editor.move_bookmark_to_group(id, 0, Some("API".into()));
+        app.editor.move_bookmark_to_group(id, 2, Some("later".into()));
+        let gone = app.workspace.root.join("gone.txt");
+        let in_group = |g: &str| Bookmark { mnemonic: None, group: Some(g.into()) };
+        app.editor.restore_closed_bookmarks(&[(gone.clone(), 1, in_group("API")), (gone.clone(), 3, in_group("later"))]);
+        assert_eq!(app.editor.groups_in_use(), ["API", "later"]);
+        app.editor.delete_bookmark_group("API");
+        assert_eq!(app.editor.groups_in_use(), ["later"]);
+        assert_eq!(marks(&app), vec![(0, plain()), (2, in_group("later"))]);
+        assert_eq!(app.editor.closed_bookmarks(), vec![(gone.clone(), 1, plain()), (gone, 3, in_group("later"))]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

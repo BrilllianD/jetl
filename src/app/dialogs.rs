@@ -256,10 +256,28 @@ impl App {
                     ));
                 }
             }
-            (DialogId::RenameBookmarkGroup(old), DialogResult::Text(t)) => {
-                if let Err(e) = self.editor.rename_bookmark_group(old.as_deref(), &t) {
-                    self.notify(Level::Warn, e);
+            (DialogId::RenameBookmarkGroup(old), DialogResult::Text(t)) => match self.editor.rename_bookmark_group(old.as_deref(), &t) {
+                Err(e) => self.notify(Level::Warn, e),
+                Ok(()) => {
+                    if let Some(old) = old {
+                        self.rewrite_stored_bookmark_group(&old, Some(t.trim()));
+                    }
                 }
+            },
+            (DialogId::DeleteBookmarkGroupPick(groups), DialogResult::Choice(i)) => {
+                if let Some(name) = groups.get(i) {
+                    let message = format!("Delete the group '{name}'?\nIts bookmarks move to '{}'.", self.editor.default_group());
+                    self.dialog = Some(Dialog::confirm(
+                        DialogId::DeleteBookmarkGroup(name.clone()),
+                        "Delete Bookmark Group",
+                        &message,
+                        &["Delete", "Cancel"],
+                    ));
+                }
+            }
+            (DialogId::DeleteBookmarkGroup(name), DialogResult::Button(0)) => {
+                self.editor.delete_bookmark_group(&name);
+                self.rewrite_stored_bookmark_group(&name, None);
             }
             (DialogId::LineEnding(id), DialogResult::Choice(i)) => {
                 let le = if i == 0 { crate::editor::buffer::LineEnding::Lf } else { crate::editor::buffer::LineEnding::CrLf };
