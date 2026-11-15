@@ -4532,11 +4532,11 @@ async fn editor_inline_member_values() {
     load(
         app,
         "q.cpp",
-        "struct Point { int x; int y; };\nstruct Acc {\n    int total = 0;\n    Point origin{3, 4};\n    int add(int n) {\n        int before = total;\n        total += n;\n        Point p{n, n + 1};\n        return before + p.x + origin.y + this->total;\n    }\n};\n",
+        "#include <cstdio>\nstruct Point { int x; int y; };\nstruct Acc {\n    int total = 0;\n    Point origin{3, 4};\n    int add(int n) {\n        int before = total;\n        total += n;\n        Point p{n, n + 1};\n        return before + p.x + origin.y + this->total;\n    }\n};\nint main() {\n    Acc acc;\n    Acc *pa = &acc;\n    acc.add(1);\n    pa->add(2);\n    std::printf(\"%d\\n\", acc.total);\n    return 0;\n}\n",
     );
     let b = app.editor.active_buffer_mut().unwrap();
     b.set_frame_values(
-        8,
+        9,
         &[
             ("n", "1", false),
             ("before", "0", false),

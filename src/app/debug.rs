@@ -10768,7 +10768,8 @@ pub(crate) mod tests {
         let this = fake.recv("evaluate").await;
         assert_eq!(this["arguments"], json!({"expression": "*this", "frameId": 0, "context": "hover"}));
         fake.respond(&this, json!({"result": "", "variablesReference": 9}));
-        pump_until(&mut app, |a| a.debug.inline_extra.revision >= 4).await;
+        pump_until(&mut app, |a| a.debug.inline_extra.revision >= 4 || console(a) != lines).await;
+        assert_eq!(console(&app), lines, "nothing in the Console");
         let req = fake.recv("variables").await;
         fake.respond(&req, json!({"variables": []}));
         pump_until(&mut app, |a| label_at(a, i, 9).contains("origin.y = 4")).await;
@@ -10779,7 +10780,7 @@ pub(crate) mod tests {
         );
         assert!(!label.contains("this->total"), "a failed expression shows nothing");
         assert_eq!(texts(&app), toasts, "no toast");
-        assert_eq!(console(&app), lines, "nothing in the Console");
+        assert_eq!(console(&app), lines, "still nothing in the Console");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -10830,6 +10831,65 @@ pub(crate) mod tests {
         app.debug_sync_vars();
         let seen = sent_since(&mut fake).await;
         assert!(!seen.iter().any(|c| c == "evaluate"), "no `this` in a Rust frame: {seen:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A frame that is not C or C++ never asks `*this`, even when a variable is named `this`.
+    #[tokio::test]
+    async fn a_rust_frame_with_a_this_variable_asks_nothing() {
+        fn with_this(reference: i64) -> Value {
+            match reference {
+                1 => json!({"variables": [
+                    {"name": "this", "value": "0x1000", "type": "Acc *", "variablesReference": 0},
+                    {"name": "a", "value": "1", "type": "int", "variablesReference": 0}]}),
+                2 => json!({"variables": [{"name": "sum", "value": "3", "type": "int", "variablesReference": 0}]}),
+                _ => json!({"variables": []}),
+            }
+        }
+        let (mut app, dir, mut fake, _) = inline_paused("inline-rust-this").await;
+        read_inline(&mut app, &mut fake, with_this).await;
+        assert!(app.debug_panel.top_values().iter().any(|v| v.name == "this"), "the frame holds a `this`");
+        app.debug_sync_vars();
+        let seen = sent_since(&mut fake).await;
+        assert!(!seen.iter().any(|c| c == "evaluate"), "no `*this` outside C and C++: {seen:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(feature = "lang-cpp")]
+    #[tokio::test]
+    async fn a_failed_this_evaluate_shows_nothing_and_stays_quiet() {
+        let (mut app, dir, mut fake, i) = inline_paused_cpp("inline-this-error").await;
+        let toasts = texts(&app);
+        let lines = console(&app);
+        read_inline_cpp(&mut app, &mut fake).await;
+        let req = fake.recv("evaluate").await;
+        fake.respond_error(&req, "Attempt to take contents of a non-pointer value.");
+        pump_until(&mut app, |a| a.debug.inline_extra.revision >= 1).await;
+        assert!(matches!(app.debug.inline_extra.members, Members::Failed), "the answer marks the members failed");
+        assert!(!label_at(&app, i, 6).contains("total"), "{}", label_at(&app, i, 6));
+        assert_eq!(texts(&app), toasts, "no toast");
+        assert_eq!(console(&app), lines, "nothing in the Console");
+        let seen = sent_since(&mut fake).await;
+        assert!(!seen.iter().any(|c| c == "variables"), "no members asked: {seen:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(feature = "lang-cpp")]
+    #[tokio::test]
+    async fn a_this_evaluate_without_a_reference_shows_nothing_and_stays_quiet() {
+        let (mut app, dir, mut fake, i) = inline_paused_cpp("inline-this-flat").await;
+        let toasts = texts(&app);
+        let lines = console(&app);
+        read_inline_cpp(&mut app, &mut fake).await;
+        let req = fake.recv("evaluate").await;
+        fake.respond(&req, json!({"result": "{...}", "variablesReference": 0}));
+        pump_until(&mut app, |a| a.debug.inline_extra.revision >= 1).await;
+        assert!(matches!(app.debug.inline_extra.members, Members::Failed), "the answer marks the members failed");
+        assert!(!label_at(&app, i, 6).contains("total"), "{}", label_at(&app, i, 6));
+        assert_eq!(texts(&app), toasts, "no toast");
+        assert_eq!(console(&app), lines, "nothing in the Console");
+        let seen = sent_since(&mut fake).await;
+        assert!(!seen.iter().any(|c| c == "variables"), "no members asked: {seen:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

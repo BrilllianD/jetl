@@ -1,25 +1,24 @@
 ---
 source: src/app/snapshot_tests.rs
+assertion_line: 4551
 expression: "snapshot(&term, &editor_marks(&app.theme), None)"
 ---
 120x12 cursor=(7,1)
 00   q.cpp ×
-01   1    struct Point { int x; int y; };
-02   2  ▾ struct Acc {
-03   3    │   int total = 0;
-04   4    │   Point origin{3, 4};
-05   5  ▾ │   int add(int n) { n = 1
-06   6    │   │   int before = total; before = 0
-07   7    │   │   total += n; n = 1
-08   8    │   │   Point p{n, n + 1}; p = {…}, n = 1
-09   9    │   │   return before + p.x + origin.y + this->total; before = 0, p.x = 1, p = {…}, origin.y = 4, this->total = 1
-10  10    │   }
-11  11    };
+01   1    #include <cstdio>
+02   2    struct Point { int x; int y; };
+03   3  ▾ struct Acc {
+04   4    │   int total = 0;
+05   5    │   Point origin{3, 4};
+06   6  ▾ │   int add(int n) { n = 1
+07   7    │   │   int before = total; before = 0
+08   8    │   │   total += n; n = 1
+09   9    │   │   Point p{n, n + 1}; p = {…}, n = 1
+10  10    │   │   return before + p.x + origin.y + this->total; before = 0, p.x = 1, p = {…}, origin.y = 4, this->total = 1
+11  11    │   }
 -- marks: C=caret S=selection F=fold O=occurrence
-01        OOOOOO
-02        OOOOOO
-05                             FFFFF
-06                                    FFFFFFFFFF
-07                            FFFFF
-08                                   FFFFFFFFFFFFFF
-09                                                              FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF
+06                             FFFFF
+07                                    FFFFFFFFFF
+08                            FFFFF
+09                                   FFFFFFFFFFFFFF
+10                                                              FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF
