@@ -211,6 +211,10 @@ pub enum EditorAction {
     MacroPlay,
     /// Ask for a name and keep the last macro under it.
     MacroSaveAs,
+    /// Pick a saved macro and give it a new name.
+    MacroRename,
+    /// Pick a saved macro and delete it after a confirmation.
+    MacroDelete,
     /// Play the saved macro of that name (a Find Action row per macro; not in
     /// the registry).
     MacroPlayNamed(String),
@@ -1001,6 +1005,8 @@ pub static REGISTRY: LazyLock<Vec<ActionInfo>> = LazyLock::new(|| {
         "editor.macro_record" => "Start or stop macro recording", Editor(E::MacroRecord);
         "editor.macro_play" => "Play back the last macro", Editor(E::MacroPlay);
         "editor.macro_save_as" => "Save the last macro as…", Editor(E::MacroSaveAs);
+        "editor.macro_rename" => "Rename Macro…", Editor(E::MacroRename);
+        "editor.macro_delete" => "Delete Macro…", Editor(E::MacroDelete);
         "editor.duplicate_line" => "Duplicate line", Editor(E::DuplicateLine);
         "editor.delete_line" => "Delete line", Editor(E::DeleteLine);
         "editor.select_all" => "Select all", Editor(E::SelectAll);

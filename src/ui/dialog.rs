@@ -343,6 +343,14 @@ pub enum DialogId {
     LayoutSaveAsNew,
     /// Name for the last keyboard macro (Edit > Save Macro As…).
     MacroSaveAs,
+    /// Rename Macro, the pick: item `i` renames `.0[i]`.
+    MacroRenamePick(Vec<String>),
+    /// Rename Macro, the new name for macro `.0`.
+    MacroRename(String),
+    /// Delete Macro, the pick: item `i` deletes `.0[i]`.
+    MacroDeletePick(Vec<String>),
+    /// Delete Macro, the confirmation for macro `.0`.
+    MacroDelete(String),
     /// Rename Layout, the pick: item `i` renames `.0[i]`.
     LayoutRenamePick(Vec<String>),
     /// Rename Layout, the new name for layout `.0`.

@@ -728,6 +728,8 @@ Reachable from Find Action (F1) or by binding them in `keymap.toml`.
 | `editor.find_preserve_case` | Find: toggle preserve case |
 | `editor.find_field` | Find: switch between find and replace fields |
 | `editor.macro_save_as` | Save the last macro as… |
+| `editor.macro_rename` | Rename Macro… |
+| `editor.macro_delete` | Delete Macro… |
 | `editor.select_line` | Select line |
 | `editor.compare_with_clipboard` | Compare the file (or the selection) with the clipboard |
 | `editor.compare_with_file` | Compare the file with another file… |

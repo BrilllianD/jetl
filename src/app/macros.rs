@@ -1,5 +1,5 @@
 //! Keyboard macros in the app: the recorder hook around `App::perform`, the
-//! playback loop, Save Macro As and the cached list of saved macros
+//! playback loop, Save Macro As, Rename Macro and Delete Macro, and the cached list of saved macros
 //! (`macros.rs` owns the format and the file).
 
 use super::App;
@@ -67,12 +67,14 @@ impl App {
             .collect()
     }
 
-    /// The four macro actions (`App::perform_action`).
+    /// The macro actions (`App::perform_action`).
     pub(super) fn macro_action(&mut self, a: EditorAction) {
         match a {
             EditorAction::MacroRecord => self.macro_toggle_record(),
             EditorAction::MacroPlay => self.macro_play_last(),
             EditorAction::MacroSaveAs => self.macro_save_as(),
+            EditorAction::MacroRename => self.macro_rename(),
+            EditorAction::MacroDelete => self.macro_delete(),
             EditorAction::MacroPlayNamed(name) => self.macro_play_named(&name),
             _ => {}
         }
@@ -216,24 +218,99 @@ impl App {
         }
     }
 
-    /// The answer of the Save Macro As dialog.
-    pub(super) fn finish_macro_dialog(&mut self, id: &DialogId, res: &DialogResult) -> bool {
-        if *id != DialogId::MacroSaveAs {
-            return false;
+    /// The saved names, sorted as Find Action lists them.
+    fn macro_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = self.named_macros.iter().map(|m| m.name.clone()).collect();
+        names.sort_unstable();
+        names
+    }
+
+    fn macro_rename(&mut self) {
+        if self.named_macros.is_empty() {
+            self.notify(Level::Info, "No saved macros");
+            return;
         }
-        let DialogResult::Text(text) = res else { return true };
+        let names = self.macro_names();
+        self.dialog = Some(Dialog::choice(DialogId::MacroRenamePick(names.clone()), "Rename Macro", "Macro to rename:", names));
+    }
+
+    fn macro_delete(&mut self) {
+        if self.named_macros.is_empty() {
+            self.notify(Level::Info, "No saved macros");
+            return;
+        }
+        let names = self.macro_names();
+        self.dialog = Some(Dialog::choice(DialogId::MacroDeletePick(names.clone()), "Delete Macro", "Macro to delete:", names));
+    }
+
+    /// The answers of the macro dialogs.
+    pub(super) fn finish_macro_dialog(&mut self, id: &DialogId, res: &DialogResult) -> bool {
+        let text = || match res {
+            DialogResult::Text(t) => Some(t.trim().to_string()).filter(|t| !t.is_empty()),
+            _ => None,
+        };
+        let pick = |names: &[String]| match res {
+            DialogResult::Choice(i) => names.get(*i).cloned(),
+            _ => None,
+        };
+        match id {
+            DialogId::MacroSaveAs => self.finish_macro_save_as(res),
+            DialogId::MacroRenamePick(names) => {
+                if let Some(old) = pick(names) {
+                    self.dialog = Some(Dialog::input(
+                        DialogId::MacroRename(old.clone()),
+                        "Rename Macro",
+                        &format!("New name for '{old}':"),
+                        &old,
+                        "Rename",
+                    ));
+                }
+            }
+            DialogId::MacroRename(old) => {
+                if let Some(new) = text().filter(|n| n != old) {
+                    if self.named_macros.iter().any(|m| m.name == new) {
+                        self.notify(Level::Error, format!("A macro named '{new}' already exists"));
+                    } else {
+                        let done = (Level::Info, format!("Renamed macro '{old}' to '{new}'"));
+                        self.macros_request(Some(MacroOp::Rename { from: old.clone(), to: new }), Some(done));
+                    }
+                }
+            }
+            DialogId::MacroDeletePick(names) => {
+                if let Some(name) = pick(names) {
+                    self.dialog = Some(Dialog::confirm(
+                        DialogId::MacroDelete(name.clone()),
+                        "Delete Macro",
+                        &format!("Delete macro '{name}'?"),
+                        &["Delete", "Cancel"],
+                    ));
+                }
+            }
+            DialogId::MacroDelete(name) => {
+                if matches!(res, DialogResult::Button(0)) {
+                    self.macros_request(Some(MacroOp::Delete(name.clone())), Some((Level::Info, format!("Deleted macro '{name}'"))));
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// The answer of the Save Macro As dialog.
+    fn finish_macro_save_as(&mut self, res: &DialogResult) {
+        let DialogResult::Text(text) = res else { return };
         let name = text.trim().to_string();
         if name.is_empty() {
-            return true;
+            return;
         }
         let Some(last) = self.macros.last() else {
             self.notify(Level::Info, "No macro recorded yet");
-            return true;
+            return;
         };
         let (steps, left_out) = crate::macros::to_saved(last);
         if steps.is_empty() {
             self.notify(Level::Warn, "Nothing in this macro can be saved");
-            return true;
+            return;
         }
         let done = if left_out > 0 {
             (Level::Warn, format!("Saved macro '{name}'; {left_out} step{} without an action id left out", plural(left_out)))
@@ -243,7 +320,6 @@ impl App {
             (Level::Info, format!("Saved macro '{name}'"))
         };
         self.macros_request(Some(MacroOp::Put(NamedMacro { name, steps })), Some(done));
-        true
     }
 }
 
@@ -326,6 +402,11 @@ mod tests {
             found |= f(&m);
         }
         found
+    }
+
+    /// Let a spawned store task answer, so `bus_has` can tell none was sent.
+    async fn idle() {
+        tokio::time::sleep(Duration::from_millis(150)).await;
     }
 
     fn answer(app: &mut App, res: DialogResult) {
@@ -553,6 +634,124 @@ mod tests {
         assert_ne!(text(&app), before);
         press(&mut app, KeyCode::Char('z'), KeyModifiers::CONTROL);
         assert_eq!(text(&app), before);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Seed the store with these names in file order (each plays `chars`
+    /// of its own first letter) and load it.
+    async fn seed(app: &mut App, names: &[&str]) {
+        let file = app.paths.macros_file();
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let macros: Vec<_> = names.iter().map(|n| serde_json::json!({"name": n, "steps": [{"chars": format!("<{n}>")}]})).collect();
+        std::fs::write(&file, serde_json::json!({"version": 1, "macros": macros}).to_string()).unwrap();
+        app.load_macros();
+        settle_macros(app).await;
+    }
+
+    fn file_names(app: &App) -> Vec<String> {
+        let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(app.paths.macros_file()).unwrap()).unwrap();
+        v["macros"].as_array().unwrap().iter().map(|m| m["name"].as_str().unwrap().to_string()).collect()
+    }
+
+    #[test]
+    fn macro_rename_and_delete_ids_resolve() {
+        assert_eq!(Action::from_id("editor.macro_rename"), Some(Action::Editor(EditorAction::MacroRename)));
+        assert_eq!(Action::from_id("editor.macro_delete"), Some(Action::Editor(EditorAction::MacroDelete)));
+    }
+
+    #[tokio::test]
+    async fn rename_and_delete_with_no_saved_macros_say_so() {
+        let (mut app, dir) = test_app("macro-none");
+        for a in [EditorAction::MacroRename, EditorAction::MacroDelete] {
+            app.perform(Action::Editor(a));
+            assert_eq!(last_toast(&app), "No saved macros");
+            assert!(app.dialog.is_none());
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn rename_macro_picks_asks_and_writes_the_store() {
+        let (mut app, dir) = test_app("macro-rename");
+        seed(&mut app, &["b", "a"]).await;
+        app.perform(Action::Editor(EditorAction::MacroRename));
+        assert_eq!(app.dialog.as_ref().map(|d| d.id.clone()), Some(DialogId::MacroRenamePick(vec!["a".into(), "b".into()])));
+        answer(&mut app, DialogResult::Choice(0));
+        assert_eq!(app.dialog.as_ref().map(|d| d.id.clone()), Some(DialogId::MacroRename("a".into())));
+        answer(&mut app, DialogResult::Text(" c ".into()));
+        settle_macros(&mut app).await;
+        assert_eq!(file_names(&app), ["b", "c"]);
+        let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(app.paths.macros_file()).unwrap()).unwrap();
+        assert_eq!(v["macros"][1]["steps"], serde_json::json!([{"chars": "<a>"}]), "the steps of a are intact");
+        assert_eq!(last_toast(&app), "Renamed macro 'a' to 'c'");
+        let rows = app.palette_actions();
+        assert!(rows.iter().any(|r| r.id == "macro.c"));
+        assert!(!rows.iter().any(|r| r.id == "macro.a"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn rename_onto_a_known_name_is_refused_without_a_write() {
+        let (mut app, dir) = test_app("macro-rename-dup");
+        seed(&mut app, &["a", "b"]).await;
+        let bytes = std::fs::read(app.paths.macros_file()).unwrap();
+        app.perform(Action::Editor(EditorAction::MacroRename));
+        answer(&mut app, DialogResult::Choice(0));
+        answer(&mut app, DialogResult::Text("b".into()));
+        idle().await;
+        let n = app.notifications.last().unwrap();
+        assert_eq!((n.level, n.text.as_str()), (Level::Error, "A macro named 'b' already exists"));
+        assert!(!bus_has(&mut app, |m| matches!(m, AppMsg::Macros { .. })));
+        assert_eq!(std::fs::read(app.paths.macros_file()).unwrap(), bytes);
+        for same in ["a", "  "] {
+            app.perform(Action::Editor(EditorAction::MacroRename));
+            answer(&mut app, DialogResult::Choice(0));
+            answer(&mut app, DialogResult::Text(same.into()));
+            idle().await;
+            assert!(!bus_has(&mut app, |m| matches!(m, AppMsg::Macros { .. })), "{same:?}");
+        }
+        assert_eq!(std::fs::read(app.paths.macros_file()).unwrap(), bytes);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn rename_onto_a_name_saved_elsewhere_is_refused_by_the_store() {
+        let (mut app, dir) = test_app("macro-rename-elsewhere");
+        seed(&mut app, &["a", "b"]).await;
+        let file = app.paths.macros_file();
+        let rewritten = r#"{"version":1,"macros":[{"name":"a","steps":[{"chars":"a"}]},{"name":"c","steps":[{"chars":"c"}]}]}"#;
+        std::fs::write(&file, rewritten).unwrap();
+        app.perform(Action::Editor(EditorAction::MacroRename));
+        answer(&mut app, DialogResult::Choice(0));
+        answer(&mut app, DialogResult::Text("c".into()));
+        settle_macros(&mut app).await;
+        assert_eq!(last_warning(&app), Some("A macro named 'c' already exists"));
+        assert!(app.notifications.iter().all(|n| !n.text.starts_with("Renamed")));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), rewritten);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn delete_macro_confirms_before_writing() {
+        let (mut app, dir) = test_app("macro-delete");
+        seed(&mut app, &["a", "b"]).await;
+        let bytes = std::fs::read(app.paths.macros_file()).unwrap();
+        app.perform(Action::Editor(EditorAction::MacroDelete));
+        assert!(matches!(app.dialog.as_ref().map(|d| &d.id), Some(DialogId::MacroDeletePick(n)) if n == &["a", "b"]));
+        answer(&mut app, DialogResult::Choice(1));
+        assert_eq!(app.dialog.as_ref().map(|d| d.id.clone()), Some(DialogId::MacroDelete("b".into())));
+        idle().await;
+        assert!(!bus_has(&mut app, |m| matches!(m, AppMsg::Macros { .. })), "the pick writes nothing");
+        answer(&mut app, DialogResult::Button(1));
+        idle().await;
+        assert!(!bus_has(&mut app, |m| matches!(m, AppMsg::Macros { .. })), "Cancel writes nothing");
+        assert_eq!(std::fs::read(app.paths.macros_file()).unwrap(), bytes);
+        app.perform(Action::Editor(EditorAction::MacroDelete));
+        answer(&mut app, DialogResult::Choice(1));
+        answer(&mut app, DialogResult::Button(0));
+        settle_macros(&mut app).await;
+        assert_eq!(file_names(&app), ["a"]);
+        assert_eq!(last_toast(&app), "Deleted macro 'b'");
         let _ = std::fs::remove_dir_all(dir);
     }
 

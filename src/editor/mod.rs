@@ -1578,7 +1578,7 @@ impl Editor {
             // Only a diff tab handles these (`diff_tab_action`).
             E::DiffNextFile | E::DiffPrevFile => return false,
             // `App::perform` takes the keyboard macro actions (`app/macros.rs`).
-            E::MacroRecord | E::MacroPlay | E::MacroSaveAs | E::MacroPlayNamed(_) => return false,
+            E::MacroRecord | E::MacroPlay | E::MacroSaveAs | E::MacroRename | E::MacroDelete | E::MacroPlayNamed(_) => return false,
         }
         // A motion or edit that put a caret into a fold unfolds it.
         if let Some(b) = self.active_buffer_mut() {

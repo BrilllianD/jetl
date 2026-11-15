@@ -103,11 +103,18 @@ impl Recorder {
     }
 }
 
-/// The four macro actions are never recorded and never played.
+/// The macro actions are never recorded and never played.
 pub fn is_macro_action(a: &Action) -> bool {
     matches!(
         a,
-        Action::Editor(EditorAction::MacroRecord | EditorAction::MacroPlay | EditorAction::MacroSaveAs | EditorAction::MacroPlayNamed(_))
+        Action::Editor(
+            EditorAction::MacroRecord
+                | EditorAction::MacroPlay
+                | EditorAction::MacroSaveAs
+                | EditorAction::MacroRename
+                | EditorAction::MacroDelete
+                | EditorAction::MacroPlayNamed(_)
+        )
     )
 }
 
@@ -133,6 +140,11 @@ pub struct NamedMacro {
 pub enum MacroOp {
     /// Replace the entry of that name in place, or append one.
     Put(NamedMacro),
+    /// Rename every entry named `from`; refused when any entry already has the
+    /// name `to`.
+    Rename { from: String, to: String },
+    /// Remove every entry of that name; none is not an error.
+    Delete(String),
 }
 
 /// The disk form of recorded steps, and how many were left out: those without
@@ -205,6 +217,27 @@ pub fn apply_op(raw: &mut Vec<serde_json::Value>, op: &MacroOp) -> Result<(), St
                 Some(i) => raw[i] = v,
                 None => raw.push(v),
             }
+            Ok(())
+        }
+        MacroOp::Rename { from, to } => {
+            if from == to {
+                return Ok(());
+            }
+            if raw.iter().any(|e| entry_name(e) == Some(to)) {
+                return Err(format!("A macro named '{to}' already exists"));
+            }
+            if !raw.iter().any(|e| entry_name(e) == Some(from)) {
+                return Err(format!("No macro named '{from}'"));
+            }
+            for entry in raw.iter_mut().filter(|e| entry_name(e) == Some(from)) {
+                if let Some(o) = entry.as_object_mut() {
+                    o.insert("name".into(), serde_json::Value::String(to.clone()));
+                }
+            }
+            Ok(())
+        }
+        MacroOp::Delete(name) => {
+            raw.retain(|v| entry_name(v) != Some(name));
             Ok(())
         }
     }
@@ -308,7 +341,14 @@ mod tests {
         r.playing = true;
         assert!(!r.wants(&a), "playing");
         r.playing = false;
-        for m in [EditorAction::MacroRecord, EditorAction::MacroPlay, EditorAction::MacroSaveAs, EditorAction::MacroPlayNamed("x".into())] {
+        for m in [
+            EditorAction::MacroRecord,
+            EditorAction::MacroPlay,
+            EditorAction::MacroSaveAs,
+            EditorAction::MacroRename,
+            EditorAction::MacroDelete,
+            EditorAction::MacroPlayNamed("x".into()),
+        ] {
             assert!(!r.wants(&Action::Editor(m)), "macro action");
         }
         assert!(r.wants(&a));
@@ -441,5 +481,35 @@ mod tests {
         assert_eq!(list.len(), 2);
         let v: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
         assert_eq!(v["version"], 1);
+    }
+
+    #[test]
+    fn rename_and_delete_edit_raw_entries() {
+        let named = |n: &str| serde_json::json!({"name": n, "steps": [{"chars": "z"}]});
+        let names = |raw: &[serde_json::Value]| raw.iter().map(|e| entry_name(e).unwrap().to_string()).collect::<Vec<_>>();
+        let rename = |from: &str, to: &str| MacroOp::Rename { from: from.into(), to: to.into() };
+        let unreadable = serde_json::json!({"name": "x", "steps": [{"future": 1}]});
+        let mut raw = vec![named("a"), unreadable.clone(), named("b"), named("a")];
+        assert_eq!(parse(&raw).len(), 2, "the unreadable entry is skipped");
+
+        assert_eq!(apply_op(&mut raw, &rename("a", "c")), Ok(()));
+        assert_eq!(names(&raw), ["c", "x", "b", "c"]);
+        assert_eq!(raw[1], unreadable, "the unreadable entry keeps its steps");
+        assert_eq!(raw[0], named("c"));
+
+        let before = raw.clone();
+        assert_eq!(apply_op(&mut raw, &rename("c", "b")), Err("A macro named 'b' already exists".to_string()));
+        assert_eq!(raw, before);
+        assert!(apply_op(&mut raw, &rename("c", "x")).is_err(), "unreadable entries count");
+        assert_eq!(raw, before);
+        assert_eq!(apply_op(&mut raw, &rename("missing", "y")), Err("No macro named 'missing'".to_string()));
+        assert_eq!(apply_op(&mut raw, &rename("b", "b")), Ok(()));
+        assert_eq!(raw, before);
+
+        assert_eq!(apply_op(&mut raw, &MacroOp::Delete("c".into())), Ok(()));
+        assert_eq!(names(&raw), ["x", "b"]);
+        let before = raw.clone();
+        assert_eq!(apply_op(&mut raw, &MacroOp::Delete("missing".into())), Ok(()));
+        assert_eq!(raw, before);
     }
 }

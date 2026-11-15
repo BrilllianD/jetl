@@ -1230,7 +1230,12 @@ impl App {
                 return;
             }
             Action::Editor(
-                a @ (EditorAction::MacroRecord | EditorAction::MacroPlay | EditorAction::MacroSaveAs | EditorAction::MacroPlayNamed(_)),
+                a @ (EditorAction::MacroRecord
+                | EditorAction::MacroPlay
+                | EditorAction::MacroSaveAs
+                | EditorAction::MacroRename
+                | EditorAction::MacroDelete
+                | EditorAction::MacroPlayNamed(_)),
             ) => {
                 let a = a.clone();
                 drop(cx);
