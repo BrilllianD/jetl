@@ -1959,7 +1959,7 @@ pub(crate) mod tests {
     }
 
     /// Make `typos` an extra server for every language.
-    fn typos(app: &mut App) {
+    pub(crate) fn typos(app: &mut App) {
         let o = crate::lsp::ServerOverride {
             command: Some(vec!["typos-lsp".into()]),
             languages: Some(vec!["*".into()]),
@@ -1970,7 +1970,11 @@ pub(crate) mod tests {
     }
 
     /// The servers that `lsp_sync` just started, by client key, once they all run.
-    async fn started(app: &mut App, rx: &mut UnboundedReceiver<(String, FakeServer)>, names: &[&str]) -> HashMap<String, FakeServer> {
+    pub(crate) async fn started(
+        app: &mut App,
+        rx: &mut UnboundedReceiver<(String, FakeServer)>,
+        names: &[&str],
+    ) -> HashMap<String, FakeServer> {
         let servers: HashMap<_, _> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
         let mut got: Vec<_> = servers.keys().map(String::as_str).collect();
         got.sort();

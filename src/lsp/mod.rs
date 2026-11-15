@@ -91,6 +91,9 @@ pub enum PendingTag {
     /// `textDocument/codeAction` for the lightbulb; checked against
     /// `LspService::lightbulb` (`app/lightbulb.rs`), not `inflight`.
     Lightbulb(DocTag),
+    /// Alt+Enter's `textDocument/codeAction` on an extra server; checked against the merge record
+    /// (`EditReqs::merge`, `app/lsp_edit.rs`), not `inflight`.
+    ExtraCodeAction(DocTag),
     /// `textDocument/documentHighlight` at the caret; checked against
     /// `LspService::doc_highlight` (`app/doc_highlight.rs`), not `inflight`.
     DocumentHighlight(DocTag),
@@ -145,6 +148,7 @@ impl PendingTag {
             | PendingTag::DocumentSymbols(t)
             | PendingTag::Formatting(t)
             | PendingTag::Lightbulb(t)
+            | PendingTag::ExtraCodeAction(t)
             | PendingTag::DocumentHighlight(t)
             | PendingTag::InlayHints(t)
             | PendingTag::SemanticTokens(t)

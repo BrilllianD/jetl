@@ -8,7 +8,9 @@
 //! the servers' answers and their `workspace/applyEdit` requests alike.
 //! Formatting through a server is in `app/format.rs`; the lightbulb (quick
 //! fixes on the caret line) in `app/lightbulb.rs`. Context actions list the
-//! server's preferred ones first, so Enter runs the preferred fix.
+//! server's preferred ones first, so Enter runs the preferred fix. Alt+Enter also asks each extra
+//! server with a diagnostic of its own under the caret (`ContextMerge`): the list opens on the
+//! main answer, extras' rows after it marked `(server)`, and a row runs on the server that offered it.
 //!
 //! A workspace edit is checked and planned against the open buffers and
 //! the disk first (`lsp::edits::plan_workspace`, its file operations
@@ -105,6 +107,14 @@ fn confirm_message(title: &str, rows: &[edits::AnnotationRow], total: usize) -> 
     out
 }
 
+/// A code action's or command's title.
+fn action_title(a: &CodeActionOrCommand) -> String {
+    match a {
+        CodeActionOrCommand::Command(c) => c.title.clone(),
+        CodeActionOrCommand::CodeAction(a) => a.title.clone(),
+    }
+}
+
 /// Put the server's preferred code actions first, keeping the order otherwise.
 fn preferred_first(items: &mut [CodeActionOrCommand]) {
     items.sort_by_key(|a| !matches!(a, CodeActionOrCommand::CodeAction(c) if c.is_preferred == Some(true)));
@@ -192,11 +202,32 @@ pub(super) struct EditReqs {
     /// The seq of the newest textual-rename candidates job; an older answer is dropped.
     pub(super) text_rename_seq: u64,
     /// The context actions in the dialog, with the seq of their request.
-    actions: Option<(u64, Vec<CodeActionOrCommand>)>,
+    actions: Option<(u64, Vec<(String, CodeActionOrCommand)>)>,
+    /// Alt+Enter's request to several servers, until its dialog is open and no answer is due.
+    merge: Option<ContextMerge>,
     /// The edit waiting for the user's confirmation.
     pub(super) confirm: Option<PendingConfirm>,
     /// The command in flight, for the unversioned edits it sends back.
     command: Option<CommandGuard>,
+}
+
+/// Alt+Enter's context actions when extra servers are asked too: the main server's request and one
+/// per owning extra, their rows collected until the main answer is in (an extra's slow or failing
+/// answer never holds the list).
+struct ContextMerge {
+    /// The main request's tag (its seq, or a fresh one when it was not sent); the dialog's id.
+    tag: DocTag,
+    /// The main request's seq while unanswered.
+    main: Option<u64>,
+    /// The main server's name once it answered; its rows carry no suffix.
+    main_server: Option<String>,
+    /// The main answer was an error (already toasted).
+    main_failed: bool,
+    /// (server, seq, request id) of each extra request unanswered.
+    extras: Vec<(String, u64, i64)>,
+    rows: Vec<(String, CodeActionOrCommand)>,
+    /// The dialog was opened.
+    shown: bool,
 }
 
 /// A rename answer that holds file renames and no text edit, held until the answering server's
@@ -230,8 +261,8 @@ pub(super) struct PendingConfirm {
     seq: u64,
     edit: WorkspaceEdit,
     origin: EditOrigin,
-    /// A code action's command, run after the edit.
-    then: Option<Command>,
+    /// A code action's command and the server that runs it, after the edit.
+    then: Option<(String, Command)>,
 }
 
 impl App {
@@ -692,6 +723,7 @@ impl App {
         {
             c.cancel(old.id);
         }
+        self.context_merge_cancel();
         let Some(b) = self.editor.active_buffer() else { return };
         let r = b.view.sel().range();
         let range = match what {
@@ -700,36 +732,85 @@ impl App {
             }
             _ => lsp_types::Range::new(pos::position(&b.rope, r.start), pos::position(&b.rope, r.end)),
         };
-        let (id, head) = (b.id, pos::position(&b.rope, b.view.sel().head));
+        let (id, head, version, path) = (b.id, pos::position(&b.rope, b.view.sel().head), b.version, b.path.clone());
         let diagnostics = self.diagnostics_overlapping(b, range);
         let mut context = json!({"diagnostics": diagnostics, "triggerKind": 1});
         if !what.only().is_empty() {
             context["only"] = json!(what.only());
         }
         let params = json!({"range": range, "context": context});
-        if let Err(why) = self.lsp_tagged_request(id, head, CODE_ACTION, params, move |t| what.tag(t))
-            && !why.is_empty()
-        {
-            self.lsp_hint(why);
+        let main = self.lsp_tagged_request(id, head, CODE_ACTION, params, move |t| what.tag(t));
+        // Alt+Enter alone also asks each extra server that has a diagnostic of its own here.
+        let mut extras = Vec::new();
+        if what == ActionsFor::Context {
+            let mut names: Vec<String> = self.lsp.extra_docs.keys().filter(|(b, _)| *b == id).map(|(_, n)| n.clone()).collect();
+            names.sort();
+            for name in names {
+                let diagnostics = path.as_deref().map(|p| self.diagnostics_of(p, &name, range)).unwrap_or_default();
+                if diagnostics.is_empty() {
+                    continue;
+                }
+                let params = json!({"range": range, "context": {"diagnostics": diagnostics, "triggerKind": 1}});
+                match self.lsp_send_on(id, &name, head, CODE_ACTION, params, PendingTag::ExtraCodeAction, false) {
+                    Ok(sent) => extras.push((name, sent.seq, sent.id)),
+                    Err(why) => tracing::debug!("not asking {name} for context actions: {why}"),
+                }
+            }
+        }
+        if extras.is_empty() {
+            if let Err(why) = main
+                && !why.is_empty()
+            {
+                self.lsp_hint(why);
+            }
+            return;
+        }
+        let (main_seq, main_failed) = match main {
+            Ok(seq) => (Some(seq), false),
+            Err(_) => (None, false),
+        };
+        let seq = main_seq.unwrap_or_else(|| {
+            self.lsp.last_seq += 1;
+            self.lsp.last_seq
+        });
+        let tag = DocTag { buffer: id, version, pos: head, seq, group: self.editor.focused_group().id };
+        self.lsp.edit.merge =
+            Some(ContextMerge { tag, main: main_seq, main_server: None, main_failed, extras, rows: Vec::new(), shown: false });
+    }
+
+    /// Drop the context merge in progress and cancel its unanswered extra requests.
+    fn context_merge_cancel(&mut self) {
+        if let Some(old) = self.lsp.edit.merge.take() {
+            for (server, _, rid) in old.extras {
+                if let Some(c) = self.lsp.clients.get(&server) {
+                    c.cancel(rid);
+                }
+            }
         }
     }
 
     /// The diagnostics of `b`'s file from its own server whose range overlaps `range`, as LSP sends them.
     pub(super) fn diagnostics_overlapping(&self, b: &Buffer, range: lsp_types::Range) -> Vec<lsp_types::Diagnostic> {
-        let key = |p: lsp_types::Position| (p.line, p.character);
         // Diagnostics go back to the server that sent them.
         let (Some(path), Some(doc)) = (b.path.as_deref(), self.lsp.docs.get(&b.id)) else { return Vec::new() };
+        self.diagnostics_of(path, &doc.server, range)
+    }
+
+    /// `server`'s diagnostics of `path` whose range overlaps `range`, as LSP sends them.
+    fn diagnostics_of(&self, path: &Path, server: &str, range: lsp_types::Range) -> Vec<lsp_types::Diagnostic> {
+        let key = |p: lsp_types::Position| (p.line, p.character);
         self.lsp
             .diagnostics
-            .of_server(path, &doc.server)
+            .of_server(path, server)
             .iter()
             .filter(|d| key(d.range.start) <= key(range.end) && key(range.start) <= key(d.range.end))
             .map(|d| d.to_lsp())
             .collect()
     }
 
-    pub(super) fn lsp_code_actions_answer(&mut self, t: DocTag, value: Value, what: ActionsFor) {
-        let mut items: Vec<CodeActionOrCommand> = serde_json::from_value::<Option<Vec<Value>>>(value)
+    /// The items of a `textDocument/codeAction` answer that `what` lists.
+    fn code_actions_of(value: Value, what: ActionsFor) -> Vec<CodeActionOrCommand> {
+        serde_json::from_value::<Option<Vec<Value>>>(value)
             .ok()
             .flatten()
             .unwrap_or_default()
@@ -745,23 +826,24 @@ impl App {
             })
             .filter(|a| !matches!(a, CodeActionOrCommand::CodeAction(c) if c.disabled.is_some()))
             .filter(|a| what.keeps(a))
-            .collect();
+            .collect()
+    }
+
+    pub(super) fn lsp_code_actions_answer(&mut self, name: &str, t: DocTag, value: Value, what: ActionsFor) {
+        let mut items = Self::code_actions_of(value, what);
         preferred_first(&mut items);
+        if what == ActionsFor::Context {
+            return self.context_rows(name, t, items);
+        }
         if items.is_empty() {
             return self.lsp_hint(what.none_hint());
         }
         if self.dialog.is_some() {
             return;
         }
-        let titles = items
-            .iter()
-            .map(|a| match a {
-                CodeActionOrCommand::Command(c) => c.title.clone(),
-                CodeActionOrCommand::CodeAction(a) => a.title.clone(),
-            })
-            .collect();
+        let titles = items.iter().map(action_title).collect();
         let single = matches!(what, ActionsFor::OrganizeImports | ActionsFor::Kind(_)) && items.len() == 1;
-        self.lsp.edit.actions = Some((t.seq, items));
+        self.lsp.edit.actions = Some((t.seq, items.into_iter().map(|a| (name.to_string(), a)).collect()));
         if single {
             return self.lsp_code_action_chosen(t, 0);
         }
@@ -769,34 +851,140 @@ impl App {
         self.dispatcher.reset();
     }
 
+    /// The main server's answer to Alt+Enter. Without a merge (no extra was asked) the dialog opens at once.
+    fn context_rows(&mut self, name: &str, t: DocTag, items: Vec<CodeActionOrCommand>) {
+        let Some(m) = self.lsp.edit.merge.as_mut().filter(|m| m.tag.seq == t.seq) else {
+            if items.is_empty() {
+                return self.lsp_hint(ActionsFor::Context.none_hint());
+            }
+            if self.dialog.is_some() {
+                return;
+            }
+            let titles = items.iter().map(action_title).collect();
+            self.lsp.edit.actions = Some((t.seq, items.into_iter().map(|a| (name.to_string(), a)).collect()));
+            self.dialog = Some(Dialog::choice(DialogId::LspCodeAction(t), ActionsFor::Context.title(), "", titles));
+            self.dispatcher.reset();
+            return;
+        };
+        m.main = None;
+        m.main_server = Some(name.to_string());
+        m.rows.extend(items.into_iter().map(|a| (name.to_string(), a)));
+        self.context_step();
+    }
+
+    /// An extra server's answer to Alt+Enter's request: its rows join the merge. An answer the merge
+    /// does not wait for, a stale one or a failed one adds none; none of them holds or empties the list.
+    pub(super) fn extra_code_actions_answer(&mut self, name: &str, t: DocTag, result: Result<Value, ResponseError>) {
+        let Some(m) = self.lsp.edit.merge.as_mut() else {
+            return tracing::debug!("dropping a late {name} context action answer");
+        };
+        let Some(i) = m.extras.iter().position(|(s, seq, _)| s == name && *seq == t.seq) else {
+            return tracing::debug!("dropping an unexpected {name} context action answer");
+        };
+        m.extras.remove(i);
+        let shown = m.shown;
+        if !self.doc_tag_current(&t) {
+            tracing::debug!("dropping a stale {name} context action answer");
+        } else if let Ok(value) = result {
+            let mut items = Self::code_actions_of(value, ActionsFor::Context);
+            preferred_first(&mut items);
+            if shown {
+                tracing::debug!("dropping {} late {name} context actions", items.len());
+            } else if let Some(m) = self.lsp.edit.merge.as_mut() {
+                m.rows.extend(items.into_iter().map(|a| (name.to_string(), a)));
+            }
+        }
+        self.context_step();
+    }
+
+    /// The main server answered Alt+Enter's request `seq` with an error (toasted already).
+    pub(super) fn context_main_failed(&mut self, seq: u64) {
+        let Some(m) = self.lsp.edit.merge.as_mut().filter(|m| m.tag.seq == seq && m.main == Some(seq)) else { return };
+        m.main = None;
+        m.main_failed = true;
+        self.context_step();
+    }
+
+    /// Open the merged list once the main server answered and a row exists; say so when every answer is in and none has a row.
+    fn context_step(&mut self) {
+        let Some(m) = self.lsp.edit.merge.as_mut() else { return };
+        if m.shown {
+            if m.extras.is_empty() {
+                self.lsp.edit.merge = None;
+            }
+            return;
+        }
+        if m.main.is_some() {
+            return;
+        }
+        if m.rows.is_empty() {
+            if m.extras.is_empty() {
+                let failed = m.main_failed;
+                self.lsp.edit.merge = None;
+                if !failed {
+                    self.lsp_hint(ActionsFor::Context.none_hint());
+                }
+            }
+            return;
+        }
+        if self.dialog.is_some() {
+            self.lsp.edit.merge = None;
+            return;
+        }
+        // The main server's rows first, then the extras by server name; each answer keeps its preferred-first order.
+        let main_server = m.main_server.clone();
+        m.rows.sort_by(|a, b| {
+            let key = |r: &(String, CodeActionOrCommand)| {
+                (Some(&r.0) != main_server.as_ref(), if Some(&r.0) == main_server.as_ref() { String::new() } else { r.0.clone() })
+            };
+            key(a).cmp(&key(b))
+        });
+        let titles: Vec<String> = m
+            .rows
+            .iter()
+            .map(|(server, a)| {
+                let title = action_title(a);
+                if Some(server) == main_server.as_ref() { title } else { format!("{title} ({server})") }
+            })
+            .collect();
+        let tag = m.tag.clone();
+        self.lsp.edit.actions = Some((tag.seq, m.rows.clone()));
+        m.shown = true;
+        if m.extras.is_empty() {
+            self.lsp.edit.merge = None;
+        }
+        self.dialog = Some(Dialog::choice(DialogId::LspCodeAction(tag), ActionsFor::Context.title(), "", titles));
+        self.dispatcher.reset();
+    }
+
     /// Item `i` of the context actions dialog was chosen: its edit is made
     /// and its command run (resolving it first when the server left both
-    /// out and resolves).
+    /// out and resolves), all by the server that offered it.
     pub(super) fn lsp_code_action_chosen(&mut self, t: DocTag, i: usize) {
         let Some((_, items)) = self.lsp.edit.actions.take_if(|a| a.0 == t.seq) else { return };
         match items.into_iter().nth(i) {
-            Some(CodeActionOrCommand::Command(c)) => self.lsp_execute(c),
-            Some(CodeActionOrCommand::CodeAction(a)) if a.edit.is_none() && (a.command.is_none() || a.data.is_some()) => {
-                if self.lsp_check(t.buffer, CODE_ACTION_RESOLVE).is_err() {
+            Some((server, CodeActionOrCommand::Command(c))) => self.lsp_execute_on(&server, c),
+            Some((server, CodeActionOrCommand::CodeAction(a))) if a.edit.is_none() && (a.command.is_none() || a.data.is_some()) => {
+                if self.lsp_check_on(t.buffer, &server, CODE_ACTION_RESOLVE).is_err() {
                     if a.command.is_some() {
-                        return self.lsp_run_code_action(a);
+                        return self.lsp_run_code_action(&server, a);
                     }
                     return self.lsp_hint(format!("{}: nothing to do", a.title));
                 }
                 let Some((id, pos)) = self.caret_position() else { return };
                 let params = serde_json::to_value(&a).unwrap_or_default();
-                if let Err(why) = self.lsp_tagged_request(id, pos, CODE_ACTION_RESOLVE, params, PendingTag::CodeActionResolve)
+                if let Err(why) = self.lsp_send_on(id, &server, pos, CODE_ACTION_RESOLVE, params, PendingTag::CodeActionResolve, true)
                     && !why.is_empty()
                 {
                     self.lsp_hint(why);
                 }
             }
-            Some(CodeActionOrCommand::CodeAction(a)) => self.lsp_run_code_action(a),
+            Some((server, CodeActionOrCommand::CodeAction(a))) => self.lsp_run_code_action(&server, a),
             None => {}
         }
     }
 
-    pub(super) fn lsp_code_action_resolved(&mut self, _t: DocTag, value: Value) {
+    pub(super) fn lsp_code_action_resolved(&mut self, server: &str, _t: DocTag, value: Value) {
         let action = serde_json::from_value::<CodeAction>(value.clone()).map(|mut a| {
             if let (Some(edit), Some(raw)) = (a.edit.as_mut(), value.get("edit")) {
                 edits::prune_annotations(raw, edit);
@@ -804,28 +992,28 @@ impl App {
             a
         });
         match action {
-            Ok(a) if a.edit.is_some() || a.command.is_some() => self.lsp_run_code_action(a),
+            Ok(a) if a.edit.is_some() || a.command.is_some() => self.lsp_run_code_action(server, a),
             Ok(a) => self.lsp_hint(format!("{}: nothing to do", a.title)),
             Err(e) => self.lsp_hint(format!("Context action: unexpected answer ({e})")),
         }
     }
 
-    /// Make a code action's edit, then run its command.
-    fn lsp_run_code_action(&mut self, a: CodeAction) {
+    /// Make a code action's edit, then run its command on `server`.
+    fn lsp_run_code_action(&mut self, server: &str, a: CodeAction) {
         if let Some(edit) = a.edit {
-            self.apply_or_confirm(edit, EditOrigin::CodeAction(a.title.clone()), a.command);
+            self.apply_or_confirm(edit, EditOrigin::CodeAction(a.title.clone()), a.command.map(|c| (server.to_string(), c)));
             return;
         }
         if let Some(c) = a.command {
-            self.lsp_execute(c);
+            self.lsp_execute_on(server, c);
         }
     }
 
-    /// `workspace/executeCommand` for a command the active buffer's server
-    /// runs; what it changes arrives as `workspace/applyEdit`.
-    fn lsp_execute(&mut self, c: Command) {
+    /// `workspace/executeCommand` for a command `server` runs for the active buffer;
+    /// what it changes arrives as `workspace/applyEdit`.
+    fn lsp_execute_on(&mut self, server: &str, c: Command) {
         let Some((id, pos)) = self.caret_position() else { return };
-        let runs = self.lsp_caps(id).is_some_and(|caps| caps.runs_command(&c.command));
+        let runs = self.lsp_caps_on(id, server).is_some_and(|caps| caps.runs_command(&c.command));
         if !runs {
             return self.lsp_hint(format!("{}: the command {} is not supported", c.title, c.command));
         }
@@ -833,13 +1021,10 @@ impl App {
         if let Some(args) = c.arguments {
             params["arguments"] = Value::Array(args);
         }
-        match self.lsp_tagged_request(id, pos, EXECUTE_COMMAND, params, PendingTag::ExecuteCommand) {
-            Ok(seq) => {
-                if let Some(doc) = self.lsp.docs.get(&id) {
-                    let server = doc.server.clone();
-                    let versions = self.open_versions();
-                    self.lsp.edit.command = Some(CommandGuard { seq, server, versions });
-                }
+        match self.lsp_send_on(id, server, pos, EXECUTE_COMMAND, params, PendingTag::ExecuteCommand, true) {
+            Ok(sent) => {
+                let versions = self.open_versions();
+                self.lsp.edit.command = Some(CommandGuard { seq: sent.seq, server: server.to_string(), versions });
             }
             Err(why) if !why.is_empty() => self.lsp_hint(why),
             Err(_) => {}
@@ -938,11 +1123,11 @@ impl App {
     }
 
     /// `apply_workspace_edit`; `then` (a code action's command) runs after the edit was made.
-    fn apply_or_confirm(&mut self, edit: WorkspaceEdit, origin: EditOrigin, then: Option<Command>) -> bool {
+    fn apply_or_confirm(&mut self, edit: WorkspaceEdit, origin: EditOrigin, then: Option<(String, Command)>) -> bool {
         let Some((rows, total)) = edits::confirmation(&edit) else {
             let ok = self.apply_workspace_edit_now(edit, origin);
-            if ok && let Some(c) = then {
-                self.lsp_execute(c);
+            if ok && let Some((server, c)) = then {
+                self.lsp_execute_on(&server, c);
             }
             return ok;
         };
@@ -969,8 +1154,8 @@ impl App {
             return self.edits_refused(p.origin, "declined".into());
         }
         let ok = self.apply_workspace_edit_now(p.edit, p.origin);
-        if ok && let Some(c) = p.then {
-            self.lsp_execute(c);
+        if ok && let Some((server, c)) = p.then {
+            self.lsp_execute_on(&server, c);
         }
     }
 
@@ -1263,7 +1448,7 @@ fn describe_ops(ops: &[(FsOp, bool)], root: &Path) -> Option<String> {
 mod tests {
     use super::*;
     use crate::actions::{Action, EditorAction, LspAction, PaletteKind};
-    use crate::app::lsp::tests::{incremental, is_lsp, open_on_server, sent, with_fake_servers};
+    use crate::app::lsp::tests::{incremental, is_lsp, open_on_server, sent, started, typos, with_fake_servers, with_named_fake_servers};
     use crate::app::tests::{handle_next, load, test_app};
     use crate::lsp::fake::FakeServer;
     use crate::lsp::sync;
@@ -1592,27 +1777,210 @@ mod tests {
         assert_eq!(items.iter().map(title).collect::<Vec<_>>(), ["p1", "p2", "cmd", "a", "b"]);
     }
 
-    #[tokio::test]
-    async fn context_actions_send_only_the_buffer_servers_diagnostics() {
-        let (mut app, dir) = test_app("lsp-actions-own-server");
-        let mut servers = with_fake_servers(&mut app, caps());
-        let mut server = open_on_server(&mut app, &mut servers, "a.rs", A).await;
-        let a = app.workspace.root.join("a.rs");
-        server.notify(
+    /// `a.rs` open on rust-analyzer and the extra `typos`, each with a diagnostic over `old` (line 1, columns 16 to 21)
+    /// and the caret in it.
+    async fn two_servers(name: &str) -> (App, PathBuf, PathBuf, FakeServer, FakeServer) {
+        let (mut app, dir) = test_app(name);
+        let mut rx = with_named_fake_servers(&mut app, caps(), &[]);
+        typos(&mut app);
+        let a = load(&mut app, "a.rs", A);
+        app.lsp_sync();
+        let mut servers = started(&mut app, &mut rx, &["rust-analyzer", "typos"]).await;
+        let (mut ra, mut ty) = (servers.remove("rust-analyzer").unwrap(), servers.remove("typos").unwrap());
+        ra.recv("textDocument/didOpen").await;
+        ty.recv("textDocument/didOpen").await;
+        ra.notify(
             "textDocument/publishDiagnostics",
             json!({"uri": uri(&a), "diagnostics": [{"range": range(1, 16, 1, 21), "severity": 1, "message": "mismatched types"}]}),
         );
+        ty.notify(
+            "textDocument/publishDiagnostics",
+            json!({"uri": uri(&a), "diagnostics": [{"range": range(1, 16, 1, 21), "severity": 2, "message": "spelling"}]}),
+        );
         handle_next(&mut app, is_lsp).await;
-        // A second server's diagnostics on the same line.
-        let spelling = crate::lsp::diagnostics::tests::diag(1, 16, 1, 21, crate::lsp::diagnostics::Severity::Warning, "spelling");
-        app.lsp.diagnostics.publish("typos", a.clone(), vec![spelling], 1000);
+        handle_next(&mut app, is_lsp).await;
         assert_eq!(app.lsp.diagnostics.get(&a).len(), 2, "the editor shows both");
         app.editor.active_buffer_mut().unwrap().goto_line(1, 18);
+        (app, dir, a, ra, ty)
+    }
+
+    /// Alt+Enter, and the code action request each server got.
+    async fn ask(app: &mut App, ra: &mut FakeServer, ty: &mut FakeServer) -> (Value, Value) {
         app.perform(Action::Lsp(LspAction::ContextActions));
-        let req = server.recv("textDocument/codeAction").await;
-        let sent = req["params"]["context"]["diagnostics"].as_array().unwrap().clone();
-        assert_eq!(sent.len(), 1, "{sent:?}");
-        assert_eq!(sent[0]["message"], "mismatched types");
+        (ra.recv("textDocument/codeAction").await, ty.recv("textDocument/codeAction").await)
+    }
+
+    fn reply(server: &FakeServer, req: &Value, result: Value) {
+        server.respond(req["id"].as_i64().unwrap(), result);
+    }
+
+    fn items(app: &App) -> Vec<String> {
+        match &app.dialog.as_ref().expect("a dialog").kind {
+            DialogKind::Choice { items, .. } => items.clone(),
+            k => panic!("{k:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn context_actions_send_each_server_its_own_diagnostics() {
+        let (mut app, dir, a, mut ra, mut ty) = two_servers("lsp-actions-own-server").await;
+        let (r, t) = ask(&mut app, &mut ra, &mut ty).await;
+        let own = |req: &Value| {
+            req["params"]["context"]["diagnostics"].as_array().unwrap().iter().map(|d| d["message"].clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(own(&r), [json!("mismatched types")]);
+        assert_eq!(own(&t), [json!("spelling")]);
+        assert!(t["params"]["context"].get("only").is_none());
+        // The extra answers first: the list waits for the main server.
+        reply(&ty, &t, json!([{"title": "Fix teh", "isPreferred": true, "edit": {"changes": {uri(&a): [edit(0, 0, 0, 0, "// ")]}}}]));
+        handle_next(&mut app, is_lsp).await;
+        assert!(app.dialog.is_none());
+        reply(&ra, &r, json!([{"title": "Change type"}]));
+        handle_next(&mut app, is_lsp).await;
+        assert_eq!(items(&app), ["Change type", "Fix teh (typos)"]);
+        let d = app.dialog.take().unwrap();
+        app.finish_dialog(d.id, DialogResult::Choice(1));
+        assert_eq!(text(&app), format!("// {A}"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn an_extra_server_without_a_diagnostic_here_is_not_asked() {
+        let (mut app, dir, a, mut ra, mut ty) = two_servers("lsp-actions-extra-quiet").await;
+        ty.notify("textDocument/publishDiagnostics", json!({"uri": uri(&a), "diagnostics": []}));
+        handle_next(&mut app, is_lsp).await;
+        app.perform(Action::Lsp(LspAction::ContextActions));
+        let r = ra.recv("textDocument/codeAction").await;
+        reply(&ra, &r, json!([{"title": "Change type"}]));
+        handle_next(&mut app, is_lsp).await;
+        assert_eq!(items(&app), ["Change type"]);
+        let sent = ty.sent_so_far(&app.lsp.clients["typos"]).await;
+        assert!(sent.iter().all(|m| m["method"] != "textDocument/codeAction"), "{sent:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_slow_or_failing_extra_server_does_not_hold_the_list() {
+        let (mut app, dir, _a, mut ra, mut ty) = two_servers("lsp-actions-slow-extra").await;
+        let fix = json!([{"title": "Fix teh"}]);
+        // The extra stays silent: the main rows open.
+        let (r, _t) = ask(&mut app, &mut ra, &mut ty).await;
+        reply(&ra, &r, json!([{"title": "Change type"}]));
+        handle_next(&mut app, is_lsp).await;
+        assert_eq!(items(&app), ["Change type"]);
+        let d = app.dialog.take().unwrap();
+        app.finish_dialog(d.id, DialogResult::Cancel);
+        // The extra fails, then the main server answers: main rows, no toast of the failure.
+        let (r, t) = ask(&mut app, &mut ra, &mut ty).await;
+        ty.respond_error(t["id"].as_i64().unwrap(), -32603, "typos broke");
+        handle_next(&mut app, is_lsp).await;
+        reply(&ra, &r, json!([{"title": "Change type"}]));
+        handle_next(&mut app, is_lsp).await;
+        assert_eq!(items(&app), ["Change type"]);
+        assert!(toasts(&app).iter().all(|t| !t.contains("typos")), "{:?}", toasts(&app));
+        let d = app.dialog.take().unwrap();
+        app.finish_dialog(d.id, DialogResult::Cancel);
+        // The main server has nothing, the extra has: its rows open.
+        let (r, t) = ask(&mut app, &mut ra, &mut ty).await;
+        reply(&ra, &r, json!([]));
+        handle_next(&mut app, is_lsp).await;
+        assert!(app.dialog.is_none());
+        reply(&ty, &t, fix);
+        handle_next(&mut app, is_lsp).await;
+        assert_eq!(items(&app), ["Fix teh (typos)"]);
+        let d = app.dialog.take().unwrap();
+        app.finish_dialog(d.id, DialogResult::Cancel);
+        // Nothing from either: one toast, after the last answer.
+        let none = |app: &App| toasts(app).iter().filter(|t| *t == "No context actions here").count();
+        let before = none(&app);
+        let (r, t) = ask(&mut app, &mut ra, &mut ty).await;
+        reply(&ra, &r, json!([]));
+        handle_next(&mut app, is_lsp).await;
+        assert_eq!(none(&app), before, "the extra may still answer");
+        reply(&ty, &t, json!([]));
+        handle_next(&mut app, is_lsp).await;
+        assert_eq!((none(&app), app.dialog.is_none()), (before + 1, true));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn extra_rows_resolve_and_run_on_their_own_server() {
+        let (mut app, dir, a, mut ra, mut ty) = two_servers("lsp-actions-extra-own").await;
+        let lazy = json!({"title": "Lazy fix", "kind": "quickfix", "data": {"id": 9}});
+        let cmd = json!({"title": "Add word", "command": "fix.all", "arguments": [2]});
+        let (r, t) = ask(&mut app, &mut ra, &mut ty).await;
+        reply(&ra, &r, json!([]));
+        handle_next(&mut app, is_lsp).await;
+        reply(&ty, &t, json!([lazy, cmd]));
+        handle_next(&mut app, is_lsp).await;
+        assert_eq!(items(&app), ["Lazy fix (typos)", "Add word (typos)"]);
+        let d = app.dialog.take().unwrap();
+        app.finish_dialog(d.id, DialogResult::Choice(0));
+        let mut resolved = lazy.clone();
+        resolved["edit"] = json!({"changes": {uri(&a): [edit(0, 0, 0, 0, "// ")]}});
+        let req = answer(&mut app, &mut ty, "codeAction/resolve", resolved).await;
+        assert_eq!(req["params"]["data"], json!({"id": 9}));
+        assert_eq!(text(&app), format!("// {A}"));
+        app.perform(Action::Editor(EditorAction::Undo));
+        // A command row: `workspace/executeCommand` to typos, whose edit is then made.
+        let (r, t) = ask(&mut app, &mut ra, &mut ty).await;
+        reply(&ra, &r, json!([]));
+        handle_next(&mut app, is_lsp).await;
+        reply(&ty, &t, json!([cmd]));
+        handle_next(&mut app, is_lsp).await;
+        let d = app.dialog.take().unwrap();
+        app.finish_dialog(d.id, DialogResult::Choice(0));
+        let exec = ty.recv("workspace/executeCommand").await;
+        assert_eq!(exec["params"], json!({"command": "fix.all", "arguments": [2]}));
+        ty.request(61, "workspace/applyEdit", json!({"edit": {"changes": {uri(&a): [edit(0, 0, 0, 0, "// ")]}}}));
+        handle_next(&mut app, is_lsp).await;
+        assert_eq!(ty.response(61).await["result"], json!({"applied": true}));
+        assert_eq!(text(&app), format!("// {A}"));
+        let sent = ra.sent_so_far(&app.lsp.clients["rust-analyzer"]).await;
+        assert!(sent.iter().all(|m| m["method"] != "codeAction/resolve" && m["method"] != "workspace/executeCommand"), "{sent:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_plain_text_file_gets_its_extras_actions() {
+        let (mut app, dir) = test_app("lsp-actions-plaintext");
+        let mut rx = with_named_fake_servers(&mut app, caps(), &[]);
+        let harper = crate::lsp::ServerOverride {
+            command: Some(vec!["harper-ls".into()]),
+            languages: Some(vec!["*".into(), "plaintext".into()]),
+            extra: true,
+            ..Default::default()
+        };
+        app.config.lsp.servers.insert("harper".into(), harper);
+        let path = load(&mut app, "notes.txt", "teh cat\n");
+        app.lsp_sync();
+        let mut servers = started(&mut app, &mut rx, &["harper"]).await;
+        let harper = servers.get_mut("harper").unwrap();
+        harper.recv("textDocument/didOpen").await;
+        // No diagnostic of harper here: today's toast.
+        app.perform(Action::Lsp(LspAction::ContextActions));
+        assert!(toasts(&app).contains(&"No language server for this file".to_string()), "{:?}", toasts(&app));
+        harper.notify(
+            "textDocument/publishDiagnostics",
+            json!({"uri": uri(&path), "diagnostics": [{"range": range(0, 0, 0, 3), "severity": 2, "message": "misspelt"}]}),
+        );
+        handle_next(&mut app, is_lsp).await;
+        let before = toasts(&app).len();
+        app.perform(Action::Lsp(LspAction::ContextActions));
+        let req = answer(&mut app, harper, "textDocument/codeAction", json!([{"title": "Replace with: the"}])).await;
+        assert_eq!(req["params"]["context"]["diagnostics"].as_array().unwrap().len(), 1);
+        assert_eq!(items(&app), ["Replace with: the (harper)"]);
+        assert_eq!(toasts(&app).len(), before, "no toast: the extra fills the list");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn refactor_this_asks_no_extra_server() {
+        let (mut app, dir, _a, mut ra, mut ty) = two_servers("lsp-refactor-no-extra").await;
+        app.perform(Action::Lsp(LspAction::RefactorThis));
+        ra.recv("textDocument/codeAction").await;
+        let sent = ty.sent_so_far(&app.lsp.clients["typos"]).await;
+        assert!(sent.iter().all(|m| m["method"] != "textDocument/codeAction"), "{sent:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

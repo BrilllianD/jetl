@@ -150,7 +150,7 @@ fn method_of(tag: &PendingTag) -> &'static str {
         PendingTag::ExecuteCommand(_) => EXECUTE_COMMAND,
         PendingTag::DocumentSymbols(_) => DOCUMENT_SYMBOL,
         PendingTag::Formatting(_) => FORMATTING,
-        PendingTag::Lightbulb(_) => CODE_ACTION,
+        PendingTag::Lightbulb(_) | PendingTag::ExtraCodeAction(_) => CODE_ACTION,
         // Never looked up: routed before the inflight check.
         PendingTag::DocumentHighlight(_) => DOCUMENT_HIGHLIGHT,
         PendingTag::InlayHints(_) => INLAY_HINT,
@@ -286,6 +286,28 @@ impl App {
         Some(Caps { fixed: client.capabilities()?, registry: &client.registry, doc: Some(doc.doc_ref()) })
     }
 
+    /// What `server` offers for buffer `id`: as [`App::lsp_caps`], for the main server or an extra one.
+    pub(super) fn lsp_caps_on(&self, id: BufferId, server: &str) -> Option<Caps<'_>> {
+        let doc = self.lsp.docs.get(&id).filter(|d| d.server == server).or_else(|| self.lsp.extra_docs.get(&(id, server.to_string())))?;
+        let client = self.lsp.clients.get(server)?;
+        Some(Caps { fixed: client.capabilities()?, registry: &client.registry, doc: Some(doc.doc_ref()) })
+    }
+
+    /// [`App::lsp_check`] for `server` (the main one or an extra one) instead of the buffer's main server.
+    pub(super) fn lsp_check_on(&mut self, id: BufferId, server: &str, method: &str) -> Result<Uri, String> {
+        self.lsp_sync();
+        self.editor.index_of_id(id).ok_or_else(String::new)?;
+        let doc = self.lsp.docs.get(&id).filter(|d| d.server == server).or_else(|| self.lsp.extra_docs.get(&(id, server.to_string())));
+        let Some(uri) = doc.map(|d| d.uri.clone()) else {
+            return Err(format!("{server} has no document for this file"));
+        };
+        let Some(caps) = self.lsp_caps_on(id, server) else {
+            return Err(format!("{server} is not running"));
+        };
+        supports(&caps, method).map_err(|what| format!("{server} does not support {what}"))?;
+        Ok(uri)
+    }
+
     /// [`App::lsp_tagged_request`]; `newest` makes it the request of its
     /// method in flight (cancelling the one before), else it is left to
     /// the caller to track (formatting, one per buffer).
@@ -294,11 +316,43 @@ impl App {
         id: BufferId,
         pos: Position,
         method: &'static str,
-        mut params: Value,
+        params: Value,
         tag: impl FnOnce(DocTag) -> PendingTag,
         newest: bool,
     ) -> Result<super::lsp::Inflight, String> {
         let (server, uri) = self.lsp_check(id, method)?;
+        self.send_checked(server, uri, id, pos, method, params, tag, newest)
+    }
+
+    /// [`App::lsp_send`] to `server`, one of the buffer's extra servers (or its main one).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn lsp_send_on(
+        &mut self,
+        id: BufferId,
+        server: &str,
+        pos: Position,
+        method: &'static str,
+        params: Value,
+        tag: impl FnOnce(DocTag) -> PendingTag,
+        newest: bool,
+    ) -> Result<super::lsp::Inflight, String> {
+        let uri = self.lsp_check_on(id, server, method)?;
+        self.send_checked(server.to_string(), uri, id, pos, method, params, tag, newest)
+    }
+
+    /// Send `method` to `server` once it was checked to take it for `uri`.
+    #[allow(clippy::too_many_arguments)]
+    fn send_checked(
+        &mut self,
+        server: String,
+        uri: Uri,
+        id: BufferId,
+        pos: Position,
+        method: &'static str,
+        mut params: Value,
+        tag: impl FnOnce(DocTag) -> PendingTag,
+        newest: bool,
+    ) -> Result<super::lsp::Inflight, String> {
         let version = self.editor.index_of_id(id).map(|i| self.editor.buffers[i].version).ok_or_else(String::new)?;
         if newest
             && let Some(old) = self.lsp.inflight.remove(method)
@@ -718,6 +772,10 @@ impl App {
         if let PendingTag::Lightbulb(t) = tag {
             return self.lightbulb_answer(t, result);
         }
+        // And an extra server's context actions, against the merge record.
+        if let PendingTag::ExtraCodeAction(t) = tag {
+            return self.extra_code_actions_answer(name, t, result);
+        }
         // And the document highlight.
         if let PendingTag::DocumentHighlight(t) = tag {
             return self.doc_highlight_answer(t, result);
@@ -755,6 +813,9 @@ impl App {
         if !self.doc_tag_current(&t) {
             return tracing::debug!("dropping a stale {method} answer");
         }
+        if let (PendingTag::CodeAction(t), Err(_)) = (&tag, &result) {
+            self.context_main_failed(t.seq);
+        }
         let value = match result {
             Ok(v) => v,
             Err(e) if [ResponseError::REQUEST_CANCELLED, ResponseError::CONTENT_MODIFIED].contains(&e.code) => return,
@@ -775,11 +836,11 @@ impl App {
             PendingTag::SignatureHelp(t) => self.signature_answer(t, value),
             PendingTag::PrepareRename(t) => self.lsp_prepare_rename_answer(t, value),
             PendingTag::Rename(t) => self.lsp_rename_answer(name, t, value),
-            PendingTag::CodeAction(t) => self.lsp_code_actions_answer(t, value, ActionsFor::Context),
-            PendingTag::Refactor(t) => self.lsp_code_actions_answer(t, value, ActionsFor::Refactor),
-            PendingTag::OrganizeImports(t) => self.lsp_code_actions_answer(t, value, ActionsFor::OrganizeImports),
-            PendingTag::RefactorKind(t, r) => self.lsp_code_actions_answer(t, value, ActionsFor::Kind(r)),
-            PendingTag::CodeActionResolve(t) => self.lsp_code_action_resolved(t, value),
+            PendingTag::CodeAction(t) => self.lsp_code_actions_answer(name, t, value, ActionsFor::Context),
+            PendingTag::Refactor(t) => self.lsp_code_actions_answer(name, t, value, ActionsFor::Refactor),
+            PendingTag::OrganizeImports(t) => self.lsp_code_actions_answer(name, t, value, ActionsFor::OrganizeImports),
+            PendingTag::RefactorKind(t, r) => self.lsp_code_actions_answer(name, t, value, ActionsFor::Kind(r)),
+            PendingTag::CodeActionResolve(t) => self.lsp_code_action_resolved(name, t, value),
             PendingTag::DocumentSymbols(t) => self.lsp_document_symbols_answer(t, value),
             PendingTag::CallHierarchy(_) => self.hierarchy_prepared(name, true, value),
             PendingTag::TypeHierarchy(_) => self.hierarchy_prepared(name, false, value),
@@ -789,6 +850,7 @@ impl App {
             | PendingTag::ExecuteCommand(_)
             | PendingTag::Formatting(_)
             | PendingTag::Lightbulb(_)
+            | PendingTag::ExtraCodeAction(_)
             | PendingTag::DocumentHighlight(_)
             | PendingTag::InlayHints(_)
             | PendingTag::SemanticTokens(_)

@@ -834,9 +834,16 @@ Extra servers and spell checking. A server with `extra = true` runs next to
 the language's main server. It gets the documents (open, edits, saves,
 closes), `didCreateFiles`/`didRenameFiles`/`didDeleteFiles` and
 `didChangeWatchedFiles`, and its diagnostics show with the main server's in the
-editor, the Problems window and the status bar counts. It gets no requests, so
-no completion, navigation, rename or quick fixes from it (Alt+Enter asks the
-main server only). `languages = ["*"]`, valid only with `extra = true`, means
+editor, the Problems window and the status bar counts. It gets no requests but
+Alt+Enter's: no completion, navigation, rename or lightbulb from it, and Refactor
+This and the refactoring keys ask the main server only. Alt+Enter asks the main
+server as always and also each extra server that has a diagnostic of its own
+under the caret, sending it only its own diagnostics; the Context Actions list
+shows the main server's rows first, then each extra server's by name, marked
+`(server)`. A row is resolved and run by the server that offered it. A slow or
+failing extra server never holds up or empties the list (its late rows are
+dropped), and a file with no main server gets the extras' rows alone.
+`languages = ["*"]`, valid only with `extra = true`, means
 every file that has a language; `"plaintext"`, also valid only with
 `extra = true`, means every file with a path and no language (`.txt`; the server
 is sent `languageId` `"plaintext"`), and `["*", "plaintext"]` covers both. `["*"]`
@@ -870,8 +877,8 @@ settings = { harper-ls = { diagnosticSeverity = "information" } }   # hint (defa
 ```
 
 harper-ls without `--stdio` listens on TCP, which jetl cannot reach. Its own
-dictionary commands are code actions, so they are not available (see the
-routing note above).
+dictionary commands are code actions: Alt+Enter on one of its diagnostics lists
+them and runs them on harper-ls (see above).
 
 Rename (Shift+F6) with a server does not write at once: with `[lsp]
 rename_preview = true` (the default) the Find window opens with one result per
