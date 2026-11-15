@@ -627,7 +627,8 @@ impl Palette {
         let seq = self.filter_seq.fetch_add(1, Ordering::Relaxed) + 1;
         let mut moved = false;
         if let Some(p) = self.pending.take() {
-            reset |= p.reset;
+            // A move made while it ran came after its reset was asked for: it wins over that reset.
+            reset |= p.reset && !p.moved;
             moved = !reset && p.moved;
         }
         if reset {
@@ -2383,6 +2384,56 @@ mod tests {
         p.set_query("src");
         assert!(!p.filter_pending());
         assert_eq!(p.rows, rank_paths("src", &fixture(), &mut Matcher::default()));
+    }
+
+    /// Move down until the shown row is one of `query`'s matches but not its top one.
+    fn move_to_non_top_match(p: &mut Palette, query: &str) -> String {
+        let ranked = rank_paths(query, &fixture(), &mut Matcher::default());
+        for _ in 0..p.rows.len() {
+            p.handle_action(&PaletteAction::Up);
+        }
+        for _ in 0..p.rows.len() {
+            p.handle_action(&PaletteAction::Down);
+            let i = p.rows[p.list.selected];
+            if ranked.contains(&i) && ranked[0] != i {
+                return p.shown.files[i].clone();
+            }
+        }
+        panic!("no non-top match of {query} to move to");
+    }
+
+    fn selected_path(p: &Palette) -> String {
+        p.shown.files[p.rows[p.list.selected]].clone()
+    }
+
+    #[tokio::test]
+    async fn a_move_during_a_pending_reset_survives_a_feed() {
+        let (mut p, mut rx) = bus_palette(PaletteKind::Files);
+        p.set_files(Arc::new(fixture()), false);
+        p.set_query("src");
+        assert!(p.filter_pending());
+        let picked = move_to_non_top_match(&mut p, "src");
+        // A feed refilters without a reset: the move made after the query came wins.
+        p.set_files(Arc::new(fixture()), false);
+        assert!(p.filter_pending());
+        loop {
+            let (seq, rows) = next_filter(&mut rx).await;
+            if p.apply_filter(seq, rows) {
+                break;
+            }
+        }
+        assert_eq!(selected_path(&p), picked);
+        // The same on the path that ranks at once.
+        p.set_query("src/");
+        assert!(p.filter_pending());
+        let picked = move_to_non_top_match(&mut p, "src/");
+        p.set_background_min(usize::MAX);
+        p.set_files(Arc::new(fixture()), false);
+        assert!(!p.filter_pending());
+        assert_eq!(selected_path(&p), picked);
+        // A typed query still resets to the top.
+        type_text(&mut p, "a");
+        assert_eq!(p.list.selected, p.first_row());
     }
 
     #[tokio::test]
