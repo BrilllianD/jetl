@@ -221,7 +221,7 @@ struct ContextMerge {
     main: Option<u64>,
     /// The main server's name once it answered; its rows carry no suffix.
     main_server: Option<String>,
-    /// The main answer was an error (already toasted).
+    /// The main answer was an error (toasted unless cancelled or content-modified).
     main_failed: bool,
     /// (server, seq, request id) of each extra request unanswered.
     extras: Vec<(String, u64, i64)>,
@@ -765,17 +765,14 @@ impl App {
             }
             return;
         }
-        let (main_seq, main_failed) = match main {
-            Ok(seq) => (Some(seq), false),
-            Err(_) => (None, false),
-        };
+        let main_seq = main.ok();
         let seq = main_seq.unwrap_or_else(|| {
             self.lsp.last_seq += 1;
             self.lsp.last_seq
         });
         let tag = DocTag { buffer: id, version, pos: head, seq, group: self.editor.focused_group().id };
         self.lsp.edit.merge =
-            Some(ContextMerge { tag, main: main_seq, main_server: None, main_failed, extras, rows: Vec::new(), shown: false });
+            Some(ContextMerge { tag, main: main_seq, main_server: None, main_failed: false, extras, rows: Vec::new(), shown: false });
     }
 
     /// Drop the context merge in progress and cancel its unanswered extra requests.

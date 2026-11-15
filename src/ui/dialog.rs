@@ -1118,7 +1118,9 @@ mod tests {
         press(&mut d, KeyCode::Down);
         assert!(matches!(press(&mut d, KeyCode::Enter), Some(DialogResult::Choice(3))));
         let mut other = Dialog::confirm(DialogId::Info, "T", "", &["0"]);
+        let before = format!("{other:?}");
         other.push_choices(vec!["x".into()]);
+        assert_eq!(format!("{other:?}"), before, "a confirm dialog takes no pushed rows");
     }
 
     #[test]
