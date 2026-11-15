@@ -192,6 +192,12 @@ pub enum TagKind {
         node: usize,
         seq: u64,
     },
+    /// Inline values of C++ members: the `*this` evaluate (`children: false`) or the `variables` request on its
+    /// reference (`children: true`); `seq` is the selection seq when it was asked.
+    InlineThis {
+        seq: u64,
+        children: bool,
+    },
     /// The Evaluate dialog's one-shot, shown in the Console; `seq` is the selection seq when it was asked.
     Evaluate {
         seq: u64,

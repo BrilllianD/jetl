@@ -241,6 +241,38 @@ struct InlineKey {
     buffer: crate::editor::buffer::BufferId,
     version: u64,
     line: usize,
+    /// `InlineExtra::revision`: the members arrived.
+    extra: u64,
+}
+
+/// The C++ members of the frame's `this`, asked once per selection seq (yman 487).
+#[derive(Default)]
+struct InlineExtra {
+    /// Selection seq these belong to; another seq resets them.
+    seq: u64,
+    /// Bumped by every answer, so `InlineKey` changes and the labels are rebuilt.
+    revision: u64,
+    members: Members,
+}
+
+#[derive(Default)]
+enum Members {
+    #[default]
+    Unasked,
+    Asked,
+    Loaded(Vec<(String, String)>),
+    Failed,
+}
+
+/// The text an answer shows: a value as is, `{…}` for a container with no text, nothing for a leaf with none.
+fn shown_value(value: &str, reference: i64) -> Option<String> {
+    if !value.is_empty() {
+        Some(value.to_string())
+    } else if reference > 0 {
+        Some("{…}".to_string())
+    } else {
+        None
+    }
 }
 
 #[derive(Default)]
@@ -248,6 +280,8 @@ pub struct DebugState {
     session: Option<Live>,
     /// The key of the inline values now in a buffer.
     inline: Option<InlineKey>,
+    /// The members of `this` for the inline values.
+    inline_extra: InlineExtra,
     /// The last `SessionId` handed out.
     next_id: u64,
     /// `debug.start`s so far; only the newest one's `DebugReady` is used.
@@ -299,6 +333,14 @@ impl DebugState {
 
     pub fn suspended(&self) -> bool {
         self.phase() == Some(Phase::Suspended)
+    }
+
+    /// The inline extras of selection seq `seq`; another seq's are dropped.
+    fn inline_extra_for(&mut self, seq: u64) -> &mut InlineExtra {
+        if self.inline_extra.seq != seq {
+            self.inline_extra = InlineExtra { seq, ..InlineExtra::default() };
+        }
+        &mut self.inline_extra
     }
 
     pub fn phase(&self) -> Option<Phase> {
@@ -1777,6 +1819,7 @@ impl App {
         self.editor.set_execution_point(None);
         self.debug_panel.clear_stack();
         self.editor.set_selected_frame(None);
+        self.debug.inline_extra = InlineExtra::default();
         self.debug_sync_inline_values();
     }
 
@@ -1795,6 +1838,7 @@ impl App {
         | TagKind::Scopes { seq }
         | TagKind::Variables { seq, .. }
         | TagKind::Watch { seq, .. }
+        | TagKind::InlineThis { seq, .. }
         | TagKind::Evaluate { seq, .. }
         | TagKind::Disassemble { seq } = tag.kind
             && seq != self.debug_panel.selection_seq()
@@ -1804,6 +1848,9 @@ impl App {
         }
         if let TagKind::StartCheck { confirm } = tag.kind {
             return self.debug_start_answer(tag.epoch, confirm, result);
+        }
+        if let TagKind::InlineThis { seq, children } = tag.kind {
+            return self.debug_inline_this_answer(tag.epoch, seq, children, result);
         }
         if let TagKind::Evaluate { expression, .. } = tag.kind {
             return self.debug_evaluate_answer(expression, result);
@@ -1844,6 +1891,7 @@ impl App {
                     TagKind::Scopes { .. }
                     | TagKind::Variables { .. }
                     | TagKind::Watch { .. }
+                    | TagKind::InlineThis { .. }
                     | TagKind::Evaluate { .. }
                     | TagKind::Disassemble { .. }
                     | TagKind::StartCheck { .. } => return,
@@ -1923,6 +1971,7 @@ impl App {
             TagKind::Scopes { .. }
             | TagKind::Variables { .. }
             | TagKind::Watch { .. }
+            | TagKind::InlineThis { .. }
             | TagKind::Evaluate { .. }
             | TagKind::Disassemble { .. }
             | TagKind::StartCheck { .. } => {}
@@ -1992,6 +2041,7 @@ impl App {
                         buffer: b.id,
                         version: b.version,
                         line,
+                        extra: self.debug.inline_extra.revision,
                     },
                     i,
                 ))
@@ -2006,7 +2056,12 @@ impl App {
         }
         if let Some((key, i)) = target {
             let top = self.debug_panel.top_values();
-            let values: Vec<(&str, &str, bool)> = top.iter().map(|v| (v.name.as_str(), v.value.as_str(), v.shadowed)).collect();
+            let mut values: Vec<(&str, &str, bool)> = top.iter().map(|v| (v.name.as_str(), v.value.as_str(), v.shadowed)).collect();
+            // After the frame variables: a local or an argument of the same name wins, as in C++.
+            let extra = &self.debug.inline_extra;
+            if let (Members::Loaded(members), true) = (&extra.members, extra.seq == key.seq) {
+                values.extend(members.iter().map(|(n, v)| (n.as_str(), v.as_str(), false)));
+            }
             self.editor.buffers[i].set_frame_values(key.line, &values);
         }
         self.debug.inline = target.map(|t| t.0);
@@ -2056,9 +2111,73 @@ impl App {
             let tag = DapTag { epoch, kind: TagKind::Variables { node: ask.node, seq } };
             self.debug.send(Command::Request { command: "variables".into(), arguments, tag });
         }
+        if self.config.debug.inline_values {
+            moved |= self.debug_ask_inline_this(epoch, seq);
+        }
         if moved {
             self.dirty_frame = true;
         }
+    }
+
+    /// In a C or C++ frame with a `this`, asks `*this` once per selection seq; its members are the bare names the
+    /// frame variables lack. Whether it was sent.
+    fn debug_ask_inline_this(&mut self, epoch: u64, seq: u64) -> bool {
+        let Some(frame) = self.debug_panel.selected_frame() else { return false };
+        let Some((path, _)) = frame.location.as_ref() else { return false };
+        let frame_id = frame.id;
+        let Some(i) = self.editor.index_of(path) else { return false };
+        if !self.editor.buffers[i].language().is_some_and(|l| matches!(l.name, "c" | "cpp")) {
+            return false;
+        }
+
+        if !matches!(self.debug.inline_extra_for(seq).members, Members::Unasked) {
+            return false;
+        }
+        if !self.debug_panel.top_values().iter().any(|v| v.name == "this") {
+            return false;
+        }
+        self.debug.inline_extra_for(seq).members = Members::Asked;
+        let arguments = json!({"expression": "*this", "frameId": frame_id, "context": "hover"});
+        let tag = DapTag { epoch, kind: TagKind::InlineThis { seq, children: false } };
+        self.debug.send(Command::Request { command: "evaluate".into(), arguments, tag });
+        true
+    }
+
+    /// The `*this` evaluate, then its members. Failures only leave the members out: no toast.
+    fn debug_inline_this_answer(&mut self, epoch: u64, seq: u64, children: bool, result: Result<Value, String>) {
+        if self.debug.phase() != Some(Phase::Suspended) {
+            return tracing::debug!("dropping an inline answer outside a pause");
+        }
+        let members = match (result, children) {
+            (Err(e), _) => {
+                tracing::debug!("dap: inline `*this` failed: {e}");
+                Members::Failed
+            }
+            (Ok(body), false) => {
+                let b = body_of::<EvaluateBody>("evaluate", body);
+                if b.variables_reference > 0 {
+                    let arguments = json!({"variablesReference": b.variables_reference});
+                    let tag = DapTag { epoch, kind: TagKind::InlineThis { seq, children: true } };
+                    self.debug.send(Command::Request { command: "variables".into(), arguments, tag });
+                    Members::Asked
+                } else {
+                    Members::Failed
+                }
+            }
+            (Ok(body), true) => {
+                let variables = body_of::<VariablesBody>("variables", body).variables;
+                let members = variables
+                    .iter()
+                    .filter(|v| !v.name.contains(" #"))
+                    .filter_map(|v| Some((v.name.clone(), shown_value(&v.value, v.variables_reference)?)))
+                    .collect();
+                Members::Loaded(members)
+            }
+        };
+        let extra = self.debug.inline_extra_for(seq);
+        extra.members = members;
+        extra.revision += 1;
+        self.debug_sync_inline_values();
     }
 
     /// Asks for the selected frame's instructions while the Disassembly tab shows during a pause, once per selection seq.
@@ -10440,6 +10559,127 @@ pub(crate) mod tests {
             pairs(&[(1, "a = 1, b = 2"), (2, "sum = 3, a = 1, b = 2")]),
             "the adapter still says line 3, now `let sum`; `fn add` starts at line 1"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(feature = "lang-cpp")]
+    const Q_CPP: &str = "#include <cstdio>\nstruct Point { int x; int y; };\nstruct Acc {\n    int total = 0;\n    Point origin{3, 4};\n    int add(int n) {\n        int before = total;\n        total += n;\n        Point p{n, n + 1};\n        return before + p.x + origin.y + this->total;\n    }\n};\nint main() {\n    Acc acc;\n    Acc *pa = &acc;\n    acc.add(1);\n    pa->add(2);\n    std::printf(\"%d\\n\", acc.total);\n    return 0;\n}\n";
+
+    #[cfg(feature = "lang-cpp")]
+    /// Paused in `Acc::add` (q.cpp:10, 1-based) with the key on and the Debug window hidden; the buffer's index.
+    async fn inline_paused_cpp(name: &str) -> (App, PathBuf, FakeAdapter, usize) {
+        let (mut app, dir) = test_app(name);
+        let mut fakes = with_fake_adapters(&mut app, caps(), Order::LaunchEarly);
+        app.config.debug.inline_values = true;
+        write_run_toml(&app, DEMO);
+        let q = load(&mut app, "q.cpp", Q_CPP);
+        let (mut fake, _) = running(&mut app, &mut fakes).await;
+        stop_listed(&mut app, &mut fake, 7, vec![frame_at(0, "add", &q, 10)], json!([{"id": 7, "name": "t"}])).await;
+        pump_until(&mut app, |a| point(a).is_some()).await;
+        app.layout.hide(ToolWindowId::Debug);
+        let i = app.editor.index_of(&q).unwrap();
+        (app, dir, fake, i)
+    }
+
+    #[cfg(feature = "lang-cpp")]
+    fn cpp_children(reference: i64) -> Value {
+        match reference {
+            1 => json!({"variables": [
+                {"name": "this", "value": "0x1000", "type": "Acc *", "variablesReference": 4},
+                {"name": "n", "value": "1", "type": "int", "variablesReference": 0}]}),
+            2 => json!({"variables": [
+                {"name": "before", "value": "0", "type": "int", "variablesReference": 0},
+                {"name": "p", "value": "", "type": "Point", "variablesReference": 5}]}),
+            _ => json!({"variables": []}),
+        }
+    }
+
+    #[cfg(feature = "lang-cpp")]
+    /// `read_inline` for `cpp_children`, which holds four variables.
+    async fn read_inline_cpp(app: &mut App, fake: &mut FakeAdapter) {
+        app.debug_sync_vars();
+        let req = fake.recv("scopes").await;
+        fake.respond(&req, gdb_scopes());
+        pump_until(app, |a| a.debug_panel.var_count() >= 3).await;
+        for _ in 0..2 {
+            let req = fake.recv("variables").await;
+            let reference = req["arguments"]["variablesReference"].as_i64().unwrap();
+            fake.respond(&req, cpp_children(reference));
+        }
+        pump_until(app, |a| a.debug_panel.auto_loaded() == 4).await;
+    }
+
+    #[cfg(feature = "lang-cpp")]
+    /// The `*this` evaluate and the `variables` request on its reference 9, answered with `members`.
+    async fn answer_this(app: &mut App, fake: &mut FakeAdapter, members: Value) {
+        let req = fake.recv("evaluate").await;
+        assert_eq!(req["arguments"], json!({"expression": "*this", "frameId": 0, "context": "hover"}));
+        fake.respond(&req, json!({"result": "", "variablesReference": 9}));
+        pump_until(app, |a| a.debug.inline_extra.revision >= 1).await;
+        let req = fake.recv("variables").await;
+        assert_eq!(req["arguments"]["variablesReference"], 9);
+        fake.respond(&req, json!({"variables": members}));
+        pump_until(app, |a| a.debug.inline.is_some_and(|k| k.extra >= 2)).await;
+    }
+
+    #[cfg(feature = "lang-cpp")]
+    fn label_at(app: &App, i: usize, line: usize) -> String {
+        values(app, i).into_iter().find(|(l, _)| *l == line).map(|(_, s)| s).unwrap_or_default()
+    }
+
+    #[cfg(feature = "lang-cpp")]
+    #[tokio::test]
+    async fn inline_members_come_from_this() {
+        let (mut app, dir, mut fake, i) = inline_paused_cpp("inline-this").await;
+        read_inline_cpp(&mut app, &mut fake).await;
+        answer_this(
+            &mut app,
+            &mut fake,
+            json!([{"name": "total", "value": "1", "variablesReference": 0}, {"name": "origin", "value": "", "variablesReference": 10}]),
+        )
+        .await;
+        let before = label_at(&app, i, 6);
+        assert!(before.contains("before = 0") && before.contains("total = 1"), "`before = total;`: {before}");
+        assert!(label_at(&app, i, 9).contains("origin = {…}"), "{}", label_at(&app, i, 9));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(feature = "lang-cpp")]
+    #[tokio::test]
+    async fn a_local_beats_a_member_of_the_same_name() {
+        let (mut app, dir, mut fake, i) = inline_paused_cpp("inline-this-shadow").await;
+        read_inline_cpp(&mut app, &mut fake).await;
+        answer_this(&mut app, &mut fake, json!([{"name": "n", "value": "99", "variablesReference": 0}])).await;
+        let first = label_at(&app, i, 5);
+        assert!(first.contains("n = 1") && !first.contains("99"), "`int add(int n) {{`: {first}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(feature = "lang-cpp")]
+    #[tokio::test]
+    async fn members_clear_on_resume_and_are_asked_again() {
+        let (mut app, dir, mut fake, i) = inline_paused_cpp("inline-this-again").await;
+        read_inline_cpp(&mut app, &mut fake).await;
+        answer_this(&mut app, &mut fake, json!([{"name": "total", "value": "1", "variablesReference": 0}])).await;
+        assert!(label_at(&app, i, 6).contains("total = 1"));
+        let q = app.editor.buffers[i].path.clone().unwrap();
+        app.focus.set(PanelId::Editor);
+        press(&mut app, F8);
+        step_stop(&mut app, &mut fake, &q, 10).await;
+        assert!(values(&app, i).is_empty(), "nothing before the new stop's answers");
+        read_inline_cpp(&mut app, &mut fake).await;
+        answer_this(&mut app, &mut fake, json!([{"name": "total", "value": "3", "variablesReference": 0}])).await;
+        assert!(label_at(&app, i, 6).contains("total = 3"), "{}", label_at(&app, i, 6));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn no_this_no_ask() {
+        let (mut app, dir, mut fake, _) = inline_paused("inline-no-this").await;
+        read_inline(&mut app, &mut fake, inline_children).await;
+        app.debug_sync_vars();
+        let seen = sent_since(&mut fake).await;
+        assert!(!seen.iter().any(|c| c == "evaluate"), "no `this` in a Rust frame: {seen:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
