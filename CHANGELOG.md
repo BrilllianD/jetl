@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A comment line that only starts with the word region (no matching endregion) no longer splits its block of line comments into separate folds (yman 482).
+
 ## [0.11.0] - 2026-11-09
 
 ### Added

@@ -324,11 +324,12 @@ fn node_fold(node: &Node, rope: &Rope) -> Option<Fold> {
 /// Runs among `kids` (siblings in order) that fold as one: two or more
 /// line comments on consecutive lines, each first on its line, and
 /// consecutive imports (blank lines between allowed). A line comment that
-/// is a region marker (`comment` is the language's line comment token)
-/// belongs to no run.
-fn runs(kids: &[Node], rope: &Rope, comment: Option<&str>, out: &mut Vec<Fold>) {
+/// on the start or end line of a paired region (`markers`, sorted, see
+/// `marker_lines`) belongs to no run; an unmatched marker-like line is a
+/// plain comment.
+fn runs(kids: &[Node], rope: &Rope, markers: &[usize], out: &mut Vec<Fold>) {
     // A region marker line is not part of a comment run: it ends the run.
-    let marker = |n: &Node| region_marker(&line_head(rope, rope.byte_to_char(n.start_byte())), comment).is_some();
+    let marker = |n: &Node| markers.binary_search(&first_row(n, rope)).is_ok();
     let line_comment = |n: &Node| {
         n.kind().contains("comment")
             && last_row(n, rope) == first_row(n, rope)
@@ -363,14 +364,14 @@ fn runs(kids: &[Node], rope: &Rope, comment: Option<&str>, out: &mut Vec<Fold>) 
 
 /// The folds of the nodes of `tree` that `visit` lets through (it gets the
 /// node's first and last row); subtrees it refuses are skipped.
-fn tree_folds(tree: &Tree, rope: &Rope, comment: Option<&str>, visit: impl Fn(usize, usize) -> bool) -> Vec<Fold> {
+fn tree_folds(tree: &Tree, rope: &Rope, markers: &[usize], visit: impl Fn(usize, usize) -> bool) -> Vec<Fold> {
     let mut out = Vec::new();
     let mut stack = vec![tree.root_node()];
     let mut cursor = tree.walk();
     while let Some(node) = stack.pop() {
         out.extend(node_fold(&node, rope));
         let kids: Vec<Node> = node.children(&mut cursor).collect();
-        runs(&kids, rope, comment, &mut out);
+        runs(&kids, rope, markers, &mut out);
         stack.extend(kids.into_iter().rev().filter(|k| visit(first_row(k, rope), rope.byte_to_line(k.end_byte()))));
     }
     out
@@ -456,10 +457,12 @@ fn region_marker(text: &str, comment: Option<&str>) -> Option<Marker> {
     None
 }
 
-/// The first 80 chars of the line holding `char_idx`, from its first
-/// non-blank char on, as `region_marker` reads them.
-fn line_head(rope: &Rope, char_idx: usize) -> String {
-    rope.line(rope.char_to_line(char_idx)).chars().skip_while(|c| *c == ' ' || *c == '\t').take(80).collect()
+/// The start and end marker lines of the paired `regions`, sorted.
+fn marker_lines(regions: &[Fold], rope: &Rope) -> Vec<usize> {
+    let mut lines: Vec<usize> = regions.iter().flat_map(|f| [rope.char_to_line(f.start), rope.char_to_line(f.end)]).collect();
+    lines.sort_unstable();
+    lines.dedup();
+    lines
 }
 
 /// Whether byte `at` starts inside a comment node of any tree of `syntax`.
@@ -559,11 +562,11 @@ impl Buffer {
             return per_header(p.folds(&self.rope), &self.rope, lines);
         }
         let regions = self.regions();
-        let comment = self.language().and_then(|d| d.line_comment);
+        let marks = marker_lines(&regions, &self.rope);
         match fold_syntax(&mut self.syntax, &self.rope) {
             Some(syn) => {
                 let visit = |first: usize, last: usize| last >= lines.start && first <= lines.end;
-                let all = syn.trees().flat_map(|t| tree_folds(t, &self.rope, comment, visit)).chain(regions).collect();
+                let all = syn.trees().flat_map(|t| tree_folds(t, &self.rope, &marks, visit)).chain(regions).collect();
                 per_header(all, &self.rope, lines)
             }
             None => per_header(lines.clone().filter_map(|l| indent_fold(&self.rope, l)).chain(regions).collect(), &self.rope, lines),
@@ -633,7 +636,7 @@ impl Buffer {
     /// line), innermost first.
     pub fn fold_chain(&mut self, line: usize) -> Vec<Fold> {
         let regions = if self.patch.is_some() { Vec::new() } else { self.regions() };
-        let comment = self.language().and_then(|d| d.line_comment);
+        let marks = marker_lines(&regions, &self.rope);
         let patch = self.patch.as_ref().map(|p| p.folds(&self.rope));
         let syn = if patch.is_some() { None } else { fold_syntax(&mut self.syntax, &self.rope) };
         let rope = &self.rope;
@@ -641,7 +644,7 @@ impl Buffer {
             (Some(folds), _) => folds,
             (None, Some(syn)) => {
                 let visit = |first: usize, last: usize| last >= line && first <= line + 1;
-                syn.trees().flat_map(|t| tree_folds(t, rope, comment, visit)).collect()
+                syn.trees().flat_map(|t| tree_folds(t, rope, &marks, visit)).collect()
             }
             (None, None) => {
                 // Headers above, each indented less than the one below it.
@@ -1007,6 +1010,21 @@ fn b() {
         // `// region` right before a doc comment.
         let mut b = buf("r.rs", "// region S\n/// Doc.\nfn f() {\n    x();\n}\n// endregion\n");
         assert_eq!(chain_lines(&mut b, 0)[0], (0, 5));
+    }
+
+    #[cfg(feature = "lang-rust")]
+    #[test]
+    fn an_unmatched_region_word_stays_in_its_comment_run() {
+        let mut b = buf("r.rs", "// Bounds.\n// region is in screen coordinates\n// see below\nfn f() {\n    x();\n}\n");
+        assert_eq!(chain_lines(&mut b, 1)[0], (0, 2));
+        b.fold_collapse_all();
+        let folds: Vec<_> = b.view.folds.iter().map(|f| f.1).collect();
+        assert!(folds.contains(&(0, 2)), "{folds:?}");
+        let mut b = buf("r.rs", "// One.\n// endregion of the list\n// Three.\nfn f() {\n    x();\n}\n");
+        assert_eq!(chain_lines(&mut b, 1)[0], (0, 2));
+        b.fold_collapse_all();
+        let folds: Vec<_> = b.view.folds.iter().map(|f| f.1).collect();
+        assert!(folds.contains(&(0, 2)), "{folds:?}");
     }
 
     #[cfg(feature = "lang-rust")]
