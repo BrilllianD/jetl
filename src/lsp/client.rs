@@ -679,6 +679,48 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// A `tracing` writer into a shared buffer.
+    #[derive(Clone, Default)]
+    struct LogBuf(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for LogBuf {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn spawn_logged_sends_stdout_and_stderr_lines_to_the_log() {
+        let buf = LogBuf::default();
+        let sub = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::DEBUG)
+            .with_ansi(false)
+            .with_writer({
+                let buf = buf.clone();
+                move || buf.clone()
+            })
+            .finish();
+        // The current-thread runtime of `#[tokio::test]` runs the reader tasks on this thread, under this default.
+        let _guard = tracing::subscriber::set_default(sub);
+        let argv = ["sh", "-c", "echo to-out; echo to-err >&2"].map(String::from);
+        let mut child = spawn_logged("adapt", &argv, Path::new("/tmp")).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), child.wait()).await.expect("exits in time").unwrap();
+        let mut log = String::new();
+        for _ in 0..250 {
+            log = String::from_utf8_lossy(&buf.0.lock().unwrap()).into_owned();
+            if log.contains("adapt stdout: to-out") && log.contains("adapt stderr: to-err") {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("the log lacks the adapter's lines: {log:?}");
+    }
+
     const GEN: u64 = 3;
     const SERVER: ServerId = 7;
 

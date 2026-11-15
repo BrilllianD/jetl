@@ -514,14 +514,14 @@ an adapter off. `launch` replaces the built-in launch arguments whole, and
 `transport` is `stdio` (default: jetl talks to the adapter's stdin and stdout) or
 `client-addr`, for an adapter that dials an address it is given. With `client-addr`, jetl
 makes a directory only your user can open (mode 0700) under `$XDG_RUNTIME_DIR`, else under
-the temp directory, listens on a unix socket in it and starts the adapter with `${socket}`
-in `command` replaced by the socket's path, for example
+the temp directory (also when `$XDG_RUNTIME_DIR` is set but jetl cannot make a directory in it),
+listens on a unix socket in it and starts the adapter with `${socket}` in `command` replaced by the socket's path, for example
 `command = ["dlv", "dap", "--client-addr=unix:${socket}"]`. A `client-addr` command with no
 `${socket}` is refused and nothing is started. jetl accepts one connection and waits 10 s for
 it; if the adapter does not connect, the start fails with a toast and the adapter's process
 group is killed. The directory is removed once the adapter has connected, at the timeout, when
 the start fails and at exit. The adapter's stdout and stderr go to the log (debug level).
-With `stdio`, `${socket}` is left as written. In plain words: other local users cannot reach
+With `stdio`, `${socket}` is left as written. The `gdb` adapter speaks DAP over stdio only: `transport = "client-addr"` on it is refused with a toast and nothing is started. In plain words: other local users cannot reach
 the socket, so they can neither connect before the adapter nor read the launch arguments;
 root can. If jetl is killed with SIGKILL while it waits, an empty `jetl-dap-*` directory can
 stay behind. js-debug is not supported.

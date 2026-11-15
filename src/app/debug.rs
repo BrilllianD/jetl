@@ -1248,6 +1248,10 @@ impl App {
         // The name alone says nothing of what `[debug.adapters.gdb] command` runs, and a very large answer ends the session.
         let trusted_paging = gdb && p.adapter.command.first().is_some_and(|c| Path::new(c).file_name().is_some_and(|f| f == "gdb"));
         let conn = match &mut self.debug.connector {
+            // gdb is started on its stdio by its own spawn; a socket for it would be ignored and `${socket}` left as written.
+            _ if gdb && p.adapter.transport == Transport::ClientAddr => {
+                Err(std::io::Error::other("gdb speaks DAP over stdio only; transport = \"client-addr\" is not supported for it"))
+            }
             // On the main loop's thread, so it lasts as long as jetl. A stopped gdb cannot see stdin close, so it would stay,
             // with its debuggee, after jetl is killed; its own death takes the debuggee. Other adapters may clean up on
             // stdin's EOF, which SIGKILL would take away, and none could be tried, so they are not tied.
@@ -3151,6 +3155,31 @@ pub(crate) mod tests {
         assert!(i < t.len() - 1, "the timeout comes before the end: {t:?}");
         assert!(group_gone(pid).await, "the adapter's group is still there");
         assert!(!path.parent().unwrap().exists(), "the socket directory is gone");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn gdb_with_client_addr_is_refused_and_nothing_starts() {
+        let (mut app, dir) = test_app("debug-gdb-client-addr");
+        app.debug.connector = Connector::Fake(Box::new(|| panic!("nothing may be started")));
+        let o = AdapterOverride {
+            command: Some(vec!["sh".into(), "-c".into(), "exec sleep 30".into(), "sh".into(), "${socket}".into()]),
+            transport: Some(Transport::ClientAddr),
+            ..Default::default()
+        };
+        app.config.debug.adapters.insert("gdb".into(), o);
+        write_run_toml(&app, &DEMO.replace("\"fake\"", "\"gdb\""));
+        shift_f9(&mut app);
+        dap_until(&mut app, |a| !a.debug.starting()).await;
+        assert!(!app.debug.active() && app.debug.session.is_none());
+        assert_eq!(
+            last(&app),
+            (
+                Level::Error,
+                "Debug adapter 'gdb' could not start: gdb speaks DAP over stdio only; transport = \"client-addr\" is not supported for it"
+                    .to_string()
+            )
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

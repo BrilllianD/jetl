@@ -150,11 +150,11 @@ fn socket_dir_name() -> String {
 }
 
 /// Make a fresh 0700 directory under the first of `bases` where the socket path fits [`MAX_SOCKET_PATH`], and listen on
-/// `<dir>/sock`. The exclusive `mkdir` fails on an existing file or link, so a planted name is never reused.
+/// `<dir>/sock`. A base where `mkdir` fails (not there, not writable) is skipped unless it is the last. The exclusive `mkdir` fails on an existing file or link, so a planted name is never reused.
 /// Must run inside the runtime.
 pub fn listen_in(bases: &[PathBuf]) -> std::io::Result<(UnixListener, SocketDir)> {
     let mut last = None;
-    for base in bases {
+    for (i, base) in bases.iter().enumerate() {
         let mut taken = 0;
         loop {
             let dir = base.join(socket_dir_name());
@@ -170,7 +170,9 @@ pub fn listen_in(bases: &[PathBuf]) -> std::io::Result<(UnixListener, SocketDir)
                     taken += 1;
                     continue;
                 }
-                Err(e) => return Err(e),
+                // A base that cannot be written to (a stale or missing `XDG_RUNTIME_DIR`) gives way to the next one.
+                Err(_) if i + 1 < bases.len() => break,
+                Err(e) => return Err(std::io::Error::new(e.kind(), format!("making {}: {e}", dir.display()))),
             }
             // From here the guard removes the directory on every way out, a bind error included.
             let guard = SocketDir { dir };
@@ -666,6 +668,40 @@ mod tests {
         assert!(!long.exists(), "nothing is created under a base that is too long");
         drop(dir);
         std::fs::remove_dir_all(&short).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_missing_base_falls_back_and_the_last_error_names_the_directory() {
+        let short = socket_base("missing");
+        let missing = PathBuf::from(format!("/tmp/jetl-missing-{}/run", std::process::id()));
+        let (_listener, dir) = listen_in(&[missing.clone(), short.clone()]).unwrap();
+        assert_eq!(dir.dir().parent(), Some(short.as_path()));
+        let err = listen_in(std::slice::from_ref(&missing)).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::NotFound, "{err}");
+        assert!(err.to_string().contains(missing.to_str().unwrap()), "{err}");
+        drop(dir);
+        std::fs::remove_dir_all(&short).unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_unwritable_base_falls_back() {
+        // SAFETY: geteuid has no preconditions.
+        if unsafe { libc::geteuid() } == 0 {
+            return; // root writes anywhere
+        }
+        let short = socket_base("unwritable-ok");
+        let locked = socket_base("unwritable");
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let result = listen_in(&[locked.clone(), short.clone()]);
+        let err = listen_in(std::slice::from_ref(&locked)).unwrap_err();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let (_listener, dir) = result.unwrap();
+        assert_eq!(dir.dir().parent(), Some(short.as_path()));
+        assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied, "{err}");
+        assert!(err.to_string().contains(locked.to_str().unwrap()), "{err}");
+        drop(dir);
+        std::fs::remove_dir_all(&short).unwrap();
+        std::fs::remove_dir_all(&locked).unwrap();
     }
 
     #[test]
