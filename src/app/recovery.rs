@@ -133,6 +133,27 @@ impl App {
         }
     }
 
+    /// SIGTERM or SIGHUP: end the run loop with no dialog and no merge
+    /// question. A hangup is never downgraded by a later SIGTERM.
+    pub(crate) fn exit_on_signal(&mut self, hangup: bool) {
+        tracing::info!("exit signal: {}", if hangup { "SIGHUP" } else { "SIGTERM" });
+        self.exit_signal = Some(hangup || self.exit_signal == Some(true));
+        self.should_quit = true;
+    }
+
+    /// The writes at the end of the run loop. A signal with hot exit off
+    /// keeps the text as a crash dump (offered by "Recover Unsaved Changes"
+    /// on the next start); otherwise [`App::hot_exit_on_exit`]. `None` from
+    /// the dump covers both "nothing dirty" and "write failed (logged)", and
+    /// either way the recorder may be cleared, because it holds no other
+    /// on-disk copy. True means clear the recorder.
+    pub(crate) fn loop_end_writes(&mut self) -> bool {
+        if self.exit_signal.is_some() && !self.config.files.hot_exit {
+            return self.dump_after_error().is_none();
+        }
+        self.hot_exit_on_exit()
+    }
+
     /// Restore the buffers kept by a hot exit of this root, silently, then
     /// remove the dump (also when nothing could be restored; the setting
     /// does not matter, the text is the user's). The active tab stays the
@@ -627,6 +648,40 @@ pub(crate) mod tests {
 
     fn infos(app: &App) -> Vec<String> {
         app.notifications.iter().filter(|n| n.level == crate::event::Level::Info).map(|n| n.text.clone()).collect()
+    }
+
+    #[tokio::test]
+    async fn exit_signal_keeps_dirty_buffers_without_a_dialog() {
+        let (mut app, dir) = test_app("exit-signal-hot");
+        dirty_a_and_notes(&mut app);
+        app.handle_msg(AppMsg::ExitSignal { hangup: false });
+        assert!(app.should_quit && app.dialog.is_none());
+        assert_eq!(app.exit_signal, Some(false));
+        assert!(app.loop_end_writes());
+        assert_eq!(manifest(&app).buffers.len(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn exit_signal_with_hot_exit_off_writes_a_crash_dump() {
+        let (mut app, dir) = test_app("exit-signal-off");
+        app.config.files.hot_exit = false;
+        dirty_a_and_notes(&mut app);
+        app.handle_msg(AppMsg::ExitSignal { hangup: true });
+        assert!(app.dialog.is_none(), "Ctrl+Q would have opened QuitDirty");
+        assert!(!app.loop_end_writes());
+        assert_eq!(crate::recovery::read_manifest(&app.recorder.dir).expect("a crash dump").buffers.len(), 2);
+        assert!(!hot_dir(&app).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_hangup_is_not_downgraded_by_a_later_sigterm() {
+        let (mut app, dir) = test_app("exit-signal-hup");
+        app.handle_msg(AppMsg::ExitSignal { hangup: true });
+        app.handle_msg(AppMsg::ExitSignal { hangup: false });
+        assert_eq!(app.exit_signal, Some(true));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]

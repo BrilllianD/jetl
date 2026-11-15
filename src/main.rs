@@ -68,6 +68,8 @@ async fn main() -> Result<()> {
     if let Some(e) = cfg_error {
         app.notify(jetl::event::Level::Error, e);
     }
+    #[cfg(unix)]
+    listen_exit_signals(app.bus_tx.clone());
     let result = app.run(&mut terminal).await;
     // A failed draw ends the loop without the quit prompt: keep the
     // unsaved buffers the way the panic hook does, then clean up as a quit
@@ -78,6 +80,34 @@ async fn main() -> Result<()> {
         jetl::recovery::print_dump_note(&dir, n);
     }
     result
+}
+
+/// SIGHUP and SIGTERM become `AppMsg::ExitSignal`. Both handlers are
+/// installed before this returns; the task keeps looping after a send, so a
+/// later signal is absorbed instead of killing jetl mid-shutdown.
+#[cfg(unix)]
+fn listen_exit_signals(bus: tokio::sync::mpsc::UnboundedSender<jetl::event::AppMsg>) {
+    use tokio::signal::unix::{SignalKind, signal};
+    let (mut hup, mut term) = match (signal(SignalKind::hangup()), signal(SignalKind::terminate())) {
+        (Ok(h), Ok(t)) => (h, t),
+        (h, t) => {
+            let e = h.err().or(t.err());
+            tracing::warn!("exit signal handlers not installed: {e:?}");
+            return;
+        }
+    };
+    tokio::spawn(async move {
+        loop {
+            let hangup = tokio::select! {
+                Some(()) = hup.recv() => true,
+                Some(()) = term.recv() => false,
+                else => break,
+            };
+            if bus.send(jetl::event::AppMsg::ExitSignal { hangup }).is_err() {
+                break;
+            }
+        }
+    });
 }
 
 /// A file to open with its 1-based line and column.

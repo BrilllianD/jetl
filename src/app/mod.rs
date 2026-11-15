@@ -183,6 +183,9 @@ pub struct App {
     pub should_quit: bool,
     /// The quit dialog's "Discard and exit" was chosen: no hot exit at the loop's end.
     pub(crate) quit_discards: bool,
+    /// An exit signal arrived: `Some(true)` for SIGHUP (the terminal is gone), `Some(false)` for SIGTERM.
+    /// Once `Some(true)` it stays so.
+    pub(crate) exit_signal: Option<bool>,
     pub dirty_frame: bool,
     needs_clear: bool,
     pub bus_tx: UnboundedSender<AppMsg>,
@@ -434,6 +437,7 @@ impl App {
             mode,
             should_quit: false,
             quit_discards: false,
+            exit_signal: None,
             dirty_frame: true,
             needs_clear: false,
             bus_tx,
@@ -694,14 +698,15 @@ impl App {
 
     /// The event loop until a quit, then [`App::shutdown`]. Unsaved buffers
     /// are kept for the next session when hot exit is on
-    /// ([`App::hot_exit_on_exit`]). An error (a failed draw or clear)
+    /// ([`App::hot_exit_on_exit`]). SIGTERM and SIGHUP end the loop the same
+    /// way, with no dialog ([`App::exit_on_signal`], [`App::loop_end_writes`]). An error (a failed draw or clear)
     /// returns at once, skipping the quit prompt and the shutdown:
     /// `main.rs` then calls [`App::finish_after_error`].
     pub async fn run(&mut self, term: &mut Term) -> Result<()> {
         self.event_loop(term).await?;
         // Quitting on purpose: a panic from here on writes nothing (unless
         // hot exit failed and the crash dump is all that keeps the text).
-        if self.hot_exit_on_exit() {
+        if self.loop_end_writes() {
             self.recorder.clear();
         }
         self.shutdown().await;

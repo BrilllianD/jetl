@@ -25,6 +25,10 @@ pub struct LayoutDone {
 
 #[derive(Debug)]
 pub enum AppMsg {
+    /// SIGHUP (`true`) or SIGTERM (`false`), from the listener in `main.rs`; the loop ends with no dialog.
+    ExitSignal {
+        hangup: bool,
+    },
     /// A file read for a new tab, tagged with the workspace generation at
     /// the time of the request so loads from a previous root are dropped.
     FileLoaded {

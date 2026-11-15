@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Closing the terminal window (SIGHUP) or `kill` (SIGTERM) now keeps unsaved changes the way a quit does: hot exit, or a crash-recovery dump with `hot_exit = false` (yman 483).
 - A comment line that only starts with the word region (no matching endregion) no longer splits its block of line comments into separate folds (yman 482).
 - With file watching off (`[files] watch = false`) or unavailable, saving a file now hides its stale coverage colours at once instead of when the terminal next regains focus (yman 488).
 - In Search Everywhere and Go to File on a large project, a row you move to while the results are still being filtered is no longer lost when the file or symbol list updates (yman 489).

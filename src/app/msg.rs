@@ -20,6 +20,7 @@ impl App {
     fn handle_msg_inner(&mut self, msg: AppMsg) {
         self.dirty_frame = true;
         match msg {
+            AppMsg::ExitSignal { hangup } => self.exit_on_signal(hangup),
             AppMsg::ConfigChanged { files } => self.config_changed(files),
             AppMsg::FileLoaded { generation, path, result, focus, view } => {
                 if generation != self.workspace.generation {
