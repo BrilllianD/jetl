@@ -227,6 +227,42 @@ fn is_name_kind(kind: &str) -> bool {
     matches!(kind, "identifier" | "shorthand_field_identifier" | "shorthand_property_identifier" | "self" | "this")
 }
 
+/// The text of a one-level C/C++ member access `a.b`, `a->b` or `this->b`, without spaces. `None` for deeper chains,
+/// other operators, other grammars (Rust names the field `value`) and the callee of a call.
+fn member_text(rope: &Rope, n: tree_sitter::Node) -> Option<String> {
+    let arg = n.child_by_field_name("argument")?;
+    let op = n.child_by_field_name("operator")?;
+    let field = n.child_by_field_name("field")?;
+    if !matches!(arg.kind(), "identifier" | "this") || !matches!(op.kind(), "." | "->") || field.kind() != "field_identifier" {
+        return None;
+    }
+    if let Some(p) = n.parent()
+        && p.kind() == "call_expression"
+        && p.child_by_field_name("function").is_some_and(|f| f.id() == n.id())
+    {
+        return None;
+    }
+    let text = |x: tree_sitter::Node| rope.byte_slice(x.start_byte()..x.end_byte()).to_string();
+    Some(format!("{}{}{}", text(arg), text(op), text(field)))
+}
+
+/// The one-level member expressions written on the lines of `lines` up to `frame_line`, nearest the stop first,
+/// without repeats.
+pub(crate) fn member_exprs(rope: &Rope, tree: Option<&tree_sitter::Tree>, lines: Range<usize>, frame_line: usize) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for line in (lines.start..lines.end.min(frame_line + 1)).rev() {
+        if line >= rope.len_lines() {
+            continue;
+        }
+        for n in names_on_line(rope, tree, line) {
+            if (n.contains('.') || n.contains("->")) && !out.contains(&n) {
+                out.push(n);
+            }
+        }
+    }
+    out
+}
+
 /// The names written on `line`, in first-occurrence order, without repeats.
 fn names_on_line(rope: &Rope, tree: Option<&tree_sitter::Tree>, line: usize) -> Vec<String> {
     let s = rope.line_to_char(line);
@@ -246,6 +282,14 @@ fn names_on_line(rope: &Rope, tree: Option<&tree_sitter::Tree>, line: usize) -> 
                 let skip = n.end_byte() <= sb || n.start_byte() >= eb;
                 if !skip && n.child_count() == 0 && n.start_byte() >= sb && is_name_kind(n.kind()) {
                     push(rope.byte_slice(n.start_byte()..n.end_byte()).to_string());
+                }
+                if !skip
+                    && n.kind() == "field_expression"
+                    && n.start_byte() >= sb
+                    && n.end_byte() <= eb
+                    && let Some(m) = member_text(rope, n)
+                {
+                    push(m);
                 }
                 if !skip && cur.goto_first_child() {
                     continue;

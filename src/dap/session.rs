@@ -198,6 +198,11 @@ pub enum TagKind {
         seq: u64,
         children: bool,
     },
+    /// Inline values of a member expression (`p.x`): its hover `evaluate`; `seq` is the selection seq when asked.
+    InlineEval {
+        seq: u64,
+        expression: String,
+    },
     /// The Evaluate dialog's one-shot, shown in the Console; `seq` is the selection seq when it was asked.
     Evaluate {
         seq: u64,

@@ -4524,6 +4524,33 @@ async fn editor_inline_values() {
     assert_snapshot!("editor_inline_values", snapshot(&term, &marks, None));
 }
 
+#[cfg(feature = "lang-cpp")]
+#[tokio::test]
+async fn editor_inline_member_values() {
+    let mut fx = stable_app("inline-member-values");
+    let app = &mut fx.app;
+    load(
+        app,
+        "q.cpp",
+        "struct Point { int x; int y; };\nstruct Acc {\n    int total = 0;\n    Point origin{3, 4};\n    int add(int n) {\n        int before = total;\n        total += n;\n        Point p{n, n + 1};\n        return before + p.x + origin.y + this->total;\n    }\n};\n",
+    );
+    let b = app.editor.active_buffer_mut().unwrap();
+    b.set_frame_values(
+        8,
+        &[
+            ("n", "1", false),
+            ("before", "0", false),
+            ("p", "{…}", false),
+            ("p.x", "1", false),
+            ("this->total", "1", false),
+            ("origin.y", "4", false),
+        ],
+    );
+    b.view.set_sel(Selection::point(0));
+    let term = draw_editor(app, 120, 12);
+    assert_snapshot!("editor_inline_member_values", snapshot(&term, &editor_marks(&app.theme), None));
+}
+
 #[tokio::test]
 async fn editor_inlay_hints_carets() {
     let mut fx = stable_app("inlay-hints-carets");

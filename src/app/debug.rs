@@ -253,7 +253,16 @@ struct InlineExtra {
     /// Bumped by every answer, so `InlineKey` changes and the labels are rebuilt.
     revision: u64,
     members: Members,
+    /// The member expressions asked, in ask order; `None` until answered or when the answer shows nothing.
+    evals: Vec<(String, Option<String>)>,
+    /// How many leading `evals` were sent; the rest stay unsent past `INLINE_EVAL_CAP`.
+    sent: usize,
+    /// Buffer, version and frame line of the last collection of `evals`, so the tick does not reparse.
+    expr_key: Option<(crate::editor::buffer::BufferId, u64, usize)>,
 }
+
+/// Member-expression `evaluate`s sent per selection seq, failed ones included; `*this` does not count.
+const INLINE_EVAL_CAP: usize = 16;
 
 #[derive(Default)]
 enum Members {
@@ -1839,6 +1848,7 @@ impl App {
         | TagKind::Variables { seq, .. }
         | TagKind::Watch { seq, .. }
         | TagKind::InlineThis { seq, .. }
+        | TagKind::InlineEval { seq, .. }
         | TagKind::Evaluate { seq, .. }
         | TagKind::Disassemble { seq } = tag.kind
             && seq != self.debug_panel.selection_seq()
@@ -1851,6 +1861,9 @@ impl App {
         }
         if let TagKind::InlineThis { seq, children } = tag.kind {
             return self.debug_inline_this_answer(tag.epoch, seq, children, result);
+        }
+        if let TagKind::InlineEval { expression, .. } = tag.kind {
+            return self.debug_inline_eval_answer(expression, result);
         }
         if let TagKind::Evaluate { expression, .. } = tag.kind {
             return self.debug_evaluate_answer(expression, result);
@@ -1892,6 +1905,7 @@ impl App {
                     | TagKind::Variables { .. }
                     | TagKind::Watch { .. }
                     | TagKind::InlineThis { .. }
+                    | TagKind::InlineEval { .. }
                     | TagKind::Evaluate { .. }
                     | TagKind::Disassemble { .. }
                     | TagKind::StartCheck { .. } => return,
@@ -1972,6 +1986,7 @@ impl App {
             | TagKind::Variables { .. }
             | TagKind::Watch { .. }
             | TagKind::InlineThis { .. }
+            | TagKind::InlineEval { .. }
             | TagKind::Evaluate { .. }
             | TagKind::Disassemble { .. }
             | TagKind::StartCheck { .. } => {}
@@ -2062,6 +2077,9 @@ impl App {
             if let (Members::Loaded(members), true) = (&extra.members, extra.seq == key.seq) {
                 values.extend(members.iter().map(|(n, v)| (n.as_str(), v.as_str(), false)));
             }
+            if extra.seq == key.seq {
+                values.extend(extra.evals.iter().filter_map(|(e, v)| Some((e.as_str(), v.as_deref()?, false))));
+            }
             self.editor.buffers[i].set_frame_values(key.line, &values);
         }
         self.debug.inline = target.map(|t| t.0);
@@ -2119,28 +2137,73 @@ impl App {
         }
     }
 
-    /// In a C or C++ frame with a `this`, asks `*this` once per selection seq; its members are the bare names the
-    /// frame variables lack. Whether it was sent.
+    /// In a C or C++ frame, asks `*this` once per selection seq (its members are the bare names the frame variables
+    /// lack) and the one-level member expressions written above the stop, up to `INLINE_EVAL_CAP`. Whether
+    /// anything was sent.
     fn debug_ask_inline_this(&mut self, epoch: u64, seq: u64) -> bool {
         let Some(frame) = self.debug_panel.selected_frame() else { return false };
-        let Some((path, _)) = frame.location.as_ref() else { return false };
+        let Some((path, line)) = frame.location.clone() else { return false };
         let frame_id = frame.id;
-        let Some(i) = self.editor.index_of(path) else { return false };
+        let Some(i) = self.editor.index_of(&path) else { return false };
         if !self.editor.buffers[i].language().is_some_and(|l| matches!(l.name, "c" | "cpp")) {
             return false;
         }
+        let mut sent = false;
+        if matches!(self.debug.inline_extra_for(seq).members, Members::Unasked)
+            && self.debug_panel.top_values().iter().any(|v| v.name == "this")
+        {
+            self.debug.inline_extra_for(seq).members = Members::Asked;
+            let arguments = json!({"expression": "*this", "frameId": frame_id, "context": "hover"});
+            let tag = DapTag { epoch, kind: TagKind::InlineThis { seq, children: false } };
+            self.debug.send(Command::Request { command: "evaluate".into(), arguments, tag });
+            sent = true;
+        }
+        let key = (self.editor.buffers[i].id, self.editor.buffers[i].version, line);
+        if self.debug.inline_extra_for(seq).expr_key != Some(key) {
+            let found = self.editor.buffers[i].frame_member_exprs(line);
+            let extra = self.debug.inline_extra_for(seq);
+            extra.expr_key = Some(key);
+            for e in found {
+                if !extra.evals.iter().any(|(x, _)| *x == e) {
+                    extra.evals.push((e, None));
+                }
+            }
+        }
+        let extra = self.debug.inline_extra_for(seq);
+        let upto = extra.evals.len().min(INLINE_EVAL_CAP);
+        let asks: Vec<String> = extra.evals[extra.sent.min(upto)..upto].iter().map(|(e, _)| e.clone()).collect();
+        extra.sent = upto.max(extra.sent);
+        for expression in asks {
+            let arguments = json!({"expression": expression, "frameId": frame_id, "context": "hover"});
+            let tag = DapTag { epoch, kind: TagKind::InlineEval { seq, expression } };
+            self.debug.send(Command::Request { command: "evaluate".into(), arguments, tag });
+            sent = true;
+        }
+        sent
+    }
 
-        if !matches!(self.debug.inline_extra_for(seq).members, Members::Unasked) {
-            return false;
+    /// A member expression's hover answer, already known to carry the current seq. Never the Console, never a
+    /// toast: a failure leaves the expression out.
+    fn debug_inline_eval_answer(&mut self, expression: String, result: Result<Value, String>) {
+        if self.debug.phase() != Some(Phase::Suspended) {
+            return tracing::debug!("dropping an inline answer outside a pause");
         }
-        if !self.debug_panel.top_values().iter().any(|v| v.name == "this") {
-            return false;
+        let shown = match result {
+            Ok(body) => {
+                let b = body_of::<EvaluateBody>("evaluate", body);
+                shown_value(&b.result, b.variables_reference)
+            }
+            Err(e) => {
+                tracing::debug!("dap: inline `{expression}` failed: {e}");
+                None
+            }
+        };
+        let extra = &mut self.debug.inline_extra;
+        if let Some(slot) = extra.evals.iter_mut().find(|(e, _)| *e == expression) {
+            slot.1 = shown;
         }
-        self.debug.inline_extra_for(seq).members = Members::Asked;
-        let arguments = json!({"expression": "*this", "frameId": frame_id, "context": "hover"});
-        let tag = DapTag { epoch, kind: TagKind::InlineThis { seq, children: false } };
-        self.debug.send(Command::Request { command: "evaluate".into(), arguments, tag });
-        true
+        extra.revision += 1;
+        self.debug_sync_inline_values();
     }
 
     /// The `*this` evaluate, then its members. Failures only leave the members out: no toast.
@@ -10670,6 +10733,93 @@ pub(crate) mod tests {
         read_inline_cpp(&mut app, &mut fake).await;
         answer_this(&mut app, &mut fake, json!([{"name": "total", "value": "3", "variablesReference": 0}])).await;
         assert!(label_at(&app, i, 6).contains("total = 3"), "{}", label_at(&app, i, 6));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(feature = "lang-cpp")]
+    #[tokio::test]
+    async fn inline_member_expressions_are_evaluated() {
+        let (mut app, dir, mut fake, i) = inline_paused_cpp("inline-eval").await;
+        let toasts = texts(&app);
+        let lines = console(&app);
+        // The expressions need no frame variable, so they go out with `scopes`, in the order of the line.
+        app.debug_sync_vars();
+        let scopes = fake.recv("scopes").await;
+        let mut asked = Vec::new();
+        let mut reqs = Vec::new();
+        for _ in 0..3 {
+            let req = fake.recv("evaluate").await;
+            asked.push((req["arguments"]["expression"].as_str().unwrap().to_string(), req["arguments"]["context"].clone()));
+            reqs.push(req);
+        }
+        let want: Vec<(String, Value)> = ["p.x", "origin.y", "this->total"].iter().map(|e| (e.to_string(), json!("hover"))).collect();
+        assert_eq!(asked, want);
+        fake.respond(&reqs[0], json!({"result": "1", "variablesReference": 0}));
+        fake.respond_error(&reqs[2], "No symbol \"total\" in current context.");
+        fake.respond(&reqs[1], json!({"result": "4", "variablesReference": 0}));
+        fake.respond(&scopes, gdb_scopes());
+        pump_until(&mut app, |a| a.debug_panel.var_count() >= 3).await;
+        for _ in 0..2 {
+            let req = fake.recv("variables").await;
+            let reference = req["arguments"]["variablesReference"].as_i64().unwrap();
+            fake.respond(&req, cpp_children(reference));
+        }
+        pump_until(&mut app, |a| a.debug_panel.auto_loaded() == 4).await;
+        let this = fake.recv("evaluate").await;
+        assert_eq!(this["arguments"], json!({"expression": "*this", "frameId": 0, "context": "hover"}));
+        fake.respond(&this, json!({"result": "", "variablesReference": 9}));
+        pump_until(&mut app, |a| a.debug.inline_extra.revision >= 4).await;
+        let req = fake.recv("variables").await;
+        fake.respond(&req, json!({"variables": []}));
+        pump_until(&mut app, |a| label_at(a, i, 9).contains("origin.y = 4")).await;
+        let label = label_at(&app, i, 9);
+        assert_eq!(
+            label, "before = 0, p.x = 1, p = {…}, origin.y = 4, this = 0x1000",
+            "`this` is a frame variable, written in `this->total`"
+        );
+        assert!(!label.contains("this->total"), "a failed expression shows nothing");
+        assert_eq!(texts(&app), toasts, "no toast");
+        assert_eq!(console(&app), lines, "nothing in the Console");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(feature = "lang-cpp")]
+    #[tokio::test]
+    async fn the_eval_cap_holds() {
+        let (mut app, dir) = test_app("inline-cap");
+        let mut fakes = with_fake_adapters(&mut app, caps(), Order::LaunchEarly);
+        app.config.debug.inline_values = true;
+        write_run_toml(&app, DEMO);
+        let fields: Vec<String> = (0..20).map(|n| format!("s.f{n}")).collect();
+        let src = format!("struct S {{ int f0; }};\nint g(S s) {{\n    int a = {};\n    return a;\n}}\n", fields.join(" + "));
+        let q = load(&mut app, "c.cpp", &src);
+        let (mut fake, _) = running(&mut app, &mut fakes).await;
+        stop_listed(&mut app, &mut fake, 7, vec![frame_at(0, "g", &q, 4)], json!([{"id": 7, "name": "t"}])).await;
+        pump_until(&mut app, |a| point(a).is_some()).await;
+        app.layout.hide(ToolWindowId::Debug);
+        app.debug_sync_vars();
+        app.debug_sync_vars();
+        let seen = sent_since(&mut fake).await;
+        assert_eq!(seen.iter().filter(|c| *c == "evaluate").count(), 16, "{seen:?}");
+        app.debug_sync_vars();
+        let seen = sent_since(&mut fake).await;
+        assert!(!seen.iter().any(|c| c == "evaluate"), "no more in this seq: {seen:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(feature = "lang-cpp")]
+    #[tokio::test]
+    async fn an_old_seq_eval_answer_is_dropped() {
+        let (mut app, dir, mut fake, i) = inline_paused_cpp("inline-eval-old").await;
+        read_inline_cpp(&mut app, &mut fake).await;
+        let current = app.debug_panel.selection_seq();
+        assert!(current > 0, "a stop has bumped the seq");
+        let before = label_at(&app, i, 9);
+        let epoch = epoch_of(&app);
+        let kind = TagKind::InlineEval { seq: current - 1, expression: "p.x".into() };
+        inject(&mut app, DapBody::Response { tag: DapTag { epoch, kind }, result: Ok(json!({"result": "77", "variablesReference": 0})) });
+        assert_eq!(label_at(&app, i, 9), before, "the old answer shows nothing");
+        assert!(!app.debug.inline_extra.evals.iter().any(|(_, v)| v.as_deref() == Some("77")));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

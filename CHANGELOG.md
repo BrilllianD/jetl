@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Inline values show one-level C and C++ member expressions (`p.x`, `acc->total`, `this->total`) written above the stop, from a hover `evaluate` (at most 16 per stop; a failing one shows nothing) (yman 487).
 - Bookmark groups: Rename Bookmark Group… also renames the default group (stored per project); renaming or deleting a group reaches the bookmarks stored for other branches; Navigate > Delete Bookmark Group… (also in Find Action) moves its bookmarks to the default group after a confirm; in Shift+F11 with two or more named groups, Alt+Shift+Up/Down moves the selected row's group in the order every group picker follows, and the order is stored per project; Bookmarks…, Rename Bookmark Group… and Delete Bookmark Group… stay enabled in the Navigate menu with no tab open (yman 486).
 - Edit > Rename Macro… and Delete Macro… (Find Action too, no keys) rename or delete a saved keyboard macro; a rename onto a name already saved is refused, and a delete asks first (yman 485).
 - `"plaintext"` in `languages` of an extra language server (`extra = true`) covers files with a path and no language (`.txt`, `.log`), sent as `languageId` `"plaintext"`; `["*", "plaintext"]` covers every file. `["*"]` alone still skips them, and a main server listing `"plaintext"` ignores that entry with a warning. The status bar names the server (yman 484).

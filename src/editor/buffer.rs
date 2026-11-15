@@ -317,10 +317,32 @@ impl Buffer {
     /// of the function holding `frame_line`, up to that line. A frame line
     /// past the text clears them.
     pub fn set_frame_values(&mut self, frame_line: usize, values: &[(&str, &str, bool)]) {
-        use super::inlay::{MAX_VALUE_LINES, value_labels};
-        if frame_line >= self.rope.len_lines() {
+        use super::inlay::value_labels;
+        let Some(lines) = self.frame_value_lines(frame_line) else {
             self.inline_values.clear();
             return;
+        };
+        let tree = self.syntax.as_ref().and_then(|s| s.tree());
+        self.inline_values.set(value_labels(&self.rope, tree, lines, frame_line, values));
+    }
+
+    /// The one-level member expressions (`a.b`, `a->b`, `this->b`) written between the function start and
+    /// `frame_line`, nearest the stop first. Empty unless the syntax is C or C++.
+    pub fn frame_member_exprs(&mut self, frame_line: usize) -> Vec<String> {
+        if !matches!(self.syntax.as_ref().map(|s| s.def.name), Some("c" | "cpp")) {
+            return Vec::new();
+        }
+        let Some(lines) = self.frame_value_lines(frame_line) else { return Vec::new() };
+        let tree = self.syntax.as_ref().and_then(|s| s.tree());
+        super::inlay::member_exprs(&self.rope, tree, lines, frame_line)
+    }
+
+    /// The lines inline values cover for `frame_line`: from its function's start. `None` past the text.
+    /// Reparses, so the tree matches the text.
+    fn frame_value_lines(&mut self, frame_line: usize) -> Option<std::ops::Range<usize>> {
+        use super::inlay::MAX_VALUE_LINES;
+        if frame_line >= self.rope.len_lines() {
+            return None;
         }
         let syms = self.scopes.symbols(self.syntax.as_mut(), &self.rope, self.version);
         let callable = |s: &&crate::symbols::Symbol| crate::symbols::graph::CALLABLE.contains(&s.kind);
@@ -339,8 +361,7 @@ impl Buffer {
         if let Some(s) = &mut self.syntax {
             s.reparse(&self.rope);
         }
-        let tree = self.syntax.as_ref().and_then(|s| s.tree());
-        self.inline_values.set(value_labels(&self.rope, tree, start..frame_line + 1, frame_line, values));
+        Some(start..frame_line + 1)
     }
 
     pub fn from_text(id: BufferId, path: Option<PathBuf>, text: &str, lossy: bool) -> Self {
@@ -2093,6 +2114,35 @@ mod tests {
         buf.set_frame_values(6, &[("t", "9", false), ("a", "1", false)]);
         let got: Vec<usize> = buf.inline_values.iter().map(|(l, _)| l).collect();
         assert_eq!(got, [6], "`main` starts at line 5; `t` is written on line 6 only");
+    }
+
+    #[cfg(feature = "lang-cpp")]
+    const Q_CPP: &str = "#include <cstdio>\nstruct Point { int x; int y; };\nstruct Acc {\n    int total = 0;\n    Point origin{3, 4};\n    int add(int n) {\n        int before = total;\n        total += n;\n        Point p{n, n + 1};\n        return before + p.x + origin.y + this->total;\n    }\n};\nint main() {\n    Acc acc;\n    Acc *pa = &acc;\n    acc.add(1);\n    pa->add(2);\n    std::printf(\"%d\\n\", acc.total);\n    return 0;\n}\n";
+
+    #[cfg(feature = "lang-cpp")]
+    fn q_cpp() -> Buffer {
+        let mut buf = b(Q_CPP);
+        let def = super::super::syntax::language_for_name("cpp").unwrap();
+        buf.syntax = super::super::syntax::Syntax::new(def, &crate::config::theme::Theme::default());
+        buf
+    }
+
+    #[cfg(feature = "lang-cpp")]
+    #[test]
+    fn frame_member_exprs_list_one_level_accesses_nearest_first() {
+        let mut buf = q_cpp();
+        assert_eq!(buf.frame_member_exprs(9), ["p.x", "origin.y", "this->total"]);
+        assert!(buf.frame_member_exprs(16).is_empty(), "`pa->add(2)` is a call, not a member read");
+        assert_eq!(buf.frame_member_exprs(17), ["acc.total"], "the line above holds only calls; the frame line `acc.total` counts");
+        assert!(buf.frame_member_exprs(999).is_empty());
+    }
+
+    #[cfg(feature = "lang-cpp")]
+    #[test]
+    fn member_expressions_label_beside_their_base_name() {
+        let mut buf = q_cpp();
+        buf.set_frame_values(9, &[("p.x", "1", false), ("p", "{…}", false)]);
+        assert_eq!(buf.inline_values.on_line(9).map(|i| i.label.as_str()), Some("p.x = 1, p = {…}"));
     }
 
     #[cfg(feature = "lang-python")]

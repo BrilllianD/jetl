@@ -2554,12 +2554,12 @@ adapter need not honour that.
 
 ### Scenario: Inline values while paused
 
-Needs `gdb` 14 or newer (the run used 17.2) and `gcc`, `g++`, `rustc`. At 80x24 and at 120x40, a private tmux socket,
+Needs `gdb` 14 or newer (the run used 18.1) and `gcc`, `g++`, `rustc`. At 80x24 and at 120x40, a private tmux socket,
 `XDG_*` under `/tmp`, `[lsp] enabled = false`, `[ui] toolbar = false`, `RUST_LOG=jetl=debug`; `[debug] inline_values`
 is on by default. Fixtures built with `-g -O0`: `p.c` (line 3 `int add(int a, int b) {`, line 4 `int sum = a + b;`, a block
 on lines 5 to 8 that shadows `sum` with `int sum = 7;` and has `printf("%d\n", sum);` on line 7, `return sum;` on line 9,
 then `main` on lines 11 to 18 with `struct point p`, `int arr[3]`, `char *name = "hello"` and `int total = add(p.x, p.y);`
-on line 15), `q.cpp` (`Acc::add(int n)` on lines 6 to 11, `main` with a `std::vector<int>` and a `std::string`), and
+on line 15), `q.cpp` (`struct Acc` with `int total` and `Point origin{3, 4}`; `Acc::add(int n)` on lines 6 to 11, its `return` on line 10 reading `before + p.x + origin.y + this->total`; `main` on lines 13 to 20 with `Acc acc;`, `Acc *pa = &acc;`, `acc.add(1);` on 16 and `pa->add(2);` on 17; built `g++ -g -O0 -o q q.cpp`), and
 `r.rs` (`add(a, b)` with `sum`, a `Vec`, a `String` and a `Point`; `rustc -g`). The script of the last run is
 `/tmp/s8-live/scn.sh`; captures are in `~/.claude/plans/backlog-run-27-S8-evidence/457/`.
 
@@ -2573,16 +2573,22 @@ on line 15), `q.cpp` (`Acc::add(int n)` on lines 6 to 11, `main` with a `std::ve
 4. Write `[debug]` / `inline_values = false` to `config.toml`: the values go within three seconds, and a step with the
    window hidden sends no `-> scopes`. Write `true`: the values return. Ctrl+F2 (Stop): every value clears.
 5. Ctrl+Q: exit status 0, empty stderr, no `gdb` or debuggee left.
-6. `q.cpp` with the breakpoint on line 9: line 6 `n = 1`, line 7 `before = 0`, line 8 `n = 1`, line 9 `before = 0`; the field
-   `total` shows nothing. With it on line 18 (`main`): line 14 `acc = {…}`, line 15
-   `xs = std::vector of length 3, capacity 3`, line 16 `label = "sum"`, line 17 `xs = ..., acc = {…}` and line 18
-   `label = "sum", acc = {…}`.
+6. `q.cpp` (C++ members, yman 487), breakpoint on line 10, Shift+F9. Line 6 shows `n = 1`, line 7 `before = 0, total = 1` (the
+   bare member `total` comes from `*this`), line 8 `total = 1, n = 1`, line 9 `p = {…}, n = 1`. Line 10, read at 200
+   columns (it is cut at the pane edge at 80x24 and 120x40), shows `before = 0, p.x = 1, p = {…}, origin.y = 4, origin =
+   {…}, this->total = 1, this = 0x7fff…`: `p.x`, `origin.y` and `this->total` come from hover `evaluate`s, `origin` from
+   `*this`, `this` from the frame. The log since the key holds four `-> evaluate` (three member expressions, one
+   `*this`) and three `-> variables` (the two scopes, then the members of `*this`). F9 to the second stop (`pa->add(2)`):
+   line 7 `before = 1, total = 3` (gdb has run the `+=` of line 8 by then), line 10 `p.x = 2` and `this->total = 3`,
+   and the same four and three requests. Ctrl+F2 clears every value; Ctrl+Q: exit 0, empty stderr, no `gdb` or `q`
+   left. Observed: the same at 80x24 and 120x40, apart from the cut. With gdb 18.1 `*this` evaluated in the hover
+   context gives `variablesReference` > 0 with an empty `result`, and one `variables` request lists the members.
 7. `r.rs`, breakpoint on line 7: line 2 `a = 1, b = 2`, line 3 `sum = 3, a = 1, b = 2`, line 4 `v = {…}`, line 5 `s = {…}`,
    line 6 `pt = {…}, a = 1, b = 2`, line 7 `sum = 3, v = {…}, s = {…}, pt = {…}`.
 8. At 80x24 the label is cut at the pane's right edge (the editor pane is about 38 columns wide beside the tree).
 
 What gdb cannot show, and the unit and app tests prove with the fake adapter: reopening a scope the user shut, a stale
-answer arriving after a step, a frame without a source file, and the rebuild after an edit.
+answer arriving after a step, a frame without a source file, and the rebuild after an edit; that at most 16 member expressions are evaluated per stop (the nearest ones to the frame line, failed ones included, never asked twice), that a failed `evaluate` of `*this` or of an expression shows nothing and raises no toast or Console line, that a method call (`acc.add`) is not evaluated, and that a local of the same name beats a member.
 
 ### Scenario: Debug window, watches and evaluate
 
