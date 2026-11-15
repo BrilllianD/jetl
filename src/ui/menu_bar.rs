@@ -311,14 +311,21 @@ pub const MAIN_MENU: &[(&str, char, &[Row])] = &[
 ];
 
 /// Whether a menu row needs an active editor tab: editor actions (but
-/// Back/Forward, which reopen closed files), language server actions (but
+/// Back/Forward, which reopen closed files, and the app-wide macro rename
+/// and delete), language server actions (but
 /// Restart), file history and Select in Project. Such rows are disabled
 /// while no tab is open.
 pub fn needs_buffer(action: &Action) -> bool {
     match action {
-        Action::Editor(a) => {
-            !matches!(a, EditorAction::NavBack | EditorAction::NavForward | EditorAction::Switcher | EditorAction::SwitcherBack)
-        }
+        Action::Editor(a) => !matches!(
+            a,
+            EditorAction::NavBack
+                | EditorAction::NavForward
+                | EditorAction::Switcher
+                | EditorAction::SwitcherBack
+                | EditorAction::MacroRename
+                | EditorAction::MacroDelete
+        ),
         Action::Lsp(a) => !matches!(a, LspAction::Restart),
         Action::Git(GitAction::FileHistory)
         | Action::Tree(TreeAction::SelectInProject)
@@ -481,6 +488,13 @@ mod tests {
     use super::*;
     use crate::actions::AppAction;
     use crossterm::event::MouseButton;
+
+    #[test]
+    fn macro_rename_and_delete_need_no_open_tab() {
+        assert!(!needs_buffer(&Action::Editor(EditorAction::MacroRename)));
+        assert!(!needs_buffer(&Action::Editor(EditorAction::MacroDelete)));
+        assert!(needs_buffer(&Action::Editor(EditorAction::MacroPlay)));
+    }
 
     fn bar() -> MenuBar {
         bar_with(Icons::Unicode)

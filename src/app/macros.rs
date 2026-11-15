@@ -740,6 +740,10 @@ mod tests {
         assert!(matches!(app.dialog.as_ref().map(|d| &d.id), Some(DialogId::MacroDeletePick(n)) if n == &["a", "b"]));
         answer(&mut app, DialogResult::Choice(1));
         assert_eq!(app.dialog.as_ref().map(|d| d.id.clone()), Some(DialogId::MacroDelete("b".into())));
+        assert!(
+            matches!(&app.dialog.as_ref().unwrap().kind, crate::ui::dialog::DialogKind::Confirm { buttons, .. } if buttons == &["Delete", "Cancel"]),
+            "the dialog offers Delete and Cancel"
+        );
         idle().await;
         assert!(!bus_has(&mut app, |m| matches!(m, AppMsg::Macros { .. })), "the pick writes nothing");
         answer(&mut app, DialogResult::Button(1));
