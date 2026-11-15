@@ -1,6 +1,5 @@
 ---
 source: src/app/snapshot_tests.rs
-assertion_line: 4551
 expression: "snapshot(&term, &editor_marks(&app.theme), None)"
 ---
 120x12 cursor=(7,1)
