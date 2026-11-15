@@ -1204,6 +1204,10 @@ impl Editor {
                 self.choose_group_to_rename(cx);
                 return true;
             }
+            E::DeleteBookmarkGroup => {
+                self.choose_group_to_delete(cx);
+                return true;
+            }
             E::ToggleBreakpoint => {
                 self.toggle_breakpoints_at_carets(cx);
                 return true;
@@ -1563,6 +1567,7 @@ impl Editor {
             | E::GotoLetterBookmark(_)
             | E::MoveBookmarkToGroup
             | E::RenameBookmarkGroup
+            | E::DeleteBookmarkGroup
             | E::LineEndingLf
             | E::LineEndingCrlf
             | E::SetLanguage

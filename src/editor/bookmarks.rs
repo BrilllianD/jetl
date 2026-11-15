@@ -334,6 +334,21 @@ impl Editor {
         )));
     }
 
+    /// Delete Bookmark Group: ask which named group to delete.
+    pub(super) fn choose_group_to_delete(&mut self, cx: &mut Ctx) {
+        let groups = self.groups_in_use();
+        if groups.is_empty() {
+            cx.notify(Level::Info, "No bookmark groups; Move Bookmark to Group makes one");
+            return;
+        }
+        cx.effects.push(Effect::Dialog(Dialog::choice(
+            DialogId::DeleteBookmarkGroupPick(groups.clone()),
+            "Delete Bookmark Group",
+            "Group to delete:",
+            groups,
+        )));
+    }
+
     /// Rename the group `old` (`None`: the default group) to `new` (typed). A named group's bookmarks, open
     /// or closed, move; the default group only changes the name shown. The same name changes nothing.
     pub fn rename_bookmark_group(&mut self, old: Option<&str>, new: &str) -> Result<(), String> {
@@ -999,6 +1014,37 @@ mod tests {
         assert_eq!(app.editor.groups_in_use(), ["later"]);
         assert_eq!(marks(&app), vec![(0, plain()), (2, in_group("later"))]);
         assert_eq!(app.editor.closed_bookmarks(), vec![(gone.clone(), 1, plain()), (gone, 3, in_group("later"))]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn delete_group_action_picks_confirms_and_moves() {
+        let (mut app, dir) = test_app("bookmark-delete-action");
+        assert!(matches!(Action::from_id("editor.delete_bookmark_group"), Some(Action::Editor(EditorAction::DeleteBookmarkGroup))));
+        app.perform(Action::Editor(EditorAction::DeleteBookmarkGroup));
+        assert!(app.dialog.is_none());
+        assert!(app.notifications.iter().any(|n| n.text.starts_with("No bookmark groups")), "{:?}", app.notifications);
+        open(&mut app, "a.txt", "a0\na1\na2\n");
+        let id = app.editor.active_buffer().unwrap().id;
+        app.editor.move_bookmark_to_group(id, 0, Some("API".into()));
+        app.editor.move_bookmark_to_group(id, 2, Some("later".into()));
+        let gone = app.workspace.root.join("gone.txt");
+        let in_group = |g: &str| Bookmark { mnemonic: None, group: Some(g.into()) };
+        app.editor.restore_closed_bookmarks(&[(gone.clone(), 1, in_group("API"))]);
+        app.perform(Action::Editor(EditorAction::DeleteBookmarkGroup));
+        assert_eq!(items(&app), ["API", "later"]);
+        key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        assert!(matches!(app.dialog.as_ref().map(|d| &d.id), Some(DialogId::DeleteBookmarkGroup(g)) if g == "API"));
+        key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+        assert!(app.dialog.is_none());
+        assert_eq!(app.editor.groups_in_use(), ["API", "later"]);
+        app.perform(Action::Editor(EditorAction::DeleteBookmarkGroup));
+        key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        assert!(app.dialog.is_none());
+        assert_eq!(app.editor.groups_in_use(), ["later"]);
+        assert_eq!(marks(&app), vec![(0, plain()), (2, in_group("later"))]);
+        assert_eq!(app.editor.closed_bookmarks(), vec![(gone, 1, plain())]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

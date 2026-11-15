@@ -967,7 +967,8 @@ impl Editor {
             | E::GotoNumberedBookmark(_)
             | E::GotoLetterBookmark(_)
             | E::MoveBookmarkToGroup
-            | E::RenameBookmarkGroup => cx.notify(Level::Info, BUSY),
+            | E::RenameBookmarkGroup
+            | E::DeleteBookmarkGroup => cx.notify(Level::Info, BUSY),
             E::Save | E::SaveAs | E::Format => cx.notify(Level::Info, "Apply (Ctrl+Enter) saves the merge result"),
             _ => return false,
         }

@@ -226,6 +226,7 @@ pub const MAIN_MENU: &[(&str, char, &[Row])] = &[
             Item("Bookmarks…", "editor.show_bookmarks"),
             Item("Move Bookmark to Group…", "editor.move_bookmark_to_group"),
             Item("Rename Bookmark Group…", "editor.rename_bookmark_group"),
+            Item("Delete Bookmark Group…", "editor.delete_bookmark_group"),
             Sep,
             Item("Next Change", "editor.next_change"),
             Item("Previous Change", "editor.prev_change"),

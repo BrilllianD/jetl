@@ -225,6 +225,7 @@ impl Editor {
                 | E::GotoNumberedBookmark(_)
                 | E::GotoLetterBookmark(_)
                 | E::RenameBookmarkGroup
+                | E::DeleteBookmarkGroup
                 | E::Merge(_)
         ) {
             return None;

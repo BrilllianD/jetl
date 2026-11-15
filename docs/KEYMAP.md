@@ -742,6 +742,7 @@ Reachable from Find Action (F1) or by binding them in `keymap.toml`.
 | `editor.toggle_soft_wrap` | Soft-wrap the active editor (on or off) |
 | `editor.move_bookmark_to_group` | Move the caret line's bookmark to a group (adds one when the line has none) |
 | `editor.rename_bookmark_group` | Rename a bookmark group |
+| `editor.delete_bookmark_group` | Delete Bookmark Group… |
 | `editor.line_ending_lf` | Convert line endings to LF |
 | `editor.line_ending_crlf` | Convert line endings to CRLF |
 | `editor.set_language` | Set the file's language (highlighting) |

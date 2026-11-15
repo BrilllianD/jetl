@@ -330,6 +330,8 @@ pub enum EditorAction {
     MoveBookmarkToGroup,
     /// Rename a bookmark group.
     RenameBookmarkGroup,
+    /// Delete a bookmark group; its bookmarks move to the default group.
+    DeleteBookmarkGroup,
     /// Ctrl+F8: toggle a breakpoint on every caret's line.
     ToggleBreakpoint,
     LineEndingLf,
@@ -1083,6 +1085,7 @@ pub static REGISTRY: LazyLock<Vec<ActionInfo>> = LazyLock::new(|| {
         "editor.toggle_numbered_bookmark" => "Toggle mnemonic bookmark (a digit or letter) on the caret line", Editor(E::ToggleNumberedBookmark);
         "editor.move_bookmark_to_group" => "Move the caret line's bookmark to a group (adds one when the line has none)", Editor(E::MoveBookmarkToGroup);
         "editor.rename_bookmark_group" => "Rename a bookmark group", Editor(E::RenameBookmarkGroup);
+        "editor.delete_bookmark_group" => "Delete Bookmark Group…", Editor(E::DeleteBookmarkGroup);
         "debug.toggle_breakpoint" => "Toggle breakpoint on each caret's line; a live debug session gets the change", Editor(E::ToggleBreakpoint);
         "editor.goto_bookmark_0" => "Go to bookmark 0", Editor(E::GotoNumberedBookmark(0));
         "editor.goto_bookmark_1" => "Go to bookmark 1", Editor(E::GotoNumberedBookmark(1));
