@@ -208,7 +208,7 @@ Ranked after 0.9.0 against JetBrains, Zed, Helix and VS Code; tracked as yman ep
 | 19 | Search Everywhere tabs | S | Done: All tab (best rows of every source, grouped, header Enter shows the tab), Classes tab (type-like symbol kinds), `palette.classes` |
 | 20 | Mnemonic bookmarks and groups | S | `editor/bookmarks.rs`. Done: Ctrl+F11 takes a digit or a letter (unique per session), Alt+B then a letter jumps, `Bookmark { mnemonic, group }` per line, Move Bookmark to Group / Rename Bookmark Group (no keys), Shift+F11 grouped; session fields only added |
 
-Carried over from Stage D: other debug adapters (research first), vim mode, publishing release binaries.
+Carried over from Stage D: other debug adapters (research done, yman 451; delve is built in over `client-addr`, a unix socket; debugpy `runInTerminal`, lldb-dap and js-debug remain, yman 437 and 438), vim mode, publishing release binaries.
 
 ## Order
 

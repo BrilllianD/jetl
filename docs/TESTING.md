@@ -1228,9 +1228,9 @@ run sets `XDG_CONFIG_HOME`, `XDG_STATE_HOME` and `XDG_CACHE_HOME` under `$R/xdg`
 
 1. `(cd $R/proj; env $ENVV jetl --doctor | sed -n '/^Debug adapters/,/^Formatters/p')`:
    the group sits between `Language servers` and `Formatters`, with `missing codelldb`
-   (VSIX hint), `missing lldb-dap` (LLVM hint), `ok gdb /usr/bin/gdb (c, cpp, rust)`
-   and `unknown debugpy python3 found, debugpy not checked (python)` when `gdb` and
-   `python3` are installed and the others are not. Stderr is empty. The same inside a
+   (VSIX hint), `missing lldb-dap` (LLVM hint), `ok gdb /usr/bin/gdb (c, cpp, rust)`,
+   `unknown debugpy python3 found, debugpy not checked (python)` and `ok dlv /tmp/jetl28-tools/bin/dlv (go)`
+   when `gdb`, `python3` and `dlv` are installed and the others are not. Stderr is empty. The same inside a
    tmux pane of the size under test.
 2. Append `[debug.adapters.codelldb]` with `command = []` and `[debug.adapters.mine]`
    with `command = ["nonexistent-dap"]`, `languages = ["go"]` to `config.toml`: `mine`
@@ -1302,6 +1302,49 @@ shell's own command line out of the match), and start only when both print nothi
 Each run exits 0 with an empty stderr on Ctrl+Q. What gdb cannot show, and the unit tests prove
 instead: the other two start orders (js-debug's and delve's), a root switch and a replaced session's silence,
 and the debugpy command (debugpy is not installed).
+
+### Scenario: Debug a Go program with delve
+
+Needs `dlv` 1.27.2 and Go 1.27.3. Run 2026-11-15 at 80x24 (`MODE=plain`) and at 120x40 (`extended-keys on`,
+`extended-keys-format csi-u`), private tmux socket `jetl28` through `/tmp/tm28.sh`. Setup: `PATH=/tmp/jetl28-tools/bin:$PATH`,
+`GOPATH`, `GOCACHE` and `GOMODCACHE` under `/tmp/jetl28-tools`, `GOFLAGS="-modcacherw -buildvcs=false"` (a stray
+`/tmp/.git` of another owner made `go build` stop with `error obtaining VCS status`; the first 80x24 run showed it
+as a `Failed to launch` toast), `GOTOOLCHAIN=local`; `XDG_*` under `/tmp/jetl28-go/xdg` with
+`XDG_RUNTIME_DIR=/tmp/jetl28-go/xdg/run` made by `mkdir -m 0700`, an empty `XDG_STATE_HOME` per run,
+`[lsp] enabled = false`, `[ui] toolbar = false`, `RUST_LOG=jetl=debug`. Fixture `/tmp/jetl28-go/proj`: `go.mod` (`module demo`),
+`main.go` (two goroutines that sleep a minute; `sum := 0`, then `for i := 0; i < 5; i++ {` with `sum += i` on line 13 and
+`fmt.Printf("sum=%d\n", sum)` on line 14), and `.jetl/run.toml` with `[[configs]] name = "demo"`, `command = ["go", "run", "."]`
+and `[debug.demo]` with `adapter = "dlv"`, `launch = { program = "${workspaceFolder}" }`. Count with `pgrep -x dlv`,
+`pgrep -f '[_]_debug_bin'`, `ls -d $XDG_RUNTIME_DIR/jetl-dap-* /tmp/jetl-dap-*` and `ls proj/__debug_bin*`, and start only
+when all print nothing. `pgrep -x dlv` counts two while a session lives: `dlv dap` and `dlv ** telemetry **`, a helper of
+dlv's own; both are gone after the stop.
+
+1. `jetl --doctor` in a pane: `ok dlv /tmp/jetl28-tools/bin/dlv (go)` after the `debugpy` row. Stderr empty.
+2. Open `main.go`, Ctrl+G 13, Ctrl+F8, Shift+F9: `Debugging demo with dlv`, then `paused (breakpoint)` with `13▶`, about 3.6 s
+   after the key at 80x24 (the first build with this cache) and 1.1 s at 120x40. Frames: the thread row is
+   `Thread 1: * [Go 1] main.main (Thread <pid>) ▾`, then `main.main main.go:13`, `runtime.main proc.go:302`, `runtime.goexit
+   asm_amd64.s:1264`. Variables: `Locals`, `sum = 0  int`, `i = 0  int`; the editor shows `sum = 0, i = 0` after line 13.
+   `t` on Frames lists 8 goroutines (`Thread 1: * [Go 1] main.main ...` to `Thread 8: ...`; the other names vary by run); at 80x24
+   the menu fills the window down to its border, which holds 8 rows, so a longer list has not been seen. While paused,
+   `pgrep -a dlv` shows `dlv dap --client-addr=unix:/tmp/jetl28-go/xdg/run/jetl-dap-<pid>-0-<hex>/sock` and the `jetl-dap-*`
+   directory does not exist (removed at the accept). The jetl log holds no argv of dlv and no `dlv stdout` line (the plan
+   expected the argv there): delve's own text arrives as DAP `output` events, which the Console shows (`Building ...`,
+   `Type 'dlv help' ...`).
+3. F8: the execution point moves from line 13 to 14. F9: the next stop is `13▶` with `i = 1`. The Console holds `sum=0`:
+   `outputMode = "remote"` brings the program's output into it.
+4. Ctrl+F2: `Debug session stopped`; within 2 s no `dlv`, no `__debug_bin` process, and no `__debug_bin*` file in `proj`.
+5. Ctrl+F8 on line 13 (mark gone), Shift+F9: the Console prints `sum=0` to `sum=10`, `Process <pid> has exited with status 0`
+   and `Detaching`; one toast `Debug session ended, exit code 0` (the log has the line once); nothing left after 6 s.
+6. `sum := := 0` in `main.go`, Shift+F9: an Error toast `Failed to launch` (delve gives no more text), the Console shows
+   `Build Error: go build -o ...__debug_bin... ` and `./main.go:11:9: syntax error: unexpected :=, expected expression`,
+   then the toast `Debug session ended`; no `dlv` after 5 s. File restored.
+7. Shift+F9 with the breakpoint, Ctrl+Q while paused: exit 0, empty stderr, nothing left.
+8. `XDG_RUNTIME_DIR` unset: Shift+F9 pauses and `pgrep -a dlv` shows `--client-addr=unix:/tmp/jetl-dap-<pid>-0-<hex>/sock`;
+   Ctrl+F2, Ctrl+Q: exit 0, empty stderr, `ls -d /tmp/jetl-dap-*` prints nothing, no `dlv` left.
+
+Captures: `~/.claude/plans/backlog-run-28-S7-evidence/`. What only unit tests show: the connect timeout and the directory
+removed after it, the `${socket}` refusal, a too-long base falling back to the temp directory, the other start orders over
+a socket.
 
 ### Scenario: forked child under gdb
 

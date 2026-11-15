@@ -450,7 +450,7 @@ first one found on `PATH` is the default for a language:
 | `debugpy` | `python3 -P -m debugpy.adapter` | python | `console = "internalConsole"`, `subProcess = false` |
 | `dlv` | `dlv dap --client-addr=unix:${socket}` (transport `client-addr`) | go | `mode = "debug"`, `outputMode = "remote"` |
 
-Only `gdb` has been tried here; the launch arguments of the other three come from reading their sources. `jetl --doctor` and Settings > Dependencies show
+Only `gdb` and `dlv` (delve 1.27.2, Go 1.27.3) have been tried here; the launch arguments of the other three come from reading their sources. `jetl --doctor` and Settings > Dependencies show
 which are found; debugpy's row checks `python3` only, since checking the
 module would run a process.
 
