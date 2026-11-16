@@ -1442,7 +1442,8 @@ adapter), `pgrep -af '[j]etl29-js/proj/|[.]/main[.]js'` (the program runs as `no
    Console has `main total=3`. The counts: one adapter, `node ./main.js` and `node .../child.js`. **`main.js:5` stays filled
    (`5●`)** and the Console has no `not placed` line: the answer to the `setBreakpoints` on `dap 3` (verified false,
    `breakpoint.provisionalBreakpoint`) is that session's verdict only, and the mark shows the merge of the sessions' verdicts,
-   the best of them (Verified) winning. `child.js:3` stays `○`.
+   the best of them (Verified) winning. `child.js:3` is verified by `dap 3`'s `breakpoint` event (hidden under `3▶`; `3●`
+   after step 5's F8); it showed `○` only at step 3, before `child.js` loaded.
 5. F8: the title is `paused (step)`, the execution point goes to line 2, the loop header (`2▶`, `i = 0`).
 6. Ctrl+F2 while paused: one toast, `Debug session stopped`. Within 1.5 s no adapter, no `node ./main.js`, no `child.js`; the
    `/tmp/node-cdp.*.sock` list is empty (js-debug removes its own file, so nothing needed cleaning). The log shows `disconnect`

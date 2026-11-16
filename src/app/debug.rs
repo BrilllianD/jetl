@@ -3088,7 +3088,12 @@ impl App {
                 apply_breakpoint(line, &mut verdict, &e.breakpoint);
                 mark.set_verdict(session.0, verdict);
             }
-            tracing::debug!("dap: mark with id {id} on line {line} is {:?}, adapter line {:?}", mark.state, mark.adapter_line);
+            tracing::debug!(
+                "dap {}: mark with id {id} on line {line} is {:?}, adapter line {:?}",
+                session.0,
+                mark.state,
+                mark.adapter_line
+            );
             if before != (mark.state, mark.adapter_line, mark.message.clone()) {
                 lines.extend(verdict_line(source, line, mark));
             }
