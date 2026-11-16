@@ -16,7 +16,7 @@ use super::App;
 use super::msg::GotoTarget;
 use crate::actions::{Action, DebugAction, PaletteKind};
 use crate::dap::build::{Artifact, BuildTags, drive_build};
-use crate::dap::client::{DapClient, SHUTDOWN_LIMIT, accept_conn, listen_local};
+use crate::dap::client::{DapClient, ListenAddr, SHUTDOWN_LIMIT, accept_conn, dial_conn, listen_local, parse_address, parse_listening};
 use crate::dap::config::{
     AdapterConfig, DebugBlock, DebugConfig, LaunchVars, PICK_PROCESS, SOCKET_VAR, StartRequest, Transport, choose_adapter, default_block,
     fill_artifact, fill_socket, load_debug_blocks, needs_artifact, process_env, resolve_build, resolve_launch, test_block,
@@ -38,7 +38,7 @@ use crate::dap::{DapBody, DapMsg};
 use crate::editor::buffer::{BpState, BreakpointMark, BreakpointSpec};
 use crate::editor::{BreakpointEntry, Editor, ExecutionPoint};
 use crate::event::{AppMsg, Effect, Level};
-use crate::lsp::client::{Conn, spawn_logged, spawn_process, spawn_tied_to_thread};
+use crate::lsp::client::{Conn, LineTap, spawn_logged, spawn_logged_tapped, spawn_process, spawn_tied_to_thread};
 use crate::run::caret::RustTest;
 use crate::run::matcher::{Link, RunLine, Severity};
 use crate::run::process::{RunEnd, Spec, clean, kill_group};
@@ -67,6 +67,46 @@ fn connect_client_addr(
     let child = spawn_logged(&adapter.name, &command, root)?;
     let text = format!("Debug adapter '{}' did not connect within {wait:?}", adapter.name);
     Ok(accept_conn(listener, dir, Some(child), wait, move || on_timeout(text)))
+}
+
+/// The adapter of a `listen` transport: starts `adapter.command`, then dials `adapter.address` or the address the command prints
+/// (the first line of stdout or stderr that `parse_listening` accepts), and returns a `Conn` at once. `on_fail` gets the toast text
+/// when no address comes or nobody accepts within `wait`. The `ListenAddr` is set once the dial has succeeded.
+fn connect_listen(
+    adapter: &AdapterConfig,
+    root: &Path,
+    wait: Duration,
+    on_fail: impl FnOnce(String) + Send + 'static,
+) -> std::io::Result<(Conn, ListenAddr)> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let child = match &adapter.address {
+        Some(text) => {
+            let addr = parse_address(text).ok_or_else(|| std::io::Error::other(bad_address(text)))?;
+            let child = spawn_logged(&adapter.name, &adapter.command, root)?;
+            let _ = tx.send(addr);
+            child
+        }
+        None => {
+            // The tap holds the only sender: it drops when both output streams end, which fails the dial at once.
+            let sender = std::sync::Mutex::new(Some(tx));
+            let tap: LineTap = Arc::new(move |line| {
+                if let Some(addr) = parse_listening(line)
+                    && let Some(tx) = sender.lock().ok().and_then(|mut s| s.take())
+                {
+                    let _ = tx.send(addr);
+                }
+            });
+            spawn_logged_tapped(&adapter.name, &adapter.command, root, tap)?
+        }
+    };
+    let resolved = ListenAddr::default();
+    let name = adapter.name.clone();
+    let conn = dial_conn(rx, Some(child), wait, resolved.clone(), move |t| on_fail(format!("Debug adapter '{name}' {t}")));
+    Ok((conn, resolved))
+}
+
+fn bad_address(text: &str) -> String {
+    format!("address = \"{text}\" is not host:port, [v6]:port, unix:/path or /path")
 }
 
 /// How adapters are reached: processes, or in-process fakes in tests.
@@ -128,6 +168,10 @@ pub(super) struct Live {
     pub(super) instruction_step: bool,
     /// The resume asked for is an instruction step; `instruction_step` takes it once the step is sent (`Running`).
     pub(super) instruction_wanted: bool,
+    /// The address a `listen` adapter was dialed at, set once the dial succeeded; `None` for any other transport.
+    // Read by child sessions (yman 437, Slice 4).
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(super) listen: Option<ListenAddr>,
 }
 
 /// The adapter's `VmRSS` at which one Warn is raised: gdb passes it under a program that floods its output.
@@ -1247,10 +1291,20 @@ impl App {
         let gdb = p.adapter.name == "gdb";
         // The name alone says nothing of what `[debug.adapters.gdb] command` runs, and a very large answer ends the session.
         let trusted_paging = gdb && p.adapter.command.first().is_some_and(|c| Path::new(c).file_name().is_some_and(|f| f == "gdb"));
+        let mut listen = None;
         let conn = match &mut self.debug.connector {
             // gdb is started on its stdio by its own spawn; a socket for it would be ignored and `${socket}` left as written.
             _ if gdb && p.adapter.transport == Transport::ClientAddr => {
                 Err(std::io::Error::other("gdb speaks DAP over stdio only; transport = \"client-addr\" is not supported for it"))
+            }
+            _ if gdb && p.adapter.transport == Transport::Listen => {
+                Err(std::io::Error::other("gdb speaks DAP over stdio only; transport = \"listen\" is not supported for it"))
+            }
+            _ if p.adapter.address.is_some() && p.adapter.transport != Transport::Listen => {
+                Err(std::io::Error::other("transport = \"listen\" is the only one that takes address"))
+            }
+            _ if p.adapter.address.as_deref().is_some_and(|a| parse_address(a).is_none()) => {
+                Err(std::io::Error::other(bad_address(p.adapter.address.as_deref().unwrap_or_default())))
             }
             // On the main loop's thread, so it lasts as long as jetl. A stopped gdb cannot see stdin close, so it would stay,
             // with its debuggee, after jetl is killed; its own death takes the debuggee. Other adapters may clean up on
@@ -1266,6 +1320,18 @@ impl App {
                 let id = session.unwrap_or(SessionId(self.debug.next_id + 1));
                 connect_client_addr(&p.adapter, &root, wait, move |text| {
                     let _ = tx.send(AppMsg::Dap(DapMsg { generation, session: id, body: DapBody::Error(text) }));
+                })
+            }
+            Connector::Process if p.adapter.transport == Transport::Listen => {
+                let tx = self.bus_tx.clone();
+                let wait = self.debug.connect_wait.unwrap_or(INIT_TIMEOUT);
+                let id = session.unwrap_or(SessionId(self.debug.next_id + 1));
+                connect_listen(&p.adapter, &root, wait, move |text| {
+                    let _ = tx.send(AppMsg::Dap(DapMsg { generation, session: id, body: DapBody::Error(text) }));
+                })
+                .map(|(conn, addr)| {
+                    listen = Some(addr);
+                    conn
                 })
             }
             Connector::Process => spawn_process(&p.adapter.name, &p.adapter.command, &root),
@@ -1345,6 +1411,7 @@ impl App {
             mem: MemWatch::default(),
             instruction_step: false,
             instruction_wanted: false,
+            listen,
         });
         self.notify(Level::Info, format!("Debugging {} with {}", p.name, p.adapter.name));
         if let Some(c) = lost_cwd {
@@ -2726,6 +2793,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::actions::{Action, RunAction};
     use crate::app::tests::{handle_next, load, test_app};
+    use crate::dap::client::DialAddr;
     use crate::dap::config::AdapterOverride;
     use crate::dap::fake::{self, FakeAdapter, Order};
     use crate::dap::session::STOP_STAGE;
@@ -2751,6 +2819,7 @@ pub(crate) mod tests {
                 languages: Some(vec!["c".into(), "rust".into()]),
                 launch: None,
                 transport: None,
+                address: None,
             },
         );
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
@@ -2917,6 +2986,7 @@ pub(crate) mod tests {
                 languages: Some(vec!["c".into()]),
                 launch: None,
                 transport: None,
+                address: None,
             };
             a.config.debug.adapters.insert("nope".into(), o);
         };
@@ -3059,6 +3129,7 @@ pub(crate) mod tests {
             languages: Some(vec!["c".into()]),
             launch: None,
             transport: None,
+            address: None,
         };
         app.config.debug.adapters.insert("quits".into(), o);
         write_run_toml(&app, &DEMO.replace("\"fake\"", "\"quits\""));
@@ -3195,6 +3266,158 @@ pub(crate) mod tests {
             (Level::Error, "Debug adapter 'sock' could not start: transport = \"client-addr\" needs ${socket} in the command".to_string())
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Adapter `lis` (listen, language c) with `command` and `address`, and `DEMO` pointed at it.
+    fn listen_adapter(app: &mut App, command: Vec<String>, address: Option<String>) {
+        let o = AdapterOverride {
+            command: Some(command),
+            languages: Some(vec!["c".into()]),
+            transport: Some(Transport::Listen),
+            address,
+            ..Default::default()
+        };
+        app.config.debug.adapters.insert("lis".into(), o);
+        write_run_toml(app, &DEMO.replace("\"fake\"", "\"lis\""));
+    }
+
+    /// The `Live::listen` address once the dial has succeeded.
+    fn resolved(app: &App) -> Option<DialAddr> {
+        app.debug.session.as_ref().unwrap().listen.as_ref().unwrap().get().cloned()
+    }
+
+    /// Runs to `Running` over `stream`, checks the resolved address and stops the session.
+    async fn run_over<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + 'static>(
+        app: &mut App,
+        stream: S,
+        order: Order,
+        want: DialAddr,
+    ) {
+        let pid = app.debug.session.as_ref().unwrap().client.pid().expect("a process group");
+        let mut fake = fake::over_stream(stream, caps(), order);
+        while fake.next().await["command"] != "configurationDone" {}
+        dap_until(app, |a| a.debug.phase() == Some(Phase::Running)).await;
+        assert_eq!(resolved(app), Some(want), "{order:?}");
+        ctrl_f2(app);
+        cooperate(&mut fake).await;
+        dap_until(app, gone).await;
+        assert_eq!(last(app), (Level::Info, "Debug session stopped".to_string()), "{order:?}");
+        assert!(group_gone(pid).await, "{order:?}: the adapter's group is still there");
+    }
+
+    #[tokio::test]
+    async fn a_listen_adapter_dials_the_address_it_prints() {
+        for (i, order) in fake::ORDERS.into_iter().enumerate() {
+            // (a) a line on stdout, TCP.
+            let (mut app, dir) = test_app(&format!("debug-listen-tcp-{i}"));
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let script = "echo \"Debug server listening at 127.0.0.1:$1\"; exec sleep 30";
+            let command = ["sh", "-c", script, "sh", addr.port().to_string().as_str()].map(String::from).to_vec();
+            listen_adapter(&mut app, command, None);
+            shift_f9(&mut app);
+            handle_next(&mut app, |m| matches!(m, AppMsg::DebugReady { .. })).await;
+            assert!(app.debug.active(), "{order:?}");
+            let (stream, _) =
+                tokio::time::timeout(Duration::from_secs(5), listener.accept()).await.expect("the adapter dialed in time").unwrap();
+            run_over(&mut app, stream, order, DialAddr::Tcp(addr.to_string())).await;
+            let _ = std::fs::remove_dir_all(&dir);
+
+            // (b) a line on stderr, unix socket.
+            let (mut app, dir) = test_app(&format!("debug-listen-unix-{i}"));
+            let path = dir.join("l.sock");
+            let listener = tokio::net::UnixListener::bind(&path).unwrap();
+            let script = "echo \"Listening for: unix-connect://$1\" >&2; exec sleep 30";
+            let command = ["sh", "-c", script, "sh", path.to_str().unwrap()].map(String::from).to_vec();
+            listen_adapter(&mut app, command, None);
+            shift_f9(&mut app);
+            handle_next(&mut app, |m| matches!(m, AppMsg::DebugReady { .. })).await;
+            assert!(app.debug.active(), "{order:?}");
+            let (stream, _) =
+                tokio::time::timeout(Duration::from_secs(5), listener.accept()).await.expect("the adapter dialed in time").unwrap();
+            run_over(&mut app, stream, order, DialAddr::Unix(path)).await;
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_listen_adapter_with_address_dials_it() {
+        let (mut app, dir) = test_app("debug-listen-address");
+        let path = dir.join("l.sock");
+        let listener = tokio::net::UnixListener::bind(&path).unwrap();
+        let command = ["sh", "-c", "echo 'listening at 127.0.0.1:1'; exec sleep 30"].map(String::from).to_vec();
+        listen_adapter(&mut app, command, Some(format!("unix:{}", path.display())));
+        shift_f9(&mut app);
+        handle_next(&mut app, |m| matches!(m, AppMsg::DebugReady { .. })).await;
+        assert!(app.debug.active());
+        let (stream, _) =
+            tokio::time::timeout(Duration::from_secs(5), listener.accept()).await.expect("the adapter dialed in time").unwrap();
+        run_over(&mut app, stream, Order::LaunchDeferred, DialAddr::Unix(path)).await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_listen_adapter_that_prints_no_address_fails_the_start() {
+        let (mut app, dir) = test_app("debug-listen-silent");
+        app.debug.connect_wait = Some(Duration::from_millis(300));
+        listen_adapter(&mut app, ["sleep", "30"].map(String::from).to_vec(), None);
+        shift_f9(&mut app);
+        handle_next(&mut app, |m| matches!(m, AppMsg::DebugReady { .. })).await;
+        let pid = app.debug.session.as_ref().unwrap().client.pid().expect("a process group");
+        dap_until(&mut app, gone).await;
+        let t = texts(&app);
+        let i = t.iter().position(|x| x == "Debug adapter 'lis' printed no address to connect to within 300ms").expect("the toast");
+        assert_eq!(app.notifications[i].level, Level::Error);
+        assert_eq!(last(&app), (Level::Warn, "Debug session ended: adapter exited".to_string()));
+        assert!(i < t.len() - 1, "the failure comes before the end: {t:?}");
+        assert!(group_gone(pid).await, "the adapter's group is still there");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_listen_adapter_that_accepts_nothing_fails_the_start() {
+        let (mut app, dir) = test_app("debug-listen-deaf");
+        app.debug.connect_wait = Some(Duration::from_millis(300));
+        let path = dir.join("none.sock");
+        listen_adapter(&mut app, ["sleep", "30"].map(String::from).to_vec(), Some(format!("unix:{}", path.display())));
+        shift_f9(&mut app);
+        handle_next(&mut app, |m| matches!(m, AppMsg::DebugReady { .. })).await;
+        let pid = app.debug.session.as_ref().unwrap().client.pid().expect("a process group");
+        dap_until(&mut app, gone).await;
+        let t = texts(&app);
+        let want = format!("Debug adapter 'lis' did not accept a connection at {} within 300ms", path.display());
+        let i = t.iter().position(|x| *x == want).expect("the toast");
+        assert_eq!(app.notifications[i].level, Level::Error);
+        assert_eq!(last(&app), (Level::Warn, "Debug session ended: adapter exited".to_string()));
+        assert!(group_gone(pid).await, "the adapter's group is still there");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn listen_refusals_start_nothing() {
+        let cases = [
+            ("gdb", Transport::Listen, None, "gdb speaks DAP over stdio only; transport = \"listen\" is not supported for it"),
+            ("lis", Transport::Stdio, Some("127.0.0.1:1"), "transport = \"listen\" is the only one that takes address"),
+            ("lis", Transport::Listen, Some("nowhere"), "address = \"nowhere\" is not host:port, [v6]:port, unix:/path or /path"),
+        ];
+        for (i, (name, transport, address, text)) in cases.into_iter().enumerate() {
+            let (mut app, dir) = test_app(&format!("debug-listen-refuse-{i}"));
+            app.debug.connector = Connector::Fake(Box::new(|| panic!("nothing may be started")));
+            let o = AdapterOverride {
+                command: Some(vec!["sh".into(), "-c".into(), "exec sleep 30".into()]),
+                languages: Some(vec!["c".into()]),
+                transport: Some(transport),
+                address: address.map(String::from),
+                ..Default::default()
+            };
+            app.config.debug.adapters.insert(name.into(), o);
+            write_run_toml(&app, &DEMO.replace("\"fake\"", &format!("\"{name}\"")));
+            shift_f9(&mut app);
+            dap_until(&mut app, |a| !a.debug.starting()).await;
+            assert!(!app.debug.active() && app.debug.session.is_none(), "{text}");
+            assert_eq!(last(&app), (Level::Error, format!("Debug adapter '{name}' could not start: {text}")));
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 
     #[tokio::test]
@@ -5705,7 +5928,13 @@ pub(crate) mod tests {
 
     fn fake_job(root: &Path, test: Option<TestStart>) -> Job {
         let mut debug = DebugConfig::default();
-        let o = AdapterOverride { command: Some(vec!["sh".into()]), languages: Some(vec!["rust".into()]), launch: None, transport: None };
+        let o = AdapterOverride {
+            command: Some(vec!["sh".into()]),
+            languages: Some(vec!["rust".into()]),
+            launch: None,
+            transport: None,
+            address: None,
+        };
         debug.adapters.insert("fake".into(), o);
         Job {
             root: root.to_path_buf(),
@@ -6166,7 +6395,13 @@ pub(crate) mod tests {
         std::fs::write(dir.join("Cargo.toml"), "[package]\nname = \"x\"\n").unwrap();
         std::fs::write(dir.join("Makefile"), "all:\n").unwrap();
         let mut debug = DebugConfig::default();
-        let o = AdapterOverride { command: Some(vec!["sh".into()]), languages: Some(vec!["rust".into()]), launch: None, transport: None };
+        let o = AdapterOverride {
+            command: Some(vec!["sh".into()]),
+            languages: Some(vec!["rust".into()]),
+            launch: None,
+            transport: None,
+            address: None,
+        };
         debug.adapters.insert("fake".into(), o);
         let job = |selected: Option<&str>, blocks: BTreeMap<String, DebugBlock>, tasks: Vec<RunTask>| Job {
             root: dir.clone(),
@@ -10437,6 +10672,7 @@ pub(crate) mod tests {
                 exact_env: false,
                 install_hint: "",
                 transport: Transport::Stdio,
+                address: None,
             },
             launch: json!({}),
             build: None,

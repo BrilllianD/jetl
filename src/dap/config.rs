@@ -55,6 +55,8 @@ pub struct AdapterOverride {
     pub launch: Option<Value>,
     /// How the adapter and jetl talk; omitted keeps the built-in's, else `stdio`.
     pub transport: Option<Transport>,
+    /// Only with `transport = "listen"`: the address to dial instead of the one the adapter prints.
+    pub address: Option<String>,
 }
 
 /// How jetl reaches an adapter.
@@ -66,6 +68,8 @@ pub enum Transport {
     Stdio,
     /// The adapter dials a unix socket jetl listens on; `${socket}` in the command is its path.
     ClientAddr,
+    /// jetl starts the adapter, then dials the address it prints or `address`.
+    Listen,
 }
 
 /// In an adapter's command with `client-addr`: becomes the socket's path.
@@ -89,6 +93,8 @@ pub struct AdapterConfig {
     /// Where to get it, shown when it is missing; empty for a user-defined adapter.
     pub install_hint: &'static str,
     pub transport: Transport,
+    /// The address `transport = "listen"` dials; `None` reads it from the adapter's output. Built-ins have none.
+    pub address: Option<String>,
 }
 
 /// Which request starts the session; `launch` in a block holds that request's arguments.
@@ -222,6 +228,7 @@ impl DebugConfig {
                 exact_env: b.is_some_and(|b| b.exact_env),
                 install_hint: b.map_or("", |b| b.install_hint),
                 transport: o.transport.or(b.map(|b| b.transport)).unwrap_or_default(),
+                address: o.address.clone(),
             })
             .filter(|a| a.command.first().is_some_and(|c| !c.is_empty()))
             .collect()
@@ -482,7 +489,16 @@ mod tests {
         let c = cfg("[debug.adapters.gdb]\ntransport = \"client-addr\"\n");
         assert_eq!(by(&c, "gdb").transport, Transport::ClientAddr);
         let e = Config::parse("[debug.adapters.x]\ntransport = \"tcp\"\n").unwrap_err().to_string();
-        assert!(e.contains("stdio") && e.contains("client-addr"), "{e}");
+        assert!(e.contains("stdio") && e.contains("client-addr") && e.contains("listen"), "{e}");
+    }
+
+    #[test]
+    fn listen_transport_and_address_parse() {
+        let c = cfg("[debug.adapters.mine]\ncommand = [\"x\"]\ntransport = \"listen\"\naddress = \"127.0.0.1:9\"\n");
+        let a = c.adapters().into_iter().find(|a| a.name == "mine").unwrap();
+        assert_eq!(a.transport, Transport::Listen);
+        assert_eq!(a.address.as_deref(), Some("127.0.0.1:9"));
+        assert!(DebugConfig::default().adapters().iter().all(|a| a.address.is_none()), "no built-in has an address");
     }
 
     #[test]
@@ -708,6 +724,7 @@ mod tests {
             exact_env,
             install_hint: "",
             transport: Transport::Stdio,
+            address: None,
         }
     }
 

@@ -225,6 +225,8 @@ timeout_ms = 5000              # a formatter still running after this is killed
 # languages = ["rust", "c", "cpp"]  # language ids, as the status bar shows them
 # launch = { console = "internalConsole" }  # replaces the built-in launch arguments whole
 # transport = "stdio"            # or "client-addr": the adapter dials a unix socket, ${socket} in command
+                               # or "listen": jetl dials the address the adapter prints
+# address = "127.0.0.1:4711"     # listen only: dial this instead of what the adapter prints
 
 [terminal]
 shell = ""                     # the Terminal window's shell; "" = $SHELL, else /bin/sh
@@ -527,7 +529,16 @@ the start fails and at exit. The adapter's command line, stdout and stderr go to
 With `stdio`, `${socket}` is left as written. The `gdb` adapter speaks DAP over stdio only: `transport = "client-addr"` on it is refused with a toast and nothing is started. In plain words: other local users cannot reach
 the socket, so they can neither connect before the adapter nor read the launch arguments;
 root can. If jetl is killed with SIGKILL while it waits, an empty `jetl-dap-*` directory can
-stay behind. js-debug is not supported.
+stay behind.
+
+With `listen`, for an adapter that listens on an address of its own, jetl starts `command`, reads its stdout and
+stderr for the first line that holds `listening` (any case) and dials the address at the end of that line: `host:port`,
+`[v6]:port`, `unix:/path` or `/path`. It retries for up to 10 s, since the adapter may bind a moment after it prints.
+`address` skips the reading: jetl dials it as written, in the same four forms. Without a printed address the start
+fails with the toast `Debug adapter '<name>' printed no address to connect to within 10s`; with an address nobody
+accepts, `Debug adapter '<name>' did not accept a connection at <address> within 10s`; in both the adapter's process
+group is killed. `address` with any other transport, a malformed `address`, and `transport = "listen"` on the `gdb`
+adapter are refused with a toast and nothing is started. jetl makes one connection per session. js-debug is not supported.
 
 A debug block says how a run configuration is debugged. It is
 `[debug.<name>]` in `.jetl/run.toml` or `[run.debug.<name>]` in config.toml,

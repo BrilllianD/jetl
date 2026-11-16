@@ -104,14 +104,21 @@ fn server_command(argv: &[String], cwd: &Path, tied: bool) -> std::io::Result<to
     Ok(cmd)
 }
 
-/// Log `r` line by line at debug level as `"{name} {stream}: …"`.
-fn log_lines(name: String, stream: &'static str, r: impl AsyncRead + Send + Unpin + 'static) {
+/// Called with each output line of an adapter, as logged (lossy, without the line end).
+pub type LineTap = Arc<dyn Fn(&str) + Send + Sync>;
+
+/// Log `r` line by line at debug level as `"{name} {stream}: …"`, then hand the line to `tap`.
+fn log_lines(name: String, stream: &'static str, r: impl AsyncRead + Send + Unpin + 'static, tap: Option<LineTap>) {
     tokio::spawn(async move {
         // By bytes: stopping at a line that is not UTF-8 would close the pipe and kill the writer with SIGPIPE.
         let mut r = BufReader::new(r);
         let mut line = Vec::new();
         while r.read_until(b'\n', &mut line).await.is_ok_and(|n| n > 0) {
-            tracing::debug!("{name} {stream}: {}", String::from_utf8_lossy(&line).trim_end());
+            let text = String::from_utf8_lossy(&line);
+            tracing::debug!("{name} {stream}: {}", text.trim_end());
+            if let Some(tap) = &tap {
+                tap(text.trim_end());
+            }
             line.clear();
         }
     });
@@ -124,22 +131,31 @@ fn spawn_server(name: &str, argv: &[String], cwd: &Path, tied: bool) -> std::io:
     let (Some(stdin), Some(stdout), Some(stderr)) = (child.stdin.take(), child.stdout.take(), child.stderr.take()) else {
         return Err(std::io::Error::other("no pipes to the server"));
     };
-    log_lines(name.to_string(), "stderr", stderr);
+    log_lines(name.to_string(), "stderr", stderr, None);
     Ok(Conn { reader: Box::new(stdout), writer: Box::new(stdin), child: Some(child) })
 }
 
 /// Start `argv` in `cwd` in its own session for an adapter that talks over a socket: stdin null, stdout and stderr
 /// to the log at debug level, after one line with the command line itself. The caller owns the child (`kill_on_drop`).
 pub fn spawn_logged(name: &str, argv: &[String], cwd: &Path) -> std::io::Result<tokio::process::Child> {
+    spawn_logged_with(name, argv, cwd, None)
+}
+
+/// [`spawn_logged`], and every line of stdout and stderr also goes to `tap`.
+pub fn spawn_logged_tapped(name: &str, argv: &[String], cwd: &Path, tap: LineTap) -> std::io::Result<tokio::process::Child> {
+    spawn_logged_with(name, argv, cwd, Some(tap))
+}
+
+fn spawn_logged_with(name: &str, argv: &[String], cwd: &Path, tap: Option<LineTap>) -> std::io::Result<tokio::process::Child> {
     let mut cmd = server_command(argv, cwd, false)?;
     tracing::debug!("{name}: spawning {argv:?}");
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = cmd.spawn()?;
     if let Some(out) = child.stdout.take() {
-        log_lines(name.to_string(), "stdout", out);
+        log_lines(name.to_string(), "stdout", out, tap.clone());
     }
     if let Some(err) = child.stderr.take() {
-        log_lines(name.to_string(), "stderr", err);
+        log_lines(name.to_string(), "stderr", err, tap);
     }
     Ok(child)
 }
@@ -740,6 +756,40 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(5), child.wait()).await.expect("exits in time").unwrap();
         let log = String::from_utf8_lossy(&buf.0.lock().unwrap()).into_owned();
         assert!(log.contains(r#"adapt: spawning ["sh", "-c", "exit 0"]"#), "the log lacks the argv line: {log:?}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn spawn_logged_tapped_sees_both_streams_and_logs_its_argv() {
+        let buf = LogBuf::default();
+        let sub = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::DEBUG)
+            .with_ansi(false)
+            .with_writer({
+                let buf = buf.clone();
+                move || buf.clone()
+            })
+            .finish();
+        let _guard = tracing::subscriber::set_default(sub);
+        let seen = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let tap: LineTap = {
+            let seen = seen.clone();
+            Arc::new(move |l| seen.lock().unwrap().push(l.to_string()))
+        };
+        let argv = ["sh", "-c", "echo out; echo err >&2"].map(String::from);
+        let mut child = spawn_logged_tapped("adapt", &argv, Path::new("/tmp"), tap).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), child.wait()).await.expect("exits in time").unwrap();
+        for _ in 0..250 {
+            if seen.lock().unwrap().len() >= 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let mut lines = seen.lock().unwrap().clone();
+        lines.sort();
+        assert_eq!(lines, ["err", "out"]);
+        let log = String::from_utf8_lossy(&buf.0.lock().unwrap()).into_owned();
+        assert!(log.contains(r#"adapt: spawning ["sh", "-c", "echo out; echo err >&2"]"#), "the log lacks the argv line: {log:?}");
     }
 
     const GEN: u64 = 3;

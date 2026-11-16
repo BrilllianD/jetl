@@ -1372,6 +1372,33 @@ Captures: `~/.claude/plans/backlog-run-28-S7-evidence/`. What only unit tests sh
 removed after it, the `${socket}` refusal, a too-long base falling back to the temp directory, the other start orders over
 a socket.
 
+### Scenario: an adapter in listen mode (socat in front of gdb)
+
+Needs socat 1.8.1.3 and gdb 18.1 (gdb 18.1 speaks DAP on its stdio; socat gives it a listening TCP or unix socket). Run
+2026-11-16 at 80x24 and at 120x40, private tmux socket `jetl29` through `/tmp/tm29.sh`. Setup: `/tmp/jetl29-listen/proj`
+with `demo.c` (a loop; `gcc -g -O0 -o demo demo.c`) and `.jetl/run.toml` with `[[configs]] name = "demo"`,
+`command = ["./demo"]` and `[debug.demo]` with `adapter = "sgdb"`, `launch = { program = "${workspaceFolder}/demo" }`;
+`XDG_*` under `/tmp/jetl29-listen/xdg`, `[lsp] enabled = false`, `[ui] toolbar = false`, `RUST_LOG=jetl=debug`, and
+`[debug.adapters.sgdb]` with `command = ["socat", "-d", "-d", "TCP-LISTEN:0,bind=127.0.0.1", "EXEC:gdb -q -i=dap"]`,
+`languages = ["c"]`, `transport = "listen"`. Start only when `pgrep -x 'socat|demo'` and `pgrep -f '[g]db -q -i=dap'` print nothing.
+
+1. Open `demo.c`, Ctrl+G to the loop line, Ctrl+F8, Shift+F9: `Debugging demo with sgdb`, then `paused (breakpoint)` at that
+   line. The log holds `sgdb: spawning ["socat", ...]`, a `sgdb stderr: ... listening on AF=2 127.0.0.1:<port>` line and
+   `dap <id>: <- response initialize success true`.
+2. F8 moves the execution point one line; F9 stops again at the breakpoint.
+3. Ctrl+F2: `Debug session stopped`; within 2 s no socat, gdb or demo.
+4. Edit `config.toml` with jetl running: `command = ["socat", "UNIX-LISTEN:/tmp/jetl29-listen/a.sock,unlink-early",
+   "EXEC:gdb -q -i=dap"]`, `address = "unix:/tmp/jetl29-listen/a.sock"`. Shift+F9 pauses as in step 1; Ctrl+F2 cleans up as in step 3.
+5. `command = ["sleep", "30"]`, no `address`: Shift+F9; after about 10 s the Error toast
+   `Debug adapter 'sgdb' printed no address to connect to within 10s`, then `Debug session ended: adapter exited` (the 10 s wait
+   races initialize's own 10 s timeout: one run ended with `initialize timed out` instead); no `sleep 30` left.
+6. `transport = "stdio"` with `address` kept: Shift+F9 gives `Debug adapter 'sgdb' could not start: transport = "listen" is the
+   only one that takes address`; `pgrep -x socat` and `pgrep -x sleep` print nothing.
+7. Restore step 1's table, Shift+F9, Ctrl+Q while paused: exit 0, empty stderr, nothing left, tmux socket `jetl29` has no server.
+
+Captures: `~/.claude/plans/backlog-run-29-S3-evidence/`. The unit tests also run the other start orders and the failures with a 300 ms wait
+(no address, nothing accepting).
+
 ### Scenario: forked child under gdb
 
 Needs the setup of `### Scenario: Debug and Stop` (gdb 17.2, `gcc`, `XDG_*` under `/tmp/jt26-fork/`, `[lsp] enabled = false`,
