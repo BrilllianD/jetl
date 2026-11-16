@@ -161,12 +161,25 @@ impl Editor {
         self.index_of(path).map(|i| &mut self.buffers[i].breakpoints)
     }
 
-    /// Every mark the adapter knows by `id`, in any open buffer with a path (only those were sent), with its file and line.
-    pub fn breakpoint_marks_by_id_mut(&mut self, id: i64) -> impl Iterator<Item = (&Path, usize, &mut BreakpointMark)> {
+    /// Every mark session `session` knows by `id`, in any open buffer with a path (only those were sent), with its file
+    /// and line. Ids are per session.
+    pub fn breakpoint_marks_by_id_mut(&mut self, session: u64, id: i64) -> impl Iterator<Item = (&Path, usize, &mut BreakpointMark)> {
         self.buffers.iter_mut().flat_map(move |b| {
             let path = b.path.as_deref();
-            b.breakpoints.iter_mut().filter(move |(_, m)| m.id == Some(id)).filter_map(move |(l, m)| Some((path?, *l, m)))
+            b.breakpoints
+                .iter_mut()
+                .filter(move |(_, m)| m.verdict(session).and_then(|v| v.id) == Some(id))
+                .filter_map(move |(l, m)| Some((path?, *l, m)))
         })
+    }
+
+    /// A debug session is gone: its word on every mark goes.
+    pub fn drop_breakpoint_verdicts(&mut self, session: u64) {
+        for b in &mut self.buffers {
+            for mark in b.breakpoints.values_mut() {
+                mark.drop_verdict(session);
+            }
+        }
     }
 
     /// Every mark back to its default state, keeping its line and spec.
@@ -267,7 +280,7 @@ mod tests {
     use crate::app::tests::{load, test_app};
     use crate::config::Config;
     use crate::config::theme::Theme;
-    use crate::editor::buffer::{BpState, BreakpointSpec};
+    use crate::editor::buffer::{BpState, BpVerdict, BreakpointSpec};
     use crate::editor::gutter::{GutterMark, MarkKind};
     use crate::editor::selection::Selection;
     use crate::event::{Effect, Mouse};
@@ -725,13 +738,14 @@ mod tests {
         ed.open_text(b.clone(), "b0\nb1\nb2\n", false, &theme);
         ed.active_buffer_mut().unwrap().set_breakpoints(&[1]);
         for (path, line, id) in [(&a, 0, 7), (&a, 2, 8), (&b, 1, 7)] {
-            ed.breakpoint_marks_mut(path).unwrap().get_mut(&line).unwrap().id = Some(id);
+            ed.breakpoint_marks_mut(path).unwrap().get_mut(&line).unwrap().set_verdict(1, BpVerdict { id: Some(id), ..Default::default() });
         }
-        let mut seven: Vec<usize> = ed.breakpoint_marks_by_id_mut(7).map(|(_, l, _)| l).collect();
+        let mut seven: Vec<usize> = ed.breakpoint_marks_by_id_mut(1, 7).map(|(_, l, _)| l).collect();
         seven.sort();
         assert_eq!(seven, vec![0, 1]);
-        assert_eq!(ed.breakpoint_marks_by_id_mut(8).map(|(_, l, _)| l).collect::<Vec<_>>(), vec![2]);
-        assert_eq!(ed.breakpoint_marks_by_id_mut(9).count(), 0);
+        assert_eq!(ed.breakpoint_marks_by_id_mut(1, 8).map(|(_, l, _)| l).collect::<Vec<_>>(), vec![2]);
+        assert_eq!(ed.breakpoint_marks_by_id_mut(1, 9).count(), 0);
+        assert_eq!(ed.breakpoint_marks_by_id_mut(2, 7).count(), 0);
     }
 
     #[tokio::test]

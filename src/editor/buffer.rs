@@ -165,10 +165,32 @@ impl BreakpointSpec {
     }
 }
 
+/// One debug session's word on a breakpoint. Never saved.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BpVerdict {
+    pub state: BpState,
+    pub id: Option<i64>,
+    pub adapter_line: Option<usize>,
+    pub message: Option<String>,
+}
+
+impl BpVerdict {
+    fn rank(&self) -> u8 {
+        match self.state {
+            BpState::Verified => 3,
+            BpState::Pending => 2,
+            BpState::Failed => 1,
+            BpState::Idle => 0,
+        }
+    }
+}
+
 /// A breakpoint on a line. The key in `Buffer::breakpoints` is the line the
 /// user chose: an adapter's other line goes into `adapter_line`, never onto the key.
 /// The `spec` is the user's and is saved with the session; the rest is adapter state, never saved.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// `state`, `id`, `adapter_line` and `message` are the merge of `verdicts`, one per debug session: the verdict of
+/// highest rank wins (Verified, Pending, Failed, Idle), ties to the lowest session; none is the default.
+#[derive(Debug, Clone, Default)]
 pub struct BreakpointMark {
     pub state: BpState,
     /// The adapter's id for it.
@@ -177,12 +199,54 @@ pub struct BreakpointMark {
     pub adapter_line: Option<usize>,
     pub message: Option<String>,
     pub spec: BreakpointSpec,
+    /// By session (`SessionId.0`).
+    pub verdicts: BTreeMap<u64, BpVerdict>,
 }
+
+/// Equal when they show the same: which session said it is not compared.
+impl PartialEq for BreakpointMark {
+    fn eq(&self, o: &Self) -> bool {
+        (self.state, self.id, self.adapter_line, &self.message, &self.spec) == (o.state, o.id, o.adapter_line, &o.message, &o.spec)
+    }
+}
+
+impl Eq for BreakpointMark {}
 
 impl BreakpointMark {
     /// Back to what no session has told, keeping the line's spec.
     pub fn forget_state(&mut self) {
         *self = BreakpointMark { spec: std::mem::take(&mut self.spec), ..Default::default() };
+    }
+
+    /// Session `session` says `verdict`: replaces its earlier word, then the shown fields are merged anew.
+    pub fn set_verdict(&mut self, session: u64, verdict: BpVerdict) {
+        self.verdicts.insert(session, verdict);
+        self.merge();
+    }
+
+    pub fn verdict(&self, session: u64) -> Option<&BpVerdict> {
+        self.verdicts.get(&session)
+    }
+
+    /// Session `session` is gone: its word goes.
+    pub fn drop_verdict(&mut self, session: u64) {
+        if self.verdicts.remove(&session).is_some() {
+            self.merge();
+        }
+    }
+
+    fn merge(&mut self) {
+        let mut best: Option<&BpVerdict> = None;
+        for v in self.verdicts.values() {
+            if best.is_none_or(|b| v.rank() > b.rank()) {
+                best = Some(v);
+            }
+        }
+        let v = best.cloned().unwrap_or_default();
+        self.state = v.state;
+        self.id = v.id;
+        self.adapter_line = v.adapter_line;
+        self.message = v.message;
     }
 }
 
@@ -3529,10 +3593,40 @@ g()
     }
 
     #[test]
+    fn verdicts_merge_verified_first_then_pending_then_failed() {
+        let v = |state, id, adapter_line, message: Option<&str>| BpVerdict { state, id, adapter_line, message: message.map(Into::into) };
+        let mut m = BreakpointMark::default();
+        m.set_verdict(2, v(BpState::Failed, None, None, Some("no")));
+        assert_eq!((m.state, m.message.as_deref()), (BpState::Failed, Some("no")));
+        m.set_verdict(1, v(BpState::Pending, Some(5), None, None));
+        assert_eq!((m.state, m.id), (BpState::Pending, Some(5)));
+        m.set_verdict(3, v(BpState::Verified, None, Some(4), None));
+        assert_eq!((m.state, m.adapter_line), (BpState::Verified, Some(4)));
+        m.set_verdict(1, v(BpState::Verified, None, None, None));
+        assert_eq!((m.state, m.adapter_line), (BpState::Verified, None), "the lowest session wins a tie");
+        m.drop_verdict(1);
+        assert_eq!((m.state, m.adapter_line), (BpState::Verified, Some(4)));
+        m.drop_verdict(3);
+        assert_eq!((m.state, m.message.as_deref()), (BpState::Failed, Some("no")));
+        let mut with = m.clone();
+        with.verdicts.clear();
+        assert_eq!(m, with, "equality ignores the verdicts");
+        m.drop_verdict(2);
+        assert_eq!(m, BreakpointMark::default());
+        assert!(m.verdicts.is_empty());
+    }
+
+    #[test]
     fn forget_state_keeps_the_spec() {
         let spec = BreakpointSpec { condition: Some("i == 2".into()), log_message: Some("i={i}".into()), ..Default::default() };
-        let mut m =
-            BreakpointMark { state: BpState::Failed, id: Some(3), adapter_line: Some(4), message: Some("no".into()), spec: spec.clone() };
+        let mut m = BreakpointMark {
+            state: BpState::Failed,
+            id: Some(3),
+            adapter_line: Some(4),
+            message: Some("no".into()),
+            spec: spec.clone(),
+            verdicts: BTreeMap::new(),
+        };
         m.forget_state();
         assert_eq!(m, BreakpointMark { spec, ..Default::default() });
     }

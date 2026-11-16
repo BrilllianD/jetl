@@ -37,7 +37,7 @@ use crate::dap::session::{
 };
 use crate::dap::vars::{MAX_CHILDREN, UNPAGED_LIMIT, VarItem, scopes_to_open};
 use crate::dap::{DapBody, DapMsg};
-use crate::editor::buffer::{BpState, BreakpointMark, BreakpointSpec};
+use crate::editor::buffer::{BpState, BpVerdict, BreakpointMark, BreakpointSpec};
 use crate::editor::{BreakpointEntry, Editor, ExecutionPoint};
 use crate::event::{AppMsg, Effect, Level};
 use crate::lsp::client::{Conn, LineTap, spawn_logged, spawn_logged_tapped, spawn_process, spawn_tied_to_thread};
@@ -696,9 +696,9 @@ fn breakpoint_changes(
     changes
 }
 
-/// What the adapter says of a mark on `line`. The key is the user's line and never moves: another line goes into `adapter_line`.
-fn apply_breakpoint(line: usize, mark: &mut BreakpointMark, bp: &Breakpoint) {
-    mark.state = if bp.reason.as_deref() == Some("failed") {
+/// What one adapter says of a mark on `line`. The key is the user's line and never moves: another line goes into `adapter_line`.
+fn apply_breakpoint(line: usize, v: &mut BpVerdict, bp: &Breakpoint) {
+    v.state = if bp.reason.as_deref() == Some("failed") {
         BpState::Failed
     } else if bp.verified {
         BpState::Verified
@@ -706,14 +706,14 @@ fn apply_breakpoint(line: usize, mark: &mut BreakpointMark, bp: &Breakpoint) {
         BpState::Pending
     };
     if bp.id.is_some() {
-        mark.id = bp.id;
+        v.id = bp.id;
     }
     // On the wire lines are 1-based; 0 or absent says nothing about where it is.
     if let Some(l) = bp.line.filter(|l| *l > 0) {
         let adapter = (l - 1) as usize;
-        mark.adapter_line = (adapter != line).then_some(adapter);
+        v.adapter_line = (adapter != line).then_some(adapter);
     }
-    mark.message = bp.message.clone();
+    v.message = bp.message.clone();
 }
 
 /// An adapter's message as one display line: each of its lines cleaned of escape sequences and control
@@ -1923,8 +1923,8 @@ impl App {
             DapBody::Response { tag, result } => self.debug_response(tag, result),
             DapBody::StartDebugging { request, configuration } => self.debug_start_child(m.session, request, configuration),
             DapBody::Ended { .. } => {}
-            DapBody::Breakpoints { source, requested, result } => self.debug_breakpoints_answered(&source, &requested, &result),
-            DapBody::BreakpointChanged(e) => self.debug_breakpoint_changed(&e),
+            DapBody::Breakpoints { source, requested, result } => self.debug_breakpoints_answered(m.session, &source, &requested, &result),
+            DapBody::BreakpointChanged(e) => self.debug_breakpoint_changed(m.session, &e),
             // Split and matched on the Console thread: a program can print 100 000 lines a second.
             DapBody::Output(e) => {
                 if let Some(l) = self.debug.session.as_mut() {
@@ -1978,9 +1978,9 @@ impl App {
             DapBody::Info(e) => self.notify(Level::Info, e),
             DapBody::Warning(e) => self.notify(Level::Warn, e),
             DapBody::Started { capabilities } => self.debug_started(&capabilities),
-            DapBody::BreakpointChanged(e) => self.debug_breakpoint_changed(&e),
+            DapBody::BreakpointChanged(e) => self.debug_breakpoint_changed(id, &e),
             DapBody::Breakpoints { source, requested, result } => {
-                self.debug_apply_breakpoints_answer(&source, &requested, &result, false);
+                self.debug_apply_breakpoints_answer(id, &source, &requested, &result, false);
                 self.debug_refresh_breakpoint_list();
             }
             DapBody::StartDebugging { request, configuration } => self.debug_start_child(id, request, configuration),
@@ -3023,13 +3023,21 @@ impl App {
 
     /// An answer to the newest `setBreakpoints` of a source; results are positional. A closed file has no marks to
     /// update, and a mark gone since the request is not brought back.
-    fn debug_breakpoints_answered(&mut self, source: &Path, requested: &[usize], result: &[Breakpoint]) {
-        self.debug_apply_breakpoints_answer(source, requested, result, true);
+    fn debug_breakpoints_answered(&mut self, session: SessionId, source: &Path, requested: &[usize], result: &[Breakpoint]) {
+        self.debug_apply_breakpoints_answer(session, source, requested, result, true);
         self.debug_refresh_breakpoint_list();
     }
 
+    /// An answer replaces the verdict of `session` on each mark, not the mark: the mark shows the merge.
     /// `selected`: the answer is the selected session's, the only one Run to Cursor's entry can ride on.
-    fn debug_apply_breakpoints_answer(&mut self, source: &Path, requested: &[usize], result: &[Breakpoint], selected: bool) {
+    fn debug_apply_breakpoints_answer(
+        &mut self,
+        session: SessionId,
+        source: &Path,
+        requested: &[usize],
+        result: &[Breakpoint],
+        selected: bool,
+    ) {
         tracing::debug!("dap: breakpoints of {}: {requested:?} answered {result:?}", source.display());
         let skip = if selected { self.debug_run_to_answered(source, requested, result) } else { None };
         let Some(marks) = self.editor.breakpoint_marks_mut(source) else { return };
@@ -3040,9 +3048,16 @@ impl App {
             }
             if let Some(mark) = marks.get_mut(line) {
                 let before = (mark.state, mark.adapter_line, mark.message.clone());
-                mark.forget_state();
-                apply_breakpoint(*line, mark, bp);
-                tracing::debug!("dap: mark {}:{line} is {:?}, adapter line {:?}", source.display(), mark.state, mark.adapter_line);
+                let mut verdict = BpVerdict::default();
+                apply_breakpoint(*line, &mut verdict, bp);
+                mark.set_verdict(session.0, verdict);
+                tracing::debug!(
+                    "dap {}: mark {}:{line} is {:?}, adapter line {:?}",
+                    session.0,
+                    source.display(),
+                    mark.state,
+                    mark.adapter_line
+                );
                 if before != (mark.state, mark.adapter_line, mark.message.clone()) {
                     lines.extend(verdict_line(source, *line, mark));
                 }
@@ -3053,19 +3068,20 @@ impl App {
         }
     }
 
-    fn debug_breakpoint_changed(&mut self, e: &BreakpointEvent) {
+    fn debug_breakpoint_changed(&mut self, session: SessionId, e: &BreakpointEvent) {
         tracing::debug!("dap: breakpoint {}: {:?}", e.reason, e.breakpoint);
         let Some(id) = e.breakpoint.id else { return };
         let mut lines = Vec::new();
-        for (source, line, mark) in self.editor.breakpoint_marks_by_id_mut(id) {
+        for (source, line, mark) in self.editor.breakpoint_marks_by_id_mut(session.0, id) {
             let before = (mark.state, mark.adapter_line, mark.message.clone());
             if e.reason == "removed" {
                 // gdb's `removed` carries the old descriptor, so `verified` says nothing here.
-                mark.forget_state();
-                mark.state = BpState::Failed;
-                mark.message = Some("removed by the debug adapter".into());
+                let message = Some("removed by the debug adapter".into());
+                mark.set_verdict(session.0, BpVerdict { state: BpState::Failed, message, ..Default::default() });
             } else {
-                apply_breakpoint(line, mark, &e.breakpoint);
+                let mut verdict = mark.verdict(session.0).cloned().unwrap_or_default();
+                apply_breakpoint(line, &mut verdict, &e.breakpoint);
+                mark.set_verdict(session.0, verdict);
             }
             tracing::debug!("dap: mark with id {id} on line {line} is {:?}, adapter line {:?}", mark.state, mark.adapter_line);
             if before != (mark.state, mark.adapter_line, mark.message.clone()) {
@@ -3133,6 +3149,10 @@ impl App {
         if !reason.is_empty() {
             self.notify(Level::Warn, format!("Debug session '{}' ended: {reason}", ended.name));
         }
+        for l in removed.iter().chain([&ended]) {
+            self.editor.drop_breakpoint_verdicts(l.id.0);
+        }
+        self.debug_refresh_breakpoint_list();
         let clients: Vec<DapClient> = removed.into_iter().chain([ended]).map(|l| l.client).collect();
         self.debug.retire_clients(clients);
         if self.debug.root().is_some_and(|r| r.stop_requested) {
@@ -12628,6 +12648,86 @@ pub(crate) mod tests {
             assert_eq!(lines(&set), vec![4]);
             assert_eq!(source(&set), a.to_string_lossy());
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A root and a child, both started, with marks on `a.log` lines 1 and 3 (0-based); answers are injected.
+    #[allow(clippy::type_complexity)]
+    async fn two_sessions(name: &str) -> (App, PathBuf, UnboundedReceiver<FakeAdapter>, FakeAdapter, FakeAdapter, PathBuf, u64, u64) {
+        let (mut app, dir, mut fakes, root) = live(name, Order::LaunchDeferred).await;
+        fake_listen(&mut app);
+        let a = six(&mut app);
+        toggle(&mut app, &a, 1);
+        toggle(&mut app, &a, 3);
+        let child = child_of(&mut app, &mut fakes, &root, json!({"name": "kid"})).await;
+        within("both started", dap_until(&mut app, |a| a.debug.tree().iter().all(|r| r.phase != Phase::Initializing))).await;
+        let ids: Vec<u64> = tree_rows(&app).iter().map(|r| r.0).collect();
+        (app, dir, fakes, root, child, a, ids[0], ids[1])
+    }
+
+    fn answered_by(app: &mut App, session: u64, path: &Path, requested: Vec<usize>, result: Vec<crate::dap::protocol::Breakpoint>) {
+        let generation = app.workspace.generation;
+        app.dap_msg(DapMsg {
+            generation,
+            session: SessionId(session),
+            body: DapBody::Breakpoints { source: path.to_path_buf(), requested, result },
+        });
+    }
+
+    fn changed_by(app: &mut App, session: u64, reason: &str, v: Value) {
+        let generation = app.workspace.generation;
+        let body = DapBody::BreakpointChanged(BreakpointEvent { reason: reason.into(), breakpoint: bp(v) });
+        app.dap_msg(DapMsg { generation, session: SessionId(session), body });
+    }
+
+    #[tokio::test]
+    async fn session_tree_a_childs_pending_answer_keeps_a_verified_mark() {
+        let (mut app, dir, _fakes, _root, _child, a, root, child) = two_sessions("tree-verdict-keep").await;
+        let pending = || bp(json!({"id": 1, "verified": false, "reason": "pending"}));
+        answered_by(&mut app, root, &a, vec![1], vec![bp(json!({"id": 1, "verified": true, "line": 3}))]);
+        answered_by(&mut app, child, &a, vec![1], vec![pending()]);
+        let m = state(&app, &a, 1);
+        assert_eq!((m.state, m.adapter_line), (BpState::Verified, Some(2)));
+        assert_eq!(m.verdict(child).unwrap().state, BpState::Pending);
+        answered_by(&mut app, child, &a, vec![1], vec![bp(json!({"id": 1, "verified": true}))]);
+        answered_by(&mut app, root, &a, vec![1], vec![pending()]);
+        let m = state(&app, &a, 1);
+        assert_eq!((m.state, m.adapter_line), (BpState::Verified, None), "the lowest verified session's line");
+        answered_by(&mut app, child, &a, vec![1], vec![pending()]);
+        assert_eq!(state(&app, &a, 1).state, BpState::Pending);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn session_tree_breakpoint_ids_belong_to_their_session() {
+        let (mut app, dir, _fakes, _root, _child, a, root, child) = two_sessions("tree-verdict-ids").await;
+        let pending = |id: i64| bp(json!({"id": id, "verified": false, "reason": "pending"}));
+        answered_by(&mut app, root, &a, vec![1, 3], vec![pending(1), pending(2)]);
+        answered_by(&mut app, child, &a, vec![1, 3], vec![pending(2), pending(1)]);
+        changed_by(&mut app, child, "changed", json!({"id": 1, "verified": true}));
+        assert_eq!(state(&app, &a, 3).state, BpState::Verified);
+        assert_eq!(state(&app, &a, 1).state, BpState::Pending);
+        changed_by(&mut app, root, "removed", json!({"id": 1, "verified": true}));
+        assert_eq!(state(&app, &a, 1).state, BpState::Pending, "the child's pending outranks the root's failed");
+        assert_eq!(state(&app, &a, 1).verdict(root).unwrap().state, BpState::Failed);
+        changed_by(&mut app, root, "changed", json!({"id": 2, "verified": true, "line": 5}));
+        let m = state(&app, &a, 3);
+        assert_eq!((m.state, m.adapter_line), (BpState::Verified, Some(4)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn session_tree_a_childs_end_drops_its_verdicts() {
+        let (mut app, dir, _fakes, _root, child_fake, a, root, child) = two_sessions("tree-verdict-end").await;
+        answered_by(&mut app, root, &a, vec![1], vec![bp(json!({"id": 1, "verified": false}))]);
+        answered_by(&mut app, child, &a, vec![1], vec![bp(json!({"id": 1, "verified": true}))]);
+        assert_eq!(state(&app, &a, 1).state, BpState::Verified);
+        child_fake.close();
+        within("the child's end", dap_until(&mut app, |a| a.debug.tree().len() == 1)).await;
+        let m = state(&app, &a, 1);
+        assert_eq!(m.state, BpState::Pending);
+        assert!(m.verdict(child).is_none());
+        assert_eq!(m.verdicts.len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
