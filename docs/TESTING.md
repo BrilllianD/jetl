@@ -1430,7 +1430,7 @@ adapter), `pgrep -af '[j]etl29-js/proj/|[.]/main[.]js'` (the program runs as `no
    releases, ...`. The toast holds four text lines and ends in an ellipsis, so the part about the `js-debug-adapter` script on
    PATH is not shown, at 80x24 and at 120x40 (filed, yman 501; `jetl --doctor` shows all of it). Nothing starts; Ctrl+Q exits 0.
 3. With the PATH: `main.js`, Ctrl+G 5, Ctrl+F8; `child.js`, Ctrl+G 3, Ctrl+F8; back to `main.js`. Shift+F9: `Debugging node with
-   js-debug`, and `paused (breakpoint)` with `5▶` and `total = 3` as the inline value after 0.8 to 1.3 s. The log has `js-debug:
+   js-debug`, and `paused (breakpoint)` with `5▶` and `total = 3` as the inline value after about 0.8 s. The log has `js-debug:
    spawning ["js-debug-adapter", "0", "127.0.0.1"]`, `js-debug stdout: Debug server listening at 127.0.0.1:<port>`, then `dap 1:`
    (the root, js-debug's launcher; no thread), `dap 2:` (the program) after its `startDebugging` request, and the breakpoint
    `id 2` verified on line 5 by an event. Frames: `Thread 0: main.js [<pid>]`, top frame `main.js:5`; Variables: `Local` with
@@ -1447,7 +1447,7 @@ adapter), `pgrep -af '[j]etl29-js/proj/|[.]/main[.]js'` (the program runs as `no
 6. Ctrl+F2 while paused: one toast, `Debug session stopped`. Within 1.5 s no adapter, no `node ./main.js`, no `child.js`; the
    `/tmp/node-cdp.*.sock` list is empty (js-debug removes its own file, so nothing needed cleaning). The log shows `disconnect`
    to `dap 3`, then `dap 2`, then `dap 1` (deepest first), each answered success.
-7. Shift+F9 again, then Ctrl+Q while paused in `main.js`: exit 0, empty stderr (1.3 to 1.8 s), and the counts print nothing
+7. Shift+F9 again, then Ctrl+Q while paused in `main.js`: exit 0, empty stderr (1.3 to 1.5 s), and the counts print nothing
    within 5 s.
 8. Marks removed (Ctrl+F8 on both lines), Shift+F9: `Debugging node with js-debug`; nothing stops. The program prints
    `main total=3`, `child n=1`; after the child's 30 s timer it prints `child done` and `child exit 0`. The adapter and both

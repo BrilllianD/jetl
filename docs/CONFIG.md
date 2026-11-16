@@ -492,7 +492,7 @@ the adapter prints) and connects over `transport = "listen"`. A `.js`, `.ts` or
 launch = { program = "${workspaceFolder}/main.js" }
 ```
 
-A child process (a `fork`, a worker started with node) arrives as a child
+A child process (a `fork`; a worker thread is untried) arrives as a child
 session.
 
 `[debug] inline_values` (default `true`, Live) draws the paused frame's
