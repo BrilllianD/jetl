@@ -1,7 +1,8 @@
 //! The model of the Debug window's Disassembly tab.
 //!
-//! gdb 17.2 disassembles only forward from an address: its `disassemble` ignores a negative `instructionOffset`
-//! (it runs `arch.disassemble(pc, count=offset + count)[offset:]`), so a listing "around" the pc cannot be asked.
+//! gdb 17.2 and 18.1 disassemble only forward from an address: a negative `instructionOffset` of `disassemble` is no way
+//! back (it runs `arch.disassemble(pc, count=offset + count)[offset:]`; under 18.1 offset -4 with count 8 gave 4 rows from
+//! the pc and none before it, offset -4 with count 2 an error), so a listing "around" the pc cannot be asked.
 //! The listing is therefore always `DISASM_COUNT` instructions forward from an *anchor*. The first listing starts at
 //! the pc. At a later stop the anchor stays at the old first address while the new pc is one of the listed rows above
 //! the last `KEEP_TAIL`, so a run of instruction steps moves the `▶` through a stable listing; otherwise the listing

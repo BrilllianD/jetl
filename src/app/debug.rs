@@ -760,7 +760,7 @@ fn frame_location(frame: &StackFrame, root: &Path) -> Option<(PathBuf, usize)> {
 }
 
 /// The index of the frame a stop shows: the first one, in the adapter's order, that `frame_location` places in a
-/// file; 0 when none does. gdb 17.2 stops a C++ exception catchpoint in libstdc++ (`__cxa_throw`,
+/// file; 0 when none does. gdb 17.2 and 18.1 stop a C++ exception catchpoint in libstdc++ (`__cxa_throw`,
 /// `__cxa_begin_catch`), which has no source, so the user's own frame below it is the one to show.
 fn stop_frame(frames: &[StackFrame], root: &Path) -> usize {
     frames.iter().position(|f| frame_location(f, root).is_some()).unwrap_or(0)
@@ -9902,7 +9902,8 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// `caps()` and the five filters gdb 17.2 declares, none by default, and one more that is.
+    /// `caps()` and the five filters gdb 17.2 declares (18.1 adds `unhandled`, Ada exceptions without a handler), none by
+    /// default, and one more that is.
     fn filters() -> Value {
         let mut c = caps();
         c["exceptionBreakpointFilters"] = json!([

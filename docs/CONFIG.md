@@ -507,6 +507,9 @@ all, since jetl has not checked that the adapter honours paging, and one answer 
 goes by what the adapter says: one that ignores `count` and gives a smaller number of rows, or none, can still end the
 session.
 
+The gdb-only handling (a hit count sent as N-1, a line end added to log messages, paging read in full, the forward disassembly
+anchor) was measured under gdb 17.2 and re-checked under gdb 18.1.
+
 A table with a new name comes before the built-in ones. `command = []` turns
 an adapter off. `launch` replaces the built-in launch arguments whole, and
 `${language}` in it becomes the language in use.

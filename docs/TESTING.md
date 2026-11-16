@@ -1260,9 +1260,27 @@ run sets `XDG_CONFIG_HOME`, `XDG_STATE_HOME` and `XDG_CACHE_HOME` under `$R/xdg`
 
 Each run exits 0 with an empty stderr on Ctrl+Q.
 
+### gdb versions checked
+
+jetl's gdb-only handling was measured under gdb 17.2. On 2026-11-16 (run 29, yman 490) it was checked again under gdb 18.1 (`GNU gdb (GDB) 18.1`): first by a DAP probe of `gdb -q -i=dap` (a `Content-Length` client, one case per premise, every request gdb sends recorded; its `probe-<case>.log` files come from `-iex "set debug dap-log-file /tmp/<dir>/probe-<case>.log"`), then by the tmux runs of the scenarios marked "re-checked under gdb 18.1" below, at 80x24 and at 120x40. Evidence: `~/.claude/plans/backlog-run-29-S2-evidence/490/`. A premise that holds changes nothing; where 18.1 differs and 17.2 still needs the old handling, no version check is added and a follow-up is filed.
+
+| Premise | jetl code | 17.2 | 18.1 | Action |
+|---|---|---|---|---|
+| `hitCondition` is "skip N hits", jetl sends N-1 | `wire_breakpoints` | `"3"` first stops at the 4th hit | `"2"` stops first at `i = 2`, then `i = 3` (probe and Scenario `disabled breakpoints and hit counts`) | none |
+| Every `setBreakpoints` of a source resets the ignore count | `debug_sync_breakpoints` | the second request, sent while paused, runs the program to its exit | the same (probe `hit`) | none |
+| A log message has no line end, jetl adds `\n` | `wire_breakpoints` | five glued lines without it | `output` events `i=0` to `i=4` with no `\n`; with jetl's `\n` five lines (Scenario `conditional and log breakpoints`) | none |
+| `disassemble` is forward-only | `dap/disasm.rs` | negative `instructionOffset` "ignored" | offset -4, count 8: 4 rows from the pc, none before it; offset -4, count 2: an error answer. jetl sends offset 0 | wording only |
+| gdb sends no reverse request | `session.rs` answers `not supported` | none | none in all seven probe cases, with `supportsRunInTerminalRequest` and `supportsStartDebuggingRequest` declared | none |
+| A C++ catchpoint stops with reason `breakpoint` in `__cxa_throw`, no source | `debug.rs` `stop_frame` | yes | yes; frames `__cxa_throw`, `depth` :5, `depth` :6 (probe `catch`, Scenario `exception breakpoint filters`) | none |
+| gdb honours `start` and `count` of `variables` | `trusted_paging` | yes | rows `10` to `14` for `start 10, count 5`, hint `indexedVariables` 5000; the `initialize` answer has no `supportsVariablePaging`; answers 71 008 and 72 898 characters as before | none |
+| `launch` with a missing program answers success and idles | `NOT_STARTED`, `start_unproven`, `gdb_cd_fails` | success, then no threads | **changed**: `success: false`, `<path>: No such file or directory.` (also for a missing `cwd`), sent after `configurationDone`; `threads` answers an empty list. jetl shows the Error and the session ends; no `did not start`, and the Warning `Working directory not found, so gdb stays in the project root` is false | no code change: 17.2 needs the old handling and a fix needs the version; follow-up yman 496 |
+| gdb declares five exception filters | `exception_filters` | five | **changed**: six, `unhandled` (`Ada exceptions without a handler`) third | docs and a test comment |
+| Stop with an adapter that never answers | `DapClient::shutdown` | 4.4 s | 4.4 s (80x24), 4.3 s (120x40) | none |
+| A `std::map` of 100 000 elements opens in 2.4 s | `dap/vars.rs` price | 2.4 s | 2.7 s (80x24), 2.8 s (120x40), within 2x | none |
+
 ### Scenario: Debug and Stop
 
-Needs `gdb` 14 or newer (`gdb -i=dap`) and `gcc`; nothing else is installed. At 80x24 and
+Needs `gdb` 14 or newer (`gdb -i=dap`; steps 2, 5, 6, 9 and 10 re-checked under gdb 18.1 on 2026-11-16) and `gcc`; nothing else is installed. At 80x24 and
 at 120x40, with `XDG_CONFIG_HOME`, `XDG_STATE_HOME` and `XDG_CACHE_HOME` under `/tmp` and
 `[lsp] enabled = false`, `[ui] toolbar = false` in `config.toml`. Fixture `/tmp/jetl-dap-demo`:
 `demo.c` (an `add(int, int)` called from `main`, which prints `x=3`), built with
@@ -1286,8 +1304,8 @@ shell's own command line out of the match), and start only when both print nothi
 4. A `cwd` with a line break: `launch = { program = "...", cwd = "/tmp\nshell touch /tmp/pwned" }`
    gives `Cannot debug 'demo': line break in its working directory` (all of it in the toast at 80x24, on
    two lines), starts no `gdb`, and `/tmp/pwned` does not exist.
-5. A program that does not exist: `launch = { program = "${workspaceFolder}/nope" }`. gdb answers the
-   launch with success and idles. The toast `The program did not start: check launch.program and
+5. A program that does not exist: `launch = { program = "${workspaceFolder}/nope" }`. gdb 17.2 answers the
+   launch with success and idles (gdb 18.1 answers `success: false`: an Error toast `<root>/nope: No such file or directory.` and `Debug session ended`, no `gdb` left, re-checked 2026-11-16). The toast `The program did not start: check launch.program and
    launch.cwd` comes once, and the session stays live (one `gdb`) until Ctrl+F2:
    `Debug session stopped`, no `gdb` left.
 6. In `/tmp/jetl-dap-sleepy`: Shift+F9 shows one `jetl-dbg-sleepy` and one `gdb` (the positive
@@ -1303,7 +1321,7 @@ shell's own command line out of the match), and start only when both print nothi
 10. An adapter that never answers: Shift+F9 on the sleeping program, read `State` and `TracerPid` in
     `/proc/<debuggee>/status` (`S (sleeping)`, the gdb's pid), `kill -STOP` the `gdb`, then Ctrl+F2.
     Observed with gdb 17.2: `Debug session stopped` after 4.4 s (the two stop stages of 2 s, then the
-    kill), and neither process is left a moment later: killing gdb takes its debuggee, which gdb traces.
+    kill); with gdb 18.1 (2026-11-16): 4.4 s at 80x24 and 4.3 s at 120x40, and neither process is left a moment later: killing gdb takes its debuggee, which gdb traces.
 11. The same with Ctrl+Q instead of Ctrl+F2: jetl exits 0 with an empty stderr after 4.1 to 4.4 s,
     and neither process is left.
 
@@ -1402,7 +1420,7 @@ Observed here (gdb 17.2): all of the above, each run exiting 0 with an empty std
 
 ### Scenario: A program that did not start
 
-Needs the fixture of `### Scenario: Debug and Stop` (`/tmp/jetl-dap-demo`, gdb 17.2), at 80x24 and at
+Needs the fixture of `### Scenario: Debug and Stop` (`/tmp/jetl-dap-demo`, gdb 17.2; steps 1, 3, 4 and 10 re-checked under gdb 18.1 on 2026-11-16, where they read differently, see below), at 80x24 and at
 120x40, with `RUST_LOG=jetl=debug` (the log is `$XDG_STATE_HOME/jetl/jetl.log`; warnings are logged there
 as well as shown). Add to the fixture: `where.c`, a `main` that prints `cwd=` and `getcwd`'s result,
 built `gcc -g -O0 -o where where.c`; a copy of `demo` with the execute bit removed (`noperm`); an empty
@@ -1438,6 +1456,8 @@ neither toast and were not tried.
    permission denied: .../noperm`) in the Console and the session ends with `exit code 0`, with no `did not
    start`. This case is not silent already, and gdb reports exit code 0 for it.
 10. Ctrl+Q: exit 0, empty stderr, no `gdb` or debuggee left.
+
+Observed with gdb 18.1 (2026-11-16, steps 1, 3, 4 and 10, both sizes): gdb answers a launch it cannot carry out with `success: false`, so none of the `did not start` path runs. Step 1 (`nope`): an Error toast `<root>/nope: No such file or directory.`, the Debug window reads `ended`, no `gdb` is left, and the log holds no `asking once more` and no `dap: the program did not start`. Step 3 (`cwd = "nodir"`): the Error `nodir: No such file or directory.` comes with the Warning `Working directory not found, so gdb stays in the project root: nodir`, which is false under 18.1 (gdb does not stay, it fails); step 4 the same with the absolute path, and the program never runs. Step 10: exit 0, empty stderr, nothing left. The 17.2 text above holds for 17.2 only; jetl keeps both paths since no version check is made (follow-up filed).
 
 What gdb cannot show, and the unit tests prove instead: a failed `threads`, a user's Stop between the two
 rounds, an `exited` with no `process`, a `process` with no `name`.
@@ -1608,7 +1628,7 @@ root switch.
 
 ### Scenario: conditional and log breakpoints
 
-Needs `gdb` 14 or newer (written against 17.2) and `gcc`. At 80x24 and at 120x40, with the directories, config and
+Needs `gdb` 14 or newer (written against 17.2; steps 1 to 3 and 9 re-checked under gdb 18.1 on 2026-11-16) and `gcc`. At 80x24 and at 120x40, with the directories, config and
 log of the previous scenario, plus `-iex "set debug dap-log-file <path>"` in the adapter's command so that `dap.log`
 holds the wire. Copy `dap.log` after each session, since gdb rewrites it. Fixture `/tmp/jetl-dap-demo`: `loop.c`
 
@@ -1677,7 +1697,7 @@ without the added line end.
 
 ### Scenario: disabled breakpoints and hit counts
 
-Needs `gdb` 14 or newer (written against 17.2) and `gcc`; `g++` and `rustc` for step 6. At 80x24 and at 120x40, with the
+Needs `gdb` 14 or newer (written against 17.2; steps 1 to 3 and 7 re-checked under gdb 18.1 on 2026-11-16, C only) and `gcc`; `g++` and `rustc` for step 6. At 80x24 and at 120x40, with the
 setup of `### Scenario: conditional and log breakpoints` (`XDG_*` under `/tmp`, `RUST_LOG=jetl=debug`, `[lsp] enabled =
 false`, `[ui] toolbar = false`, and `-iex "set debug dap-log-file <path>"` in the adapter's command; copy `dap.log`
 after each session) and its `loop.c` (line 5 `sum += i;`, line 7 the `printf`; `i` runs from 0, so the third pass has
@@ -1695,7 +1715,7 @@ focuses it, Alt+Right twice reaches Variables (Console, Frames, Variables), and 
 3. Shift+F9: the program stops at 5 (`paused (breakpoint)`) and never at 7. `dap.log` has one `setBreakpoints` for
    `loop.c`, `[{"hitCondition": "2", "line": 5}]`: line 7 is absent, and gdb gets N-1 (it reads `hitCondition` as the
    number of hits to skip). The Variables tab shows `i = 2`, the third pass. F9: stops again, `i = 3`.
-4. While paused, Ctrl+Shift+F8, Down five times (the five exception filter rows come first), Space: the row reads `◉
+4. While paused, Ctrl+Shift+F8, Down six times (the six exception filter rows come first; five under gdb 17.2), Space: the row reads `◉
    loop.c:5  hit count 3  disabled`, the palette stays open with an empty query, and `dap.log` has a `setBreakpoints`
    with `"breakpoints": []` for `loop.c` at once (both marks are disabled). Esc, F9: the program runs to its end,
    `Debug session ended, exit code 0`, and `5◉` stays (dim) with no stop. Ctrl+Shift+F8 reads the same two rows with
@@ -1708,7 +1728,7 @@ focuses it, Alt+Right twice reaches Variables (Console, Frames, Variables), and 
    first stop at `i = 2`, the next at `i = 3`, and the disabled line never stops.
 7. Every session: exit 0, empty stderr; no `gdb`, `loop` or tmux server is left.
 
-Observed 2026-11-08 with gdb 17.2 at both sizes for C, C++ and Rust; the wire is the same at 80x24 and 120x40. Only gdb
+Re-checked 2026-11-16 under gdb 18.1 for C (steps 1 to 3 and 7): the same wire and stops. Observed 2026-11-08 with gdb 17.2 at both sizes for C, C++ and Rust; the wire is the same at 80x24 and 120x40. Only gdb
 was tried. gdb 17.2 reassigns the ignore count on every `setBreakpoints` of a source (probe: a second request with the
 same entry, sent while paused at the 4th pass of a `hitCondition: "3"` breakpoint, made the program run to its exit
 with no further stop), so anything that sends that file's breakpoints again (a condition edited, another breakpoint of
@@ -1808,7 +1828,7 @@ while it is open, an Enter on a closed file's row, and the edit of a closed file
 
 ### Scenario: exception breakpoint filters
 
-Needs `gdb` 14 or newer (written against 17.2), `g++`, and the setup of `### Scenario: View Breakpoints` (private tmux
+Needs `gdb` 14 or newer (written against 17.2; steps 1 to 4 and 8 re-checked under gdb 18.1 on 2026-11-16, which declares six filters, not five), `g++`, and the setup of `### Scenario: View Breakpoints` (private tmux
 socket, `XDG_*` under `/tmp` with an empty `XDG_STATE_HOME`, `[lsp] enabled = false`, `[ui] toolbar = false`, `-iex "set
 debug dap-log-file <path>"`; copy only the `setExceptionBreakpoints`, `configurationDone` and `stopped` lines of
 `dap.log`, since the `launch` request holds jetl's whole environment). Fixture `/tmp/jetl-dap-demo`: `thrower.cpp`
@@ -1845,10 +1865,10 @@ presses Alt+F5 and then Alt+Right first (the Debug window opens on its Console t
 1. Negative control: with no session so far, Ctrl+Shift+F8 shows `No breakpoints: Ctrl+F8 sets one on the caret's line`
    and the count `0`: no filter is known before an adapter declared them. Esc.
 2. Shift+F9: `Debug session ended, exit code 0`, and `dap.log` has `setExceptionBreakpoints` with `"filters": []`.
-   Ctrl+Shift+F8: five rows, all `[ ]`, in this order, each with `gdb` on the right: `Ada assertions`, `Ada exceptions`,
-   `C++ exceptions, when thrown`, `C++ exceptions, when re-thrown`, `C++ exceptions, when caught`; the count `5` and
+   Ctrl+Shift+F8: six rows, all `[ ]`, in this order, each with `gdb` on the right: `Ada assertions`, `Ada exceptions`,
+   `Ada exceptions without a handler`, `C++ exceptions, when thrown`, `C++ exceptions, when re-thrown`, `C++ exceptions, when caught`; the count `6` and
    the whole placeholder `filter · Space toggles · Shift+Del removes · Alt+Shift+F8 edits` (it fits at 80x24).
-3. Down twice to `when thrown`, Space: `[x]`, the list stays open. Esc, Shift+F9: the Debug window reads `paused
+3. Down three times to `when thrown`, Space: `[x]`, the list stays open. Esc, Shift+F9: the Debug window reads `paused
    (breakpoint)`, no `Paused in __cxa_throw, no source` toast, the editor shows `thrower.cpp` with `5▶` and the status
    bar says `Ln 5`, and `dap.log` has `"filters": ["throw"]` before `configurationDone`, then a `stopped` with `"reason":
    "breakpoint"`. Frames, in gdb's order: `__cxa_throw  no source`, `depth  thrower.cpp:5`, `depth  thrower.cpp:6`
@@ -1857,7 +1877,7 @@ presses Alt+F5 and then Alt+Right first (the Debug window opens on its Console t
    again. On the Variables tab (Alt+F5 first when the window lost focus) `Arguments` holds `n = 0  int`, and `dap.log`
    has a `scopes` with `"frameId": 1`, the `depth` frame (not 0, `__cxa_throw`). F9: the second stop is at `5▶` again
    with `main  thrower.cpp:18` among the rows. F9: `exit code 0`.
-4. Mid-session: Shift+F9 stops at the throw. Ctrl+Shift+F8, Down twice, Space: `[x]` becomes `[ ]`; Down twice, Space on
+4. Mid-session: Shift+F9 stops at the throw. Ctrl+Shift+F8, Down three times, Space: `[x]` becomes `[ ]`; Down twice, Space on
    `when caught`: `[x]`. `dap.log` has two more `setExceptionBreakpoints`, `"filters": []` and `"filters": ["catch"]`,
    sent as the keys were pressed. Esc, F9: it stops with `13▶`; Frames has `__cxa_begin_catch  no source` and `main  thrower.cpp:13`, and `main` is the
    selected row; F9: `:18`; F9:
@@ -1866,14 +1886,16 @@ presses Alt+F5 and then Alt+Right first (the Debug window opens on its Console t
    count `2`. Space makes the query `thrown ` (the cursor moves one column right) and toggles nothing. Backspace, then
    Enter: `when thrown` reads `[x]` and the list stays open. Enter again: `[ ]`. Esc.
 6. Ctrl+Q: exit 0, empty stderr. The session JSON under `XDG_STATE_HOME/jetl/sessions` has `exception_filters.gdb` with
-   five entries, only `catch` with `"on": true`. Start jetl again with the same `XDG_STATE_HOME`: Ctrl+Shift+F8 with
-   no session shows the five rows with `[x] C++ exceptions, when caught`. Esc, Shift+F9: `"filters": ["catch"]` is the
+   six entries, only `catch` with `"on": true`. Start jetl again with the same `XDG_STATE_HOME`: Ctrl+Shift+F8 with
+   no session shows the six rows with `[x] C++ exceptions, when caught`. Esc, Shift+F9: `"filters": ["catch"]` is the
    first `setExceptionBreakpoints`, and it stops with `13▶`, `main  thrower.cpp:13` selected. Ctrl+F2: `Debug session stopped`.
-7. An Ada filter on a C++ program: Ctrl+Shift+F8, Down, Space (`Ada exceptions` `[x]`), Down three times, Space (`when
+7. An Ada filter on a C++ program: Ctrl+Shift+F8, Down, Space (`Ada exceptions` `[x]`), Down four times, Space (`when
    caught` `[ ]`), Esc, Shift+F9. `dap.log` has `"filters": ["exception"]`, answered `{"breakpoints": [{"id": 1,
    "verified": false, "reason": "pending"}]}`. The program runs to `Debug session ended, exit code 0`: no stop, no
    error toast. Ctrl+Q: the JSON now has `exception` `true` and `catch` `false`.
 8. Every session: exit 0, empty stderr; no `gdb`, `thrower` or tmux server is left.
+
+Under gdb 17.2 the list had five rows, without `Ada exceptions without a handler`, and every `Down` count above one lower (`when thrown` was Down twice). Observed with gdb 18.1 (2026-11-16, steps 1 to 4 and 8, both sizes): the six rows above, `"filters": []` at the first start, `["throw"]` then `[]` then `["catch"]`, the stop at `5▶` with `__cxa_throw  no source` first, and `13▶` with `__cxa_begin_catch  no source`, the rest as under 17.2. Steps 6 and 7 were not re-run: their counts follow from the row order.
 
 What only the unit tests and the fake adapter show: the `default` handling (an adapter with no saved entry sends its
 `default: true` filters; gdb declares none), a second adapter's rows (the toggle of one that is not the live adapter
@@ -1944,7 +1966,7 @@ installed (it is not on the test machine); `Run > Resume` stays.
 
 ### Scenario: instruction stepping and disassembly
 
-Needs `gdb` 14 or newer (the run used 17.2), `gcc`, `g++` and `rustc`. At 80x24 and at 120x40, in a private tmux
+Needs `gdb` 14 or newer (the run used 17.2; steps 1, 2, 3 and 11, C only, re-checked under gdb 18.1 on 2026-11-16), `gcc`, `g++` and `rustc`. At 80x24 and at 120x40, in a private tmux
 socket, with `XDG_CONFIG_HOME` and `XDG_STATE_HOME` under `/tmp` and a fresh state directory for each start (a saved
 breakpoint turns Ctrl+F8 into a clear), `[lsp] enabled = false`, `[ui] toolbar = false` and a `[debug.<name>]`
 table running `gdb -q -i=dap` (add `-iex 'set debug dap-log-file /tmp/jetl-464/dap.log'` to read the wire). Fixtures:
@@ -1979,7 +2001,7 @@ real keyboard is not covered). A step reads the pane only with no toast over it.
     line 9. Alt+Shift+F7 five times: Frames' top row is `core::fmt::rt::Argument::new_display<i32>`. Ctrl+F2.
 11. Ctrl+Q while paused: exit 0, empty stderr, no `demo` and no `gdb` left.
 
-gdb 17.2 can show all of it, but its `disassemble` is forward-only (a negative `instructionOffset` is ignored), so the
+gdb 17.2 and 18.1 can show all of it, but their `disassemble` is forward-only (under 18.1 a negative `instructionOffset` is subtracted from the count and no row lies before the address: offset -4 with count 8 gave 4 rows from the pc, offset -4 with count 2 an error `Argument 'count' should be an non-negative integer.`; jetl sends offset 0), so the
 listing is 32 instructions from an anchor that stays while the pc is inside the listing. gdb cannot show, and the unit tests
 prove: the refusal when the adapter has no `supportsSteppingGranularity` (gdb declares it), the hint when
 `supportsDisassembleRequest` is missing, a failed or stale `disassemble` answer, and the keys of the panel.
@@ -2277,7 +2299,7 @@ race is too short to place by hand), an answer over `MAX_BODY`, and a scope with
 
 Since yman 457 `[debug] inline_values` defaults on and asks `scopes` and `variables` at every stop even with the window hidden, so this scenario's `config.toml` adds `[debug]` / `inline_values = false`; the request counts below are for that setting.
 
-Needs `gdb` 14 or newer (the run used 17.2), `gcc`, `g++` with libstdc++'s printers
+Needs `gdb` 14 or newer (the run used 17.2; steps 1, 2, 3, 5, 9 and 11 re-checked under gdb 18.1 on 2026-11-16 with the same figures: answers of 71 008 and 72 898 characters, the map in 2.7 s at 80x24 and 2.8 s at 120x40), `gcc`, `g++` with libstdc++'s printers
 (`/usr/share/gdb/auto-load/usr/lib/libstdc++.so.*-gdb.py`). At 80x24 and at 120x40, a private tmux socket, `XDG_*`
 directories under `/tmp`, and a `config.toml` of:
 
