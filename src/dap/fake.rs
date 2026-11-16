@@ -101,6 +101,12 @@ pub async fn dial(path: &Path, capabilities: Value, order: Order) -> FakeAdapter
     serve(read, write, capabilities, order)
 }
 
+/// The same adapter as [`connect`], over a stream a test accepted, as for a `listen` adapter.
+pub fn over_stream<S: AsyncRead + AsyncWrite + Send + 'static>(stream: S, capabilities: Value, order: Order) -> FakeAdapter {
+    let (read, write) = tokio::io::split(stream);
+    serve(read, write, capabilities, order)
+}
+
 fn serve<R, W>(adapter_read: R, mut adapter_write: W, capabilities: Value, order: Order) -> FakeAdapter
 where
     R: AsyncRead + Send + Unpin + 'static,

@@ -14,9 +14,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
-use tokio::net::UnixListener;
+use tokio::net::{TcpStream, UnixListener, UnixStream};
 use tokio::process::Child;
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
+use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tokio::time::MissedTickBehavior;
 
@@ -219,6 +220,135 @@ pub fn accept_conn(
             }
             Ok(Err(e)) => tracing::warn!("accepting the debug adapter: {e}"),
             Err(_) => on_timeout(),
+        }
+    });
+    let (reader, writer) = tokio::io::split(client_end);
+    Conn { reader: Box::new(reader), writer: Box::new(writer), child }
+}
+
+/// Where an adapter that listens (`transport = "listen"`) is reached.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DialAddr {
+    /// `host:port`, or `[v6]:port`.
+    Tcp(String),
+    Unix(PathBuf),
+}
+
+impl std::fmt::Display for DialAddr {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Tcp(s) => f.write_str(s),
+            Self::Unix(p) => write!(f, "{}", p.display()),
+        }
+    }
+}
+
+/// The address a `listen` root session dialed, set once the dial succeeded.
+pub type ListenAddr = Arc<std::sync::OnceLock<DialAddr>>;
+
+/// `host:port` or `[v6]:port` (TCP; `[a.b.c.d]:port`, as lldb-dap prints it, becomes `a.b.c.d:port`), `unix:/path` or `/path`
+/// (a unix socket). The port is a non-zero `u16`; the host is not empty and holds no whitespace.
+pub fn parse_address(s: &str) -> Option<DialAddr> {
+    let s = s.trim();
+    if let Some(path) = s.strip_prefix("unix:") {
+        return path.starts_with('/').then(|| DialAddr::Unix(PathBuf::from(path)));
+    }
+    if s.starts_with('/') {
+        return Some(DialAddr::Unix(PathBuf::from(s)));
+    }
+    let (host, port) = s.rsplit_once(':')?;
+    if port.parse::<u16>().ok()? == 0 || host.is_empty() || host.chars().any(char::is_whitespace) {
+        return None;
+    }
+    let v4 = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')).filter(|h| h.parse::<std::net::Ipv4Addr>().is_ok());
+    Some(DialAddr::Tcp(format!("{}:{port}", v4.unwrap_or(host))))
+}
+
+/// The address a line an adapter prints says it listens on: the line holds `listening` (any case), and its last word,
+/// less one trailing `:` or `.` and a `connection://`, `unix-connect://` or `tcp://` prefix, is a [`parse_address`] address.
+pub fn parse_listening(line: &str) -> Option<DialAddr> {
+    if !line.to_ascii_lowercase().contains("listening") {
+        return None;
+    }
+    let word = line.split_whitespace().next_back()?;
+    let word = word.strip_suffix([':', '.']).unwrap_or(word);
+    let word = ["connection://", "unix-connect://", "tcp://"].iter().find_map(|p| word.strip_prefix(p)).unwrap_or(word);
+    parse_address(word)
+}
+
+/// Dials `addr` once; `Late` when `deadline` passes first.
+enum Dialed {
+    Done,
+    Failed(std::io::Error),
+    Late,
+}
+
+async fn dial_once(
+    addr: &DialAddr,
+    bridge_end: &mut tokio::io::DuplexStream,
+    resolved: &ListenAddr,
+    deadline: tokio::time::Instant,
+) -> Dialed {
+    async fn copy<S: AsyncRead + AsyncWrite + Unpin>(mut stream: S, bridge_end: &mut tokio::io::DuplexStream) {
+        if let Err(e) = tokio::io::copy_bidirectional(&mut stream, bridge_end).await {
+            tracing::debug!("debug socket bridge: {e}");
+        }
+    }
+    match addr {
+        DialAddr::Tcp(s) => match tokio::time::timeout_at(deadline, TcpStream::connect(s.as_str())).await {
+            Ok(Ok(stream)) => {
+                let _ = resolved.set(addr.clone());
+                copy(stream, bridge_end).await;
+                Dialed::Done
+            }
+            Ok(Err(e)) => Dialed::Failed(e),
+            Err(_) => Dialed::Late,
+        },
+        DialAddr::Unix(p) => match tokio::time::timeout_at(deadline, UnixStream::connect(p)).await {
+            Ok(Ok(stream)) => {
+                let _ = resolved.set(addr.clone());
+                copy(stream, bridge_end).await;
+                Dialed::Done
+            }
+            Ok(Err(e)) => Dialed::Failed(e),
+            Err(_) => Dialed::Late,
+        },
+    }
+}
+
+/// A [`Conn`] for an adapter that listens (`listen`) instead of speaking on its stdio. Neither the address nor the listener
+/// is there yet, so the connection comes later: a task waits for the address on `addr`, dials it every 50 ms until `wait`
+/// (counted from this call) runs out, sets `resolved` and copies bytes between the connection and one end of a `duplex`,
+/// whose other end is the `Conn` the driver reads and writes at once. One connection only.
+///
+/// The task ends when the connection closes either way, when `addr` is dropped unsent (the adapter's output ended without
+/// an address; no waiting out `wait`) and when `wait` runs out; the last two call `on_fail` first, once, with the toast text
+/// without its `Debug adapter '<name>' ` prefix. Ending drops the task's end of the `duplex`, which the driver reads as EOF:
+/// the session ends as when an adapter exits, and the driver's `Group` kills the process group; this task does not kill.
+pub fn dial_conn(
+    addr: oneshot::Receiver<DialAddr>,
+    child: Option<Child>,
+    wait: Duration,
+    resolved: ListenAddr,
+    on_fail: impl FnOnce(String) + Send + 'static,
+) -> Conn {
+    let (client_end, mut bridge_end) = tokio::io::duplex(64 * 1024);
+    let deadline = tokio::time::Instant::now() + wait;
+    tokio::spawn(async move {
+        let Ok(Ok(addr)) = tokio::time::timeout_at(deadline, addr).await else {
+            return on_fail(format!("printed no address to connect to within {wait:?}"));
+        };
+        loop {
+            match dial_once(&addr, &mut bridge_end, &resolved, deadline).await {
+                Dialed::Done => return,
+                Dialed::Failed(e) => tracing::debug!("dialing the debug adapter at {addr}: {e}"),
+                Dialed::Late => {}
+            }
+            let now = tokio::time::Instant::now();
+            if now >= deadline {
+                return on_fail(format!("did not accept a connection at {addr} within {wait:?}"));
+            }
+            tokio::time::sleep_until((now + Duration::from_millis(50)).min(deadline)).await;
         }
     });
     let (reader, writer) = tokio::io::split(client_end);
@@ -653,6 +783,185 @@ mod tests {
         assert_eq!(bodies.last(), Some(&DapBody::Ended { reason: "adapter exited".into() }), "{bodies:?}");
         assert!(timed_out.load(Ordering::SeqCst));
         assert!(!dir_path.exists(), "the directory goes after the wait");
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn parse_address_reads_tcp_and_unix() {
+        let tcp = |s: &str| Some(DialAddr::Tcp(s.into()));
+        let unix = |s: &str| Some(DialAddr::Unix(PathBuf::from(s)));
+        assert_eq!(parse_address("127.0.0.1:4711"), tcp("127.0.0.1:4711"));
+        assert_eq!(parse_address("localhost:9"), tcp("localhost:9"));
+        assert_eq!(parse_address("[::1]:4711"), tcp("[::1]:4711"));
+        assert_eq!(parse_address("[127.0.0.1]:4711"), tcp("127.0.0.1:4711"));
+        assert_eq!(parse_address("unix:/tmp/a.sock"), unix("/tmp/a.sock"));
+        assert_eq!(parse_address("/tmp/a.sock"), unix("/tmp/a.sock"));
+        for bad in ["", "host", "host:", ":80", "host:x", "host:70000", "host:0", "unix:rel", "rel/a.sock", "a b:1"] {
+            assert_eq!(parse_address(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn parse_listening_reads_the_known_adapters() {
+        let tcp = |s: &str| Some(DialAddr::Tcp(s.into()));
+        let unix = |s: &str| Some(DialAddr::Unix(PathBuf::from(s)));
+        let cases = [
+            ("Debug server listening at 127.0.0.1:33469", tcp("127.0.0.1:33469")),
+            ("Debug server listening at /tmp/x.sock", unix("/tmp/x.sock")),
+            ("DAP server listening at: 127.0.0.1:4711", tcp("127.0.0.1:4711")),
+            ("Listening for: connection://[127.0.0.1]:4711", tcp("127.0.0.1:4711")),
+            ("Listening for: unix-connect:///tmp/l.sock", unix("/tmp/l.sock")),
+            ("2026/11/16 13:21:13 socat[2033658] N listening on AF=2 127.0.0.1:35001", tcp("127.0.0.1:35001")),
+            ("Listening for:", None),
+            ("Debug server listening", None),
+            ("connected to 127.0.0.1:1", None),
+        ];
+        for (line, want) in cases {
+            assert_eq!(parse_listening(line), want, "{line:?}");
+        }
+    }
+
+    /// A port nothing listens on now.
+    fn free_port() -> u16 {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap().port()
+    }
+
+    /// Writes `ping` into `conn`, reads it on `server`, answers `pong` and reads that from `conn`.
+    async fn ping_pong(conn: &mut Conn, server: &mut (impl AsyncRead + AsyncWrite + Unpin)) {
+        use tokio::io::AsyncReadExt;
+        conn.writer.write_all(b"ping").await.unwrap();
+        conn.writer.flush().await.unwrap();
+        let mut buf = [0u8; 4];
+        tokio::time::timeout(WAIT, server.read_exact(&mut buf)).await.expect("ping in time").unwrap();
+        assert_eq!(&buf, b"ping");
+        server.write_all(b"pong").await.unwrap();
+        tokio::time::timeout(WAIT, conn.reader.read_exact(&mut buf)).await.expect("pong in time").unwrap();
+        assert_eq!(&buf, b"pong");
+    }
+
+    #[tokio::test]
+    async fn dial_conn_reaches_a_tcp_listener_bound_late() {
+        let addr = format!("127.0.0.1:{}", free_port());
+        let (tx, rx) = oneshot::channel();
+        let resolved = ListenAddr::default();
+        let mut conn = dial_conn(rx, None, WAIT, resolved.clone(), |t| panic!("{t}"));
+        tx.send(DialAddr::Tcp(addr.clone())).unwrap();
+        let bind = addr.clone();
+        let server = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(120)).await;
+            let listener = tokio::net::TcpListener::bind(bind).await.unwrap();
+            listener.accept().await.unwrap().0
+        });
+        let mut accepted = tokio::time::timeout(WAIT, server).await.expect("the bridge dials the listener once it is up").unwrap();
+        ping_pong(&mut conn, &mut accepted).await;
+        assert_eq!(resolved.get(), Some(&DialAddr::Tcp(addr)));
+    }
+
+    #[tokio::test]
+    async fn dial_conn_reaches_a_unix_listener_bound_late() {
+        let base = socket_base("dial-unix");
+        let path = base.join("late.sock");
+        let (tx, rx) = oneshot::channel();
+        let resolved = ListenAddr::default();
+        let mut conn = dial_conn(rx, None, WAIT, resolved.clone(), |t| panic!("{t}"));
+        tx.send(DialAddr::Unix(path.clone())).unwrap();
+        let bind = path.clone();
+        let server = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(120)).await;
+            let listener = UnixListener::bind(bind).unwrap();
+            listener.accept().await.unwrap().0
+        });
+        let mut accepted = tokio::time::timeout(WAIT, server).await.expect("the bridge dials the listener once it is up").unwrap();
+        ping_pong(&mut conn, &mut accepted).await;
+        assert_eq!(resolved.get(), Some(&DialAddr::Unix(path)));
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_dialed_session_runs_in_every_order() {
+        for order in fake::ORDERS {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap().to_string();
+            let (tx, rx) = oneshot::channel();
+            tx.send(DialAddr::Tcp(addr)).unwrap();
+            let conn = dial_conn(rx, None, WAIT, ListenAddr::default(), |t| panic!("{t}"));
+            let (emit, mut rx) = collector();
+            let client = DapClient::start(spec(&[("/a.c", &[2])]), conn, emit);
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut adapter = fake::over_stream(stream, caps(), order);
+
+            let seen = answer_configuration(&mut adapter).await;
+            assert_eq!(
+                commands(&seen),
+                ["initialize", "launch", "setBreakpoints", "setExceptionBreakpoints", "configurationDone"],
+                "{order:?}"
+            );
+            let mut bodies = Vec::new();
+            while !bodies.contains(&DapBody::Phase(Phase::Running)) {
+                bodies.push(next_body(&mut rx).await);
+            }
+
+            client.send(Command::Stop);
+            let terminate = adapter.recv("terminate").await;
+            adapter.respond(&terminate, Value::Null);
+            adapter.event("terminated", Value::Null);
+            let disconnect = adapter.recv("disconnect").await;
+            adapter.respond(&disconnect, Value::Null);
+            bodies.extend(rest(&mut rx).await);
+            assert!(!bodies.iter().any(|b| matches!(b, DapBody::Error(_))), "{order:?}: {bodies:?}");
+            assert_eq!(bodies.last(), Some(&DapBody::Ended { reason: String::new() }), "{order:?}");
+            adapter.closed().await;
+        }
+    }
+
+    /// An `on_fail` that sends its text.
+    fn failure() -> (impl FnOnce(String) + Send + 'static, UnboundedReceiver<String>) {
+        let (tx, rx) = mpsc::unbounded_channel();
+        (move |t| drop(tx.send(t)), rx)
+    }
+
+    #[tokio::test]
+    async fn no_address_within_the_wait_ends_the_session() {
+        let (_tx, rx) = oneshot::channel();
+        let (on_fail, mut failed) = failure();
+        let resolved = ListenAddr::default();
+        let conn = dial_conn(rx, None, Duration::from_millis(200), resolved.clone(), on_fail);
+        let (emit, mut reports) = collector();
+        let _client = DapClient::start(spec(&[]), conn, emit);
+        let bodies =
+            tokio::time::timeout(Duration::from_secs(2), rest(&mut reports)).await.expect("the session ends well before INIT_TIMEOUT");
+        assert_eq!(bodies.last(), Some(&DapBody::Ended { reason: "adapter exited".into() }), "{bodies:?}");
+        assert_eq!(failed.try_recv().unwrap(), "printed no address to connect to within 200ms");
+        assert_eq!(resolved.get(), None);
+    }
+
+    #[tokio::test]
+    async fn a_dropped_sender_fails_at_once() {
+        let (tx, rx) = oneshot::channel();
+        drop(tx);
+        let (on_fail, mut failed) = failure();
+        let _conn = dial_conn(rx, None, Duration::from_secs(5), ListenAddr::default(), on_fail);
+        let text = tokio::time::timeout(Duration::from_secs(1), failed.recv()).await.expect("no waiting out the wait").unwrap();
+        assert_eq!(text, "printed no address to connect to within 5s");
+    }
+
+    #[tokio::test]
+    async fn no_listener_within_the_wait_ends_the_session() {
+        let base = socket_base("dial-none");
+        let path = base.join("none.sock");
+        let (tx, rx) = oneshot::channel();
+        tx.send(DialAddr::Unix(path.clone())).unwrap();
+        let (on_fail, mut failed) = failure();
+        let started = Instant::now();
+        let conn = dial_conn(rx, None, Duration::from_millis(300), ListenAddr::default(), on_fail);
+        let (emit, mut reports) = collector();
+        let _client = DapClient::start(spec(&[]), conn, emit);
+        let bodies =
+            tokio::time::timeout(Duration::from_secs(2), rest(&mut reports)).await.expect("the session ends well before INIT_TIMEOUT");
+        assert_eq!(bodies.last(), Some(&DapBody::Ended { reason: "adapter exited".into() }), "{bodies:?}");
+        assert!(started.elapsed() >= Duration::from_millis(300));
+        assert_eq!(failed.try_recv().unwrap(), format!("did not accept a connection at {} within 300ms", path.display()));
         std::fs::remove_dir_all(&base).unwrap();
     }
 
