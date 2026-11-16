@@ -453,9 +453,32 @@ first one found on `PATH` is the default for a language:
 | `dlv` | `dlv dap --client-addr=unix:${socket}` (transport `client-addr`) | go | `mode = "debug"`, `outputMode = "remote"` |
 | `js-debug` | `js-debug-adapter 0 127.0.0.1` (transport `listen`) | javascript, typescript, tsx | `type = "pwa-node"`, `console = "internalConsole"` |
 
-Only `gdb`, `dlv` (delve 1.27.2, Go 1.27.3) and `js-debug` (v1.140.1, node 24.12) have been tried here; the launch arguments of the other three come from reading their sources. `jetl --doctor` and Settings > Dependencies show
+Only `gdb`, `dlv` (delve 1.27.2, Go 1.27.3), `js-debug` (v1.140.1, node 24.12) and `debugpy` (1.8.22, Python 3.14) have been tried here; the launch arguments of the other two come from reading their sources. `jetl --doctor` and Settings > Dependencies show
 which are found; debugpy's row checks `python3` only, since checking the
 module would run a process.
+
+Python with debugpy: `subProcess` stays `false` by default. Set it to `true` in
+the `[debug.<name>]` launch table and each child Python process (checked with `subprocess.Popen`) becomes a child debug session: debugpy sends `startDebugging`
+with a `connect` host and port, jetl dials that address, and a stop in the child
+selects it. A venv install needs the `command` of the built-in pointed at it:
+
+```toml
+# config.toml
+[debug.adapters.debugpy]
+command = ["/path/to/venv/bin/python", "-P", "-m", "debugpy.adapter"]
+```
+
+```toml
+# .jetl/run.toml
+[debug.py]
+adapter = "debugpy"
+launch = { program = "${workspaceFolder}/main.py", subProcess = true }
+```
+
+Stop ends the child first (`disconnect`, since it is an attach session), then
+the root (`terminate`, `disconnect`). Run with debugpy 1.8.22: after Stop, and
+after Ctrl+Q, no fixture process, launcher or adapter was left within 1.5 s, so
+nothing needed a follow-up. A child that ends by itself gives no toast.
 
 Go with delve: a `[debug.<name>]` table in `.jetl/run.toml` that names the
 adapter and a package directory.

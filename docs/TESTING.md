@@ -1329,7 +1329,7 @@ Re-run 2026-11-16 after the session tree (yman 437, Slice 4), gdb 18.1, at 80x24
 
 Each run exits 0 with an empty stderr on Ctrl+Q. What gdb cannot show, and the unit tests prove
 instead: the other start orders (js-debug's is in `### Scenario: Debug Node with js-debug (a session tree)`, delve's in its own), a root switch and a replaced session's silence,
-and the debugpy command (debugpy is not installed).
+and the debugpy command (checked in `### Scenario: Debug Python subprocesses with debugpy`).
 
 ### Scenario: Debug a Go program with delve
 
@@ -1459,6 +1459,66 @@ Captures, logs, notes and exit files: `~/.claude/plans/backlog-run-29-S5-evidenc
 the `listen` failures (no address, nothing accepting, `stdio` with an `address`), a debugpy-style `connect` child, and the
 refusal toast for a `startDebugging` that is neither `launch` nor `attach` (`session_tree_*` and the listen tests in
 `src/app/debug.rs`).
+
+### Scenario: Debug Python subprocesses with debugpy
+
+Needs debugpy 1.8.22 in a venv (`python3 -m venv /tmp/jetl29-tools/venv`, then `pip install debugpy==1.8.22` with
+`PIP_CACHE_DIR=/tmp/jetl29-tools/pipcache`), Python 3.14.8, and a jetl built at e6c00847. Run 2026-11-16 at 80x24 and at
+120x40, private tmux socket `jetl29` through `/tmp/tm29.sh`, `RUST_LOG=jetl=debug`, `XDG_*` under `/tmp/jetl29-py/xdg` (the state
+directory emptied before each part), jetl started as `jetl /tmp/jetl29-py/proj`. The venv is not on PATH, so
+`config.toml` points the built-in at it: `[lsp] enabled = false`, `[ui] toolbar = false` and `[debug.adapters.debugpy]` with
+`command = ["/tmp/jetl29-tools/venv/bin/python", "-P", "-m", "debugpy.adapter"]`. Fixture `/tmp/jetl29-py/proj`: `main.py` (1
+`import os, subprocess, sys`, 2 `total = 0`, 3 `for i in range(3):`, 4 `    total += i`, 5 `print("main total=%d" % total,
+flush=True)`, 6 `child = subprocess.Popen([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)),
+"child.py")])`, 7 `print("child exit %d" % child.wait(), flush=True)`), `child.py` (1 `import time`, 2 `n = 0`, 3 `for i in
+range(2):`, 4 `    n += i`, 5 `print("child n=%d" % n, flush=True)`, 6 `time.sleep(10)`, so a child that survives Stop is still
+there at the 5 s count), and `.jetl/run.toml` with `[[configs]] name = "py"`, `command = ["python3", "main.py"]` and
+`[debug.py]` with `adapter = "debugpy"` and `launch = { program = "${workspaceFolder}/main.py", subProcess = true }`. Counts
+(each printed nothing before every start): `pgrep -af '[j]etl29-tools/venv/bin/python'` (the adapter, debugpy's launcher, the
+debuggee and the child) and `pgrep -af '[j]etl29-py/proj/'` (the launcher, the debuggee, the child). Both were non-empty in
+steps 1 and 2, so an empty answer later means something.
+
+1. `main.py` open, Ctrl+G 5, Ctrl+F8; `child.py`, Ctrl+G 4, Ctrl+F8; back to `main.py`. Shift+F9: `Debugging py with debugpy`, then
+   the Debug window reads `paused (breakpoint)` with `5▶` and `total = 3` inline, 0.8 to 1.1 s after the key. Frames:
+   `Thread 1: MainThread`, `<module>  main.py:5`; Variables: `Locals` with `total = 3  int`, `i = 2  int`. The log has `dap 1:`
+   for the root (debugpy's adapter; `-> initialize`, `<- response initialize success true`). The counts: the adapter
+   (`python -P -m debugpy.adapter`), the launcher, and the debuggee, which runs as `python -X frozen_modules=off
+   .../debugpy --connect 127.0.0.1:<port> ... /tmp/jetl29-py/proj/main.py` (not as `main.py` itself).
+2. F9: the program starts `child.py`. The log shows, in order, `dap 1: <- request startDebugging`, `dap 1: -> startDebugging`
+   (the reply), `dap 2: -> initialize`, `<- response initialize success true`, `dap 2: -> attach`, `dap 2: <- response attach
+   success true` (0.3 s after the attach), then `dap: execution point /tmp/jetl29-py/proj/child.py:3` (0-based, so line 4).
+   The editor shows `child.py` with `4▶` and `n = 0, i = 0` inline, the title reads `paused (breakpoint)`, Frames:
+   `<module>  child.py:4`, Variables: `i = 0  int`, `n = 0  int`; the Console has `main total=3` and debugpy's own four
+   `Debugger warning: It seems that frozen modules are being used` lines, which come from the child's start. 0.8 s from the
+   key to the stop. The child runs as `python .../debugpy/_vendored/pydevd/pydevd.py --port <port> --ppid <pid of the
+   debuggee> --client 127.0.0.1 ... --file /tmp/jetl29-py/proj/child.py`, and `ss -ltnp` shows the adapter's pid listening
+   on two loopback ports, one of which is that `--port`: the child session was dialled at the adapter's own listener, as the
+   `connect` of the request says (the log does not print the address).
+3. F8: `paused (step)`, the execution point goes to line 3, the loop header (`3▶`, `i = 0`). F9: `paused (breakpoint)`, line 4
+   again with `i = 1`.
+4. Ctrl+F2 while the child is paused: one toast, `Debug session stopped`, for all four captures taken 0.3 s apart. The log
+   shows `dap 2: -> disconnect` (no `terminate`: the child is an attach session), `<- event terminated`, `<- response
+   disconnect success true`; then `dap 1: -> terminate`, `<- event terminated`, `-> disconnect`, both answered success. The
+   child goes first. Both counts print nothing 1.4 s after the key and again at 5 s: no `child.py`, no debuggee, no adapter
+   was left.
+5. Shift+F9, F9 to the child's stop, Ctrl+Q: exit 0 after 0.26 to 0.28 s, empty stderr, both counts empty 0.4 to 0.6 s after
+   the key and at 5 s.
+6. Both marks removed, Shift+F9: nothing stops. The Console shows `main total=3`, `child n=1`, then `child exit 0` 11.6 to 12.0 s
+   after the key; both counts are empty 13.0 to 13.4 s after it and the root's toast is `Debug session ended, exit code 0`.
+   The child's own end gave no toast (the Debug window reads `ended`). The first `dap 2: <- event terminated` comes about
+   10 s after the child started, then `dap 1: <- event exited` and `terminated`.
+7. Negative control: `subProcess = true` removed from the launch table, both marks set, Shift+F9: `5▶`, F9: the log has no
+   `startDebugging` and no `dap 2:` line, no stop in `child.py` within 15 s (the poll for `4▶` timed out), the Console shows
+   `main total=3`, `child n=1`, `child exit 0`, and the root ends with `Debug session ended, exit code 0`. Both counts are
+   empty at the end. The child session therefore comes from the user's `subProcess = true`, not from anything else. Ctrl+Q:
+   exit 0, empty stderr.
+
+Every Ctrl+Q exit was 0 with an empty stderr; a run torn down with `tmux kill-server` instead prints `Failed to show the
+cursor` on stderr, which is not a jetl exit. Captures, logs, notes and exit files: `~/.claude/plans/backlog-run-29-S6-evidence/py80`
+and `py120`. What only unit tests show: a malformed `connect`, the refusal toast for a request that is neither `launch` nor
+`attach`, and a child that arrives while the tree is stopping (`session_tree_*` in `src/app/debug.rs`). Not checked: the
+breakpoint mark flipping between sessions (yman 500) in this run, `runInTerminal` (yman 438), and a child that is a launch
+request.
 
 ### Scenario: forked child under gdb
 
