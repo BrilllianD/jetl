@@ -257,13 +257,16 @@ impl App {
             DialogId::MacroSaveAs => self.finish_macro_save_as(res),
             DialogId::MacroRenamePick(names) => {
                 if let Some(old) = pick(names) {
-                    self.dialog = Some(Dialog::input(
-                        DialogId::MacroRename(old.clone()),
-                        "Rename Macro",
-                        &format!("New name for '{old}':"),
-                        &old,
-                        "Rename",
-                    ));
+                    self.dialog = Some(
+                        Dialog::input(
+                            DialogId::MacroRename(old.clone()),
+                            "Rename Macro",
+                            &format!("New name for '{old}':"),
+                            &old,
+                            "Rename",
+                        )
+                        .selected(),
+                    );
                 }
             }
             DialogId::MacroRename(old) => {
@@ -331,6 +334,7 @@ mod tests {
     use crate::actions::Motion;
     use crate::app::tests::{load, test_app};
     use crate::config::keymap::KeyCombo;
+    use crate::ui::dialog::DialogKind;
     use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 
     const CS: KeyModifiers = KeyModifiers::CONTROL.union(KeyModifiers::SHIFT);
@@ -407,6 +411,15 @@ mod tests {
     /// Let a spawned store task answer, so `bus_has` can tell none was sent.
     async fn idle() {
         tokio::time::sleep(Duration::from_millis(150)).await;
+    }
+
+    /// Type `z` into the open input dialog; what the field then reads.
+    fn typed_z(app: &mut App) -> String {
+        app.handle_key(crossterm::event::KeyEvent::new(crossterm::event::KeyCode::Char('z'), crossterm::event::KeyModifiers::NONE));
+        match app.dialog.as_ref().map(|d| &d.kind) {
+            Some(DialogKind::Input { input, .. }) => input.text.clone(),
+            _ => panic!("no input dialog"),
+        }
     }
 
     fn answer(app: &mut App, res: DialogResult) {
@@ -678,6 +691,7 @@ mod tests {
         assert_eq!(app.dialog.as_ref().map(|d| d.id.clone()), Some(DialogId::MacroRenamePick(vec!["a".into(), "b".into()])));
         answer(&mut app, DialogResult::Choice(0));
         assert_eq!(app.dialog.as_ref().map(|d| d.id.clone()), Some(DialogId::MacroRename("a".into())));
+        assert_eq!(typed_z(&mut app), "z", "the old name is selected, typing replaces it");
         answer(&mut app, DialogResult::Text(" c ".into()));
         settle_macros(&mut app).await;
         assert_eq!(file_names(&app), ["b", "c"]);

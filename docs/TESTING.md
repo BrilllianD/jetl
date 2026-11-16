@@ -1144,7 +1144,7 @@ with `/tmp/tm.sh` as in "Run it", `[lsp]` `enabled = false` and `[ui]` `toolbar 
 5. On line 40, F1, `move bookmark to group`, Enter: the chooser lists `Bookmarks` and
    `New Group…`. Down, Enter, type `API`, Enter. Shift+F11 lists
    `Bookmarks: K docs/notes.md:20 line 20` and `API: 3 docs/notes.md:40 line 40`; Escape.
-6. F1, `rename bookmark group`, Enter, Enter on `API`, Ctrl+A, type `Net`, Enter:
+6. F1, `rename bookmark group`, Enter, Enter on `API`, type `Net`, Enter:
    Shift+F11 now reads `Net: 3 ...`; Escape.
 7. `C-w` closes notes.md; `M-b` `k` reopens it at `Ln 20` with its `K`. `C-w` closes it again; `C-q`.
 8. In the session file under `$H/state/jetl/sessions/` (notes.md is closed, so its marks sit in the
@@ -1155,7 +1155,7 @@ with `/tmp/tm.sh` as in "Run it", `[lsp]` `enabled = false` and `[ui]` `toolbar 
    Shift+F11 still shows `Net: 3 ...` and `Bookmarks: K ...`.
 10. Default group name and order, on a fresh `$H`: with F11 bookmarks on line 20 (default group), line 40 (moved to a new
     group `API`) and line 60 (new group `later`) (Move to Group, New Group…), F1, `rename bookmark group`, Enter: the picker lists
-    `Bookmarks`, `API`, `later`. Enter on `Bookmarks`, Ctrl+A, type `Inbox`, Enter: Shift+F11 rows read
+    `Bookmarks`, `API`, `later`. Enter on `Bookmarks`, type `Inbox`, Enter: Shift+F11 rows read
     `Inbox: ◆ docs/notes.md:20 ...`, `API: ◆ ...:40 ...`, `later: ◆ ...:60 ...`, and its message reads `Go to bookmark (Alt+Shift+Up/Down moves its group):`.
 11. Down, Down (the `later` row), Alt+Shift+Up (`M-S-Up`): the dialog stays open with `later:` before `API:`; type
     `notes`, Down (the `later` row again), Alt+Shift+Down: the filter text `notes` is still shown and `API:` is
@@ -3948,7 +3948,7 @@ Setup as above, `[lsp] enabled = false`, at 120x40 and 80x24, state in `/tmp/jt-
    save as new `Review`. Shift+F12 (Restore Default Layout).
 3. Ctrl+Shift+A, type `switch layout`, Enter: the dialog lists `Default+` and `Review (current)`; pick `Review`:
    Git is back at Right Bottom, Find is Undocked (opening it slides over the editor).
-4. Rename `Review` to `Review2` (View | Rename Layout…): toast `Renamed layout 'Review' to 'Review2'`. Delete `Default+`
+4. Rename `Review` to `Review2` (View | Rename Layout…; the field shows `Review` selected, typing replaces it): toast `Renamed layout 'Review' to 'Review2'`. Delete `Default+`
    (Delete, then confirm): toast `Deleted layout 'Default+'`; the file holds only `Review2`.
 5. In another shell `chmod 555 /tmp/jt-home/state/jetl`. Save as new `Fail`: a warning toast starting `Saving layouts:`,
    no `Saved layout 'Fail'`. Ctrl+Shift+A "switch layout": the dialog lists `Review2 (current)` and no `Fail`; Esc. Delete
@@ -4153,7 +4153,7 @@ Recorded: keymap actions, typed text, bracketed pastes into the editor and the f
 6. Two processes: start another jetl on another root with the same `XDG_STATE_HOME`; save `first` in one and `second` in the other. The file lists both, and Find Action in the first lists `Play macro 'second'` without a restart.
 7. Corrupt store: write `{bad` to the file, start, Save As `z`: a warning starting `macros ` and containing `not valid JSON`, and the file still reads `{bad`.
 8. Restart: Ctrl+Shift+F5 says `No macro recorded yet` (the unnamed macro is not kept); Find Action still lists `Play macro 'bang'`.
-9. Seed `bang` and `dash`. F1, `rename macro`, Enter: picker `Rename Macro`, `Macro to rename:`, rows `bang` and `dash`. Pick `bang`: input `Rename Macro`, `New name for 'bang':`, field `bang`, `Rename`. Clear the field (Ctrl+A), type `dash`, Enter: error toast `A macro named 'dash' already exists`, the file is byte-identical. Rename again, clear the field (Ctrl+A), type `boom`: toast `Renamed macro 'bang' to 'boom'`, the file has `boom` and no `bang`, Find Action `boom` shows `Play macro 'boom'`.
+9. Seed `bang` and `dash`. F1, `rename macro`, Enter: picker `Rename Macro`, `Macro to rename:`, rows `bang` and `dash`. Pick `bang`: input `Rename Macro`, `New name for 'bang':`, field `bang` selected, `Rename`; type `dash`, which replaces it, Enter: error toast `A macro named 'dash' already exists`, the file is byte-identical. Rename again, the field shows `bang` selected; type `boom`, which replaces it: toast `Renamed macro 'bang' to 'boom'`, the file has `boom` and no `bang`, Find Action `boom` shows `Play macro 'boom'`.
 10. F1, `delete macro`, Enter, pick `dash`: dialog `Delete Macro`, `Delete macro 'dash'?`, `Delete` and `Cancel`. Escape leaves the file unchanged; again and `Delete`: toast `Deleted macro 'dash'`, the file holds only `boom`. With no saved macros both actions toast `No saved macros` and open no dialog.
 11. F10, Edit: `Rename Macro…` and `Delete Macro…` follow `Save Macro As…`; they are enabled with no file open (they touch only the app-wide store). At 80x24 say whether the menu scrolls to reach them.
 

@@ -317,7 +317,7 @@ impl App {
         let msg = format!("Rename '{name}' and its usages to:");
         self.lsp.edit.rename_old = name.to_string();
         let button = if self.config.lsp.rename_preview { "Preview" } else { "Refactor" };
-        let mut dialog = Dialog::input(DialogId::LspRename(t), "Rename", &msg, name, button);
+        let mut dialog = Dialog::input(DialogId::LspRename(t), "Rename", &msg, name, button).selected();
         if self.config.lsp.rename_preview {
             dialog = dialog.with_check("Search in comments and strings", self.lsp.edit.rename_in_text);
         }
@@ -370,7 +370,7 @@ impl App {
         } else {
             format!("Rename '{word}' as text to:")
         };
-        self.dialog = Some(Dialog::input(DialogId::TextRename(t), "Rename", &msg, &word, "Preview"));
+        self.dialog = Some(Dialog::input(DialogId::TextRename(t), "Rename", &msg, &word, "Preview").selected());
         self.dispatcher.reset();
     }
 
@@ -1727,6 +1727,9 @@ mod tests {
         let d = app.dialog.take().expect("asked at once");
         assert!(matches!(d.id, DialogId::TextRename(_)));
         assert!(matches!(&d.kind, DialogKind::Input { input, .. } if input.text == "helper"));
+        let mut typed = d.clone();
+        typed.handle_key(KeyEvent::new(KeyCode::Char('z'), KeyModifiers::NONE));
+        assert!(matches!(&typed.kind, DialogKind::Input { input, .. } if input.text == "z"), "the word is selected, typing replaces it");
         app.finish_dialog(d.id, DialogResult::Text(" assist ".into()));
         handle_next(&mut app, |m| matches!(m, AppMsg::FallbackUsages(_))).await;
         assert!(app.layout.is_visible(ToolWindowId::Find) && app.focus.is(PanelId::Find));

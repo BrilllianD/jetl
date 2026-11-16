@@ -505,6 +505,13 @@ impl Dialog {
             list_rect: Rect::default(),
         }
     }
+    /// Select the whole initial text of an input dialog, so typing replaces it; no effect on another kind or on an empty text.
+    pub fn selected(mut self) -> Self {
+        if let DialogKind::Input { input, .. } = &mut self.kind {
+            input.select_all();
+        }
+        self
+    }
     /// Add the check row to an input dialog; no effect on another kind.
     pub fn with_check(mut self, label: &str, on: bool) -> Self {
         if let DialogKind::Input { check, .. } = &mut self.kind {
@@ -1426,6 +1433,33 @@ mod tests {
         assert!(d.handle_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::CONTROL | KeyModifiers::ALT)).is_none());
         assert!(d.handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE)).is_none());
         assert!(matches!(d.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)), Some(DialogResult::Text(t)) if t == "oldx"));
+    }
+
+    #[test]
+    fn selected_builder_selects_the_initial_text() {
+        let theme = Theme::default();
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+        let key = |c| KeyEvent::new(c, KeyModifiers::NONE);
+        let enter = || KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+        let mut d = Dialog::input(DialogId::Info, "T", "", "old", "OK").selected();
+        assert!(d.handle_key(key(KeyCode::Char('x'))).is_none());
+        assert!(matches!(d.handle_key(enter()), Some(DialogResult::Text(t)) if t == "x"));
+
+        let mut d = Dialog::input(DialogId::Info, "T", "", "old", "OK").selected();
+        assert!(matches!(d.handle_key(enter()), Some(DialogResult::Text(t)) if t == "old"));
+
+        let mut d = Dialog::input(DialogId::Info, "T", "", "old", "OK").selected();
+        assert!(d.handle_key(key(KeyCode::Left)).is_none());
+        assert!(d.handle_key(key(KeyCode::Char('x'))).is_none());
+        assert!(matches!(d.handle_key(enter()), Some(DialogResult::Text(t)) if t == "xold"));
+
+        let mut d = Dialog::input(DialogId::Info, "T", "", "", "OK").selected();
+        term.draw(|f| d.render(f, f.area(), &theme)).unwrap();
+        let DialogKind::Input { input, .. } = &d.kind else { panic!() };
+        assert!(input.selected_cells(d.input_rect).is_none());
+
+        let d = Dialog::confirm(DialogId::Info, "T", "m", &["OK"]).selected();
+        assert!(matches!(d.kind, DialogKind::Confirm { .. }));
     }
 
     #[test]

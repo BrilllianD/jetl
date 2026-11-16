@@ -430,7 +430,7 @@ impl ProjectPanel {
             TreeAction::Rename => {
                 let Some(r) = row else { return };
                 let msg = format!("Rename {}:", self.rel(&r.path));
-                let d = Dialog::input(DialogId::TreeRename(r.path.clone()), "Rename", &msg, &r.name, "Rename");
+                let d = Dialog::input(DialogId::TreeRename(r.path.clone()), "Rename", &msg, &r.name, "Rename").selected();
                 cx.effects.push(Effect::Dialog(d));
             }
             TreeAction::Delete => {

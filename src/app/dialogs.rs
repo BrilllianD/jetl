@@ -70,7 +70,8 @@ impl App {
             }
             BranchOp::Rename => {
                 let msg = format!("Rename branch '{name}' to:");
-                self.dialog = Some(Dialog::input(DialogId::RenameBranch { from: name.clone() }, "Rename Branch", &msg, &name, "Rename"));
+                self.dialog =
+                    Some(Dialog::input(DialogId::RenameBranch { from: name.clone() }, "Rename Branch", &msg, &name, "Rename").selected());
             }
             BranchOp::Delete => {
                 let msg = format!("Delete branch '{name}'?");
@@ -259,13 +260,10 @@ impl App {
                 if let Some(old) = groups.get(i) {
                     let shown = old.clone().unwrap_or_else(|| self.editor.default_group().to_string());
                     let message = format!("New name of '{shown}':");
-                    self.dialog = Some(Dialog::input(
-                        DialogId::RenameBookmarkGroup(old.clone()),
-                        "Rename Bookmark Group",
-                        &message,
-                        &shown,
-                        "Rename",
-                    ));
+                    self.dialog = Some(
+                        Dialog::input(DialogId::RenameBookmarkGroup(old.clone()), "Rename Bookmark Group", &message, &shown, "Rename")
+                            .selected(),
+                    );
                 }
             }
             (DialogId::RenameBookmarkGroup(old), DialogResult::Text(t)) => match self.editor.rename_bookmark_group(old.as_deref(), &t) {
@@ -457,5 +455,40 @@ impl App {
             ) => self.finish_worktree_dialog(id, res),
             (id, res) => tracing::debug!("dialog {id:?} -> {res:?} (no handler yet)"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    use super::*;
+    use crate::app::tests::test_app;
+    use crate::ui::dialog::DialogKind;
+
+    /// Type `z` into the open input dialog; what the field then reads.
+    fn typed_z(app: &mut App) -> String {
+        app.handle_key(KeyEvent::new(KeyCode::Char('z'), KeyModifiers::NONE));
+        match app.dialog.as_ref().map(|d| &d.kind) {
+            Some(DialogKind::Input { input, .. }) => input.text.clone(),
+            _ => panic!("no input dialog"),
+        }
+    }
+
+    #[tokio::test]
+    async fn rename_branch_opens_with_the_name_selected() {
+        let (mut app, dir) = test_app("rename-branch-selected");
+        let b = BranchInfo { name: "dev".into(), upstream: None, ahead: 0, behind: 0, current: false, remote: false };
+        app.branch_op(b, BranchOp::Rename);
+        assert_eq!(typed_z(&mut app), "z");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn rename_bookmark_group_opens_with_the_name_selected() {
+        let (mut app, dir) = test_app("rename-group-selected");
+        app.finish_dialog(DialogId::RenameBookmarkGroupPick(vec![None]), DialogResult::Choice(0));
+        assert_eq!(typed_z(&mut app), "z");
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

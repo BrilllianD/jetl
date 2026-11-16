@@ -3827,8 +3827,8 @@ async fn input_dialog_select_all() {
     let mut fx = stable_app("input-dialog-select-all");
     let app = &mut fx.app;
     tree_fixture(app);
+    // The tree Rename opens with the name selected (yman 491); `dialog.rs` tests Ctrl+A.
     tree(app, crate::actions::TreeAction::Rename);
-    app.handle_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::CONTROL));
     let term = draw_app(app, 80, 24);
     let area = app.dialog.as_ref().unwrap().rect();
     let marks = [Mark::bg('S', "selection", app.theme.selection_bg)];

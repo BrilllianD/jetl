@@ -145,13 +145,16 @@ impl App {
             }
             DialogId::LayoutRenamePick(names) => {
                 if let Some(old) = pick(names) {
-                    self.dialog = Some(Dialog::input(
-                        DialogId::LayoutRename(old.clone()),
-                        "Rename Layout",
-                        &format!("New name for '{old}':"),
-                        &old,
-                        "Rename",
-                    ));
+                    self.dialog = Some(
+                        Dialog::input(
+                            DialogId::LayoutRename(old.clone()),
+                            "Rename Layout",
+                            &format!("New name for '{old}':"),
+                            &old,
+                            "Rename",
+                        )
+                        .selected(),
+                    );
                 }
             }
             DialogId::LayoutRename(old) => {
@@ -201,6 +204,7 @@ mod tests {
     use super::*;
     use crate::actions::{Action, AppAction};
     use crate::app::tests::test_app;
+    use crate::ui::dialog::DialogKind;
     use crate::ui::focus::{Dock, Side, ToolWindowId};
     use crate::ui::layout::ViewMode;
 
@@ -213,6 +217,15 @@ mod tests {
             if layouts {
                 return;
             }
+        }
+    }
+
+    /// Type `z` into the open input dialog; what the field then reads.
+    fn typed_z(app: &mut App) -> String {
+        app.handle_key(crossterm::event::KeyEvent::new(crossterm::event::KeyCode::Char('z'), crossterm::event::KeyModifiers::NONE));
+        match app.dialog.as_ref().map(|d| &d.kind) {
+            Some(DialogKind::Input { input, .. }) => input.text.clone(),
+            _ => panic!("no input dialog"),
         }
     }
 
@@ -292,6 +305,7 @@ mod tests {
         assert_eq!(app.dialog.as_ref().unwrap().id, DialogId::LayoutRenamePick(vec!["A".into(), "B".into()]));
         answer(&mut app, DialogResult::Choice(0));
         assert_eq!(app.dialog.as_ref().unwrap().id, DialogId::LayoutRename("A".into()));
+        assert_eq!(typed_z(&mut app), "z", "the old name is selected, typing replaces it");
         answer(&mut app, DialogResult::Text("B".into()));
         assert!(last_warning(&app).is_some_and(|w| w.contains("already exists")));
         assert_eq!(names(&app), ["A", "B"]);
