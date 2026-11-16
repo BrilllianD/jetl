@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-11-16
+
 ### Added
 
 - Built-in `dlv` debug adapter: Go debugging with delve (`dlv dap --client-addr=unix:${socket}`, language `go`, launch `mode = "debug"`, `outputMode = "remote"`); install with `go install github.com/go-delve/delve/cmd/dlv@v1.27.2` or Arch `delve`; tried with delve 1.27.2 (yman 436).
@@ -885,7 +887,8 @@ First release.
   for Phase 11).
 - No 3-pane conflict resolver; conflicted files show as `U` and are resolved in the editor.
 
-[Unreleased]: https://bitbucket.org/BrilllianD/jetl-ide/branches/compare/HEAD..v0.11.0
+[Unreleased]: https://bitbucket.org/BrilllianD/jetl-ide/branches/compare/HEAD..v0.12.0
+[0.12.0]: https://bitbucket.org/BrilllianD/jetl-ide/src/v0.12.0/
 [0.11.0]: https://bitbucket.org/BrilllianD/jetl-ide/src/v0.11.0/
 [0.10.0]: https://bitbucket.org/BrilllianD/jetl-ide/src/v0.10.0/
 [0.9.0]: https://bitbucket.org/BrilllianD/jetl-ide/src/v0.9.0/
