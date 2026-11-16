@@ -16,7 +16,9 @@ use super::App;
 use super::msg::GotoTarget;
 use crate::actions::{Action, DebugAction, PaletteKind};
 use crate::dap::build::{Artifact, BuildTags, drive_build};
-use crate::dap::client::{DapClient, ListenAddr, SHUTDOWN_LIMIT, accept_conn, dial_conn, listen_local, parse_address, parse_listening};
+use crate::dap::client::{
+    DapClient, DialAddr, ListenAddr, SHUTDOWN_LIMIT, accept_conn, dial_conn, listen_local, parse_address, parse_listening,
+};
 use crate::dap::config::{
     AdapterConfig, DebugBlock, DebugConfig, LaunchVars, PICK_PROCESS, SOCKET_VAR, StartRequest, Transport, choose_adapter, default_block,
     fill_artifact, fill_socket, load_debug_blocks, needs_artifact, process_env, resolve_build, resolve_launch, test_block,
@@ -169,9 +171,38 @@ pub(super) struct Live {
     /// The resume asked for is an instruction step; `instruction_step` takes it once the step is sent (`Running`).
     pub(super) instruction_wanted: bool,
     /// The address a `listen` adapter was dialed at, set once the dial succeeded; `None` for any other transport.
-    // Read by child sessions (yman 437, Slice 4).
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// A child holds a clone of its root's.
     pub(super) listen: Option<ListenAddr>,
+    /// The session that asked for this one with `startDebugging`; `None` for the root.
+    pub(super) parent: Option<SessionId>,
+    /// What the session list calls it: the run configuration's name for the root, the child's `configuration.name`.
+    pub(super) name: String,
+    /// The last stop, shown again when the session is selected; cleared by `Running`.
+    pub(super) last_stop: Option<StoppedEvent>,
+}
+
+/// One row of the session tree.
+#[derive(Debug, Clone, PartialEq)]
+// Read by the session chooser (yman 437, Slice 7).
+#[cfg_attr(not(test), allow(dead_code))]
+pub(super) struct SessionRow {
+    pub(super) id: SessionId,
+    pub(super) depth: usize,
+    pub(super) name: String,
+    pub(super) phase: Phase,
+    pub(super) selected: bool,
+}
+
+/// Where a child session dials: the request's `connect` `{host, port}` (debugpy) when well formed, else the address the
+/// root's `listen` adapter was dialed at (js-debug), else nowhere. A malformed `connect` counts as absent.
+fn child_address(configuration: &Value, listen: Option<&ListenAddr>) -> Option<DialAddr> {
+    let connect = &configuration["connect"];
+    let host = connect["host"].as_str().filter(|h| !h.is_empty());
+    let port = connect["port"].as_u64().filter(|p| (1..=65535).contains(p));
+    if let (Some(host), Some(port)) = (host, port) {
+        return Some(DialAddr::Tcp(if host.contains(':') { format!("[{host}]:{port}") } else { format!("{host}:{port}") }));
+    }
+    listen.and_then(|l| l.get().cloned())
 }
 
 /// The adapter's `VmRSS` at which one Warn is raised: gdb passes it under a program that floods its output.
@@ -348,7 +379,10 @@ fn shown_value(value: &str, reference: i64) -> Option<String> {
 
 #[derive(Default)]
 pub struct DebugState {
+    /// The selected session; the readers of the one session work on it.
     session: Option<Live>,
+    /// The rest of the session tree, ascending id.
+    parked: Vec<Live>,
     /// The key of the inline values now in a buffer.
     inline: Option<InlineKey>,
     /// The members of `this` for the inline values.
@@ -426,20 +460,75 @@ impl DebugState {
         }
     }
 
-    /// Stops the live session gracefully and returns what to wait for. `DapClient::shutdown` sends its own `Stop`.
+    /// Every live session of the tree: the selected one, then the parked ones.
+    pub(super) fn lives(&self) -> impl Iterator<Item = &Live> {
+        self.session.iter().chain(self.parked.iter())
+    }
+
+    pub(super) fn live(&self, id: SessionId) -> Option<&Live> {
+        self.lives().find(|l| l.id == id)
+    }
+
+    /// Takes the whole tree, deepest first, a higher id first among equals, the root last.
+    fn take_tree(&mut self) -> Vec<Live> {
+        let all: Vec<Live> = self.session.take().into_iter().chain(std::mem::take(&mut self.parked)).collect();
+        let depth = |l: &Live| {
+            let (mut d, mut at) = (0, l.parent);
+            while let Some(p) = at {
+                d += 1;
+                at = all.iter().find(|x| x.id == p).and_then(|x| x.parent);
+            }
+            d
+        };
+        let mut keyed: Vec<(usize, Live)> = Vec::new();
+        let depths: Vec<usize> = all.iter().map(depth).collect();
+        for (d, l) in depths.into_iter().zip(all) {
+            keyed.push((d, l));
+        }
+        keyed.sort_by_key(|(d, l)| (std::cmp::Reverse(*d), std::cmp::Reverse(l.id.0)));
+        keyed.into_iter().map(|(_, l)| l).collect()
+    }
+
+    /// The tree in pre-order by id.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(super) fn tree(&self) -> Vec<SessionRow> {
+        let mut all: Vec<&Live> = self.lives().collect();
+        all.sort_by_key(|l| l.id.0);
+        let mut rows = Vec::new();
+        let selected = self.session.as_ref().map(|l| l.id);
+        let mut stack: Vec<(&Live, usize)> =
+            all.iter().filter(|l| l.parent.is_none_or(|p| !all.iter().any(|x| x.id == p))).map(|l| (*l, 0)).rev().collect();
+        while let Some((l, depth)) = stack.pop() {
+            rows.push(SessionRow { id: l.id, depth, name: l.name.clone(), phase: l.phase, selected: Some(l.id) == selected });
+            stack.extend(all.iter().filter(|c| c.parent == Some(l.id)).map(|c| (*c, depth + 1)).rev());
+        }
+        rows
+    }
+
+    /// Stops the tree gracefully and returns what to wait for. `DapClient::shutdown` sends its own `Stop`.
     fn retire(&mut self) -> Option<JoinHandle<()>> {
         // Dropping the build kills its process group.
         self.building = None;
         self.choice = None;
+        let clients: Vec<DapClient> = self.take_tree().into_iter().map(|l| l.client).collect();
+        if !clients.is_empty() {
+            self.retire_clients(clients);
+        }
+        self.retiring.take()
+    }
+
+    /// Ends `clients` in order, after what is already retiring: each `shutdown` sends its `Stop` when it is called, so a
+    /// parent's goes after its child ended.
+    fn retire_clients(&mut self, clients: Vec<DapClient>) {
         let before = self.retiring.take();
-        let Some(live) = self.session.take() else { return before };
-        let stop = live.client.shutdown();
-        Some(tokio::spawn(async move {
+        self.retiring = Some(tokio::spawn(async move {
             if let Some(b) = before {
                 let _ = b.await;
             }
-            stop.await;
-        }))
+            for c in clients {
+                c.shutdown().await;
+            }
+        }));
     }
 
     /// A build step runs, or its executables wait for a choice.
@@ -1412,6 +1501,9 @@ impl App {
             instruction_step: false,
             instruction_wanted: false,
             listen,
+            parent: None,
+            name: p.name.clone(),
+            last_stop: None,
         });
         self.notify(Level::Info, format!("Debugging {} with {}", p.name, p.adapter.name));
         if let Some(c) = lost_cwd {
@@ -1712,9 +1804,16 @@ impl App {
     }
 
     pub(super) fn dap_msg(&mut self, m: DapMsg) {
-        let current = m.generation == self.workspace.generation && self.debug.session.as_ref().is_some_and(|l| l.id == m.session);
-        if !current {
+        if m.generation != self.workspace.generation || self.debug.live(m.session).is_none() {
             tracing::debug!("dropping a message of an old debug session");
+            return;
+        }
+        if self.debug.session.as_ref().is_none_or(|l| l.id != m.session) {
+            // A parked session: only its request for a child is handled here.
+            match m.body {
+                DapBody::StartDebugging { request, configuration } => self.debug_start_child(m.session, request, configuration),
+                other => tracing::debug!("dropping a message of a parked debug session: {other:?}"),
+            }
             return;
         }
         match m.body {
@@ -1746,9 +1845,7 @@ impl App {
             DapBody::Stopped { epoch, event } => self.debug_stopped(epoch, event),
             DapBody::Running { epoch } => self.debug_running(epoch),
             DapBody::Response { tag, result } => self.debug_response(tag, result),
-            DapBody::StartDebugging { request, .. } => {
-                tracing::warn!("the adapter asked for a child {request:?} session; child sessions are not started yet");
-            }
+            DapBody::StartDebugging { request, configuration } => self.debug_start_child(m.session, request, configuration),
             DapBody::Ended { reason } => self.debug_ended(reason),
             DapBody::Breakpoints { source, requested, result } => self.debug_breakpoints_answered(&source, &requested, &result),
             DapBody::BreakpointChanged(e) => self.debug_breakpoint_changed(&e),
@@ -1867,6 +1964,7 @@ impl App {
         live.epoch = epoch;
         live.thread = event.thread_id;
         live.stop_seq = stop_seq;
+        live.last_stop = Some(event.clone());
         // The stack first: the selector's list is the lesser answer. With no thread, the `threads` answer asks the stack.
         if let Some(t) = event.thread_id {
             self.debug_ask_stack(epoch, t);
@@ -1925,7 +2023,13 @@ impl App {
         if let Some(live) = self.debug.session.as_mut() {
             live.epoch = epoch;
             live.instruction_step = live.instruction_wanted;
+            live.last_stop = None;
         }
+        self.debug_clear_views();
+    }
+
+    /// The Frames, Variables and Disassembly views show no stop: a resume, or another session's turn.
+    fn debug_clear_views(&mut self) {
         self.debug.view = None;
         self.debug_panel.set_reason(None);
         self.editor.set_execution_point(None);
@@ -1933,6 +2037,116 @@ impl App {
         self.editor.set_selected_frame(None);
         self.debug.inline_extra = InlineExtra::default();
         self.debug_sync_inline_values();
+    }
+
+    /// Makes the parked session `id` the selected one and shows its stop again, if it is suspended. No-op for an unknown or
+    /// the selected id.
+    pub(super) fn debug_select_session(&mut self, id: SessionId) {
+        if !self.debug_swap_in(id) {
+            return;
+        }
+        let shown =
+            self.debug.session.as_ref().filter(|l| l.phase == Phase::Suspended).and_then(|l| l.last_stop.clone().map(|e| (l.epoch, e)));
+        if let Some((epoch, event)) = shown {
+            self.debug_stopped(epoch, event);
+        }
+    }
+
+    /// Swaps the selected session with the parked `id` and resets the views; `false` when there is no such parked session.
+    fn debug_swap_in(&mut self, id: SessionId) -> bool {
+        let Some(i) = self.debug.parked.iter().position(|l| l.id == id) else { return false };
+        let Some(selected) = self.debug.session.as_mut() else { return false };
+        std::mem::swap(selected, &mut self.debug.parked[i]);
+        self.debug.parked.sort_by_key(|l| l.id.0);
+        self.debug_clear_views();
+        true
+    }
+
+    /// `parent` asked for a child session: dials it and adds it to the tree, selected unless the selected one is suspended.
+    fn debug_start_child(&mut self, parent: SessionId, request: StartRequest, configuration: Value) {
+        let generation = self.workspace.generation;
+        let Some(p) = self.debug.live(parent) else { return };
+        let (adapter, not_started, gdb_wire, trusted_paging) = (p.adapter.clone(), p.not_started.clone(), p.gdb_wire, p.trusted_paging);
+        let (console, gate, listen) = (p.console.clone(), p.gate.clone(), p.listen.clone());
+        let Some(addr) = child_address(&configuration, listen.as_ref()) else {
+            return self.notify(
+                Level::Error,
+                format!("Debug adapter '{adapter}' asked for a child session, but jetl does not reach it over a socket"),
+            );
+        };
+        let id = self.debug.new_session_id();
+        let wait = self.debug.connect_wait.unwrap_or(INIT_TIMEOUT);
+        let tx = self.bus_tx.clone();
+        let conn: std::io::Result<Conn> = match &mut self.debug.connector {
+            Connector::Process => {
+                let (address, rx) = tokio::sync::oneshot::channel();
+                let _ = address.send(addr);
+                let name = adapter.clone();
+                Ok(dial_conn(rx, None, wait, ListenAddr::default(), move |t| {
+                    let body = DapBody::Error(format!("Debug adapter '{name}' {t}"));
+                    let _ = tx.send(AppMsg::Dap(DapMsg { generation, session: id, body }));
+                }))
+            }
+            #[cfg(test)]
+            Connector::Fake(connect) => connect(),
+        };
+        let conn = match conn {
+            Ok(c) => c,
+            Err(e) => {
+                return self.notify(Level::Error, format!("Debug adapter '{adapter}' could not start a child session: {e}"));
+            }
+        };
+        let sent = wire_breakpoints(&self.editor.all_breakpoints(), gdb_wire);
+        let open = open_sources(&self.editor, &sent);
+        let breakpoints = sent
+            .iter()
+            .map(|(p, v)| (p.clone(), SourceBreakpoints { breakpoints: v.clone(), modified: source_modified(&self.editor, p) }))
+            .collect();
+        let exception_filters = self.debug.exception_filters.get(&adapter).map(|v| filter_choices(v)).unwrap_or_default();
+        let name = configuration["name"].as_str().filter(|n| !n.is_empty()).map_or_else(|| format!("Session {}", id.0), String::from);
+        let spec =
+            SessionSpec { id, generation, adapter_id: adapter.clone(), request, launch: configuration, breakpoints, exception_filters };
+        let tx = self.bus_tx.clone();
+        let emit_gate = gate.clone();
+        let client = DapClient::start(spec, conn, move |m| {
+            forward_output(&emit_gate, m, |m| {
+                let _ = tx.send(AppMsg::Dap(m));
+            });
+        });
+        self.debug.parked.push(Live {
+            id,
+            adapter,
+            request,
+            not_started,
+            client,
+            phase: Phase::Initializing,
+            exit_code: None,
+            stop_requested: false,
+            early: BTreeMap::new(),
+            gdb_wire,
+            told_unplaced: false,
+            start_unproven: false,
+            sent,
+            open,
+            epoch: 0,
+            thread: None,
+            stop_seq: 0,
+            console,
+            gate,
+            trusted_paging,
+            run_to: None,
+            run_to_quiet: None,
+            mem: MemWatch::default(),
+            instruction_step: false,
+            instruction_wanted: false,
+            listen,
+            parent: Some(parent),
+            name,
+            last_stop: None,
+        });
+        if !self.debug.suspended() {
+            self.debug_select_session(id);
+        }
     }
 
     /// An answer to `threads` or `stackTrace`. No epoch check here: the machine drops an answer older than its
@@ -2839,6 +3053,11 @@ pub(crate) mod tests {
         while !done(app) {
             handle_next(app, |m| matches!(m, AppMsg::Dap(_) | AppMsg::DebugReady { .. } | AppMsg::DebugBuilt { .. })).await;
         }
+    }
+
+    /// Waits for `f` at most 10 s; panics `"{what} within 10 s"` so a hang fails the test.
+    pub(crate) async fn within<T>(what: &str, f: impl Future<Output = T>) -> T {
+        tokio::time::timeout(Duration::from_secs(10), f).await.unwrap_or_else(|_| panic!("{what} within 10 s"))
     }
 
     /// Like `dap_until`, and the Console thread's batches are handled too.
@@ -11661,6 +11880,256 @@ pub(crate) mod tests {
         app.perform(Action::Debug(DebugAction::ShowDisassembly));
         assert!(app.focus.is(PanelId::Debug));
         assert_eq!(app.debug_panel.tab(), DebugTab::Disassembly);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ---- the session tree (yman 437) ----
+
+    /// The root's `listen` as a resolved address, for Fake adapters that have none.
+    fn fake_listen(app: &mut App) {
+        let addr: ListenAddr = Arc::new(std::sync::OnceLock::from(DialAddr::Tcp("127.0.0.1:9".into())));
+        app.debug.session.as_mut().unwrap().listen = Some(addr);
+    }
+
+    /// Each fake answers a stop as `cooperate` does, then waits for the client to close; resolves when all have.
+    fn cooperate_all(fakes: Vec<FakeAdapter>) -> JoinHandle<()> {
+        let tasks: Vec<JoinHandle<()>> = fakes
+            .into_iter()
+            .map(|mut f| {
+                tokio::spawn(async move {
+                    cooperate(&mut f).await;
+                    f.closed().await;
+                })
+            })
+            .collect();
+        tokio::spawn(async move {
+            for t in tasks {
+                t.await.expect("a fake cooperated");
+            }
+        })
+    }
+
+    /// (id, depth, name, selected) of every row.
+    fn tree_rows(app: &App) -> Vec<(u64, usize, String, bool)> {
+        app.debug.tree().into_iter().map(|r| (r.id.0, r.depth, r.name, r.selected)).collect()
+    }
+
+    fn selected_id(app: &App) -> u64 {
+        app.debug.session.as_ref().unwrap().id.0
+    }
+
+    /// `parent` asks for a launch child with `configuration`; returns the child's adapter once the App has added it.
+    async fn child_of(
+        app: &mut App,
+        fakes: &mut UnboundedReceiver<FakeAdapter>,
+        parent: &FakeAdapter,
+        configuration: Value,
+    ) -> FakeAdapter {
+        let want = app.debug.tree().len() + 1;
+        parent.request("startDebugging", json!({"request": "launch", "configuration": configuration}));
+        within("the child is in the tree", dap_until(app, |a| a.debug.tree().len() == want)).await;
+        within("the child's adapter", fakes.recv()).await.expect("a child adapter")
+    }
+
+    async fn accepted(listener: &tokio::net::TcpListener) -> tokio::net::TcpStream {
+        within("accept", listener.accept()).await.expect("an accepted connection").0
+    }
+
+    #[test]
+    fn session_tree_child_address_rule() {
+        let listen: ListenAddr = Arc::new(std::sync::OnceLock::from(DialAddr::Tcp("10.0.0.1:1".into())));
+        let unresolved: ListenAddr = ListenAddr::default();
+        let tcp = |s: &str| Some(DialAddr::Tcp(s.into()));
+        let connect = |host: Value, port: Value| json!({"connect": {"host": host, "port": port}});
+        assert_eq!(child_address(&connect(json!("127.0.0.1"), json!(5678)), Some(&listen)), tcp("127.0.0.1:5678"));
+        assert_eq!(child_address(&connect(json!("::1"), json!(1)), Some(&listen)), tcp("[::1]:1"));
+        assert_eq!(child_address(&connect(json!("h"), json!(65535)), None), tcp("h:65535"));
+        for bad in [
+            connect(json!("127.0.0.1"), json!(0)),
+            connect(json!("127.0.0.1"), json!(70000)),
+            connect(json!("127.0.0.1"), json!("x")),
+            connect(json!(""), json!(5678)),
+            connect(json!(7), json!(5678)),
+            json!({"connect": "x"}),
+            json!({"connect": {"host": "127.0.0.1"}}),
+            json!({}),
+            Value::Null,
+        ] {
+            assert_eq!(child_address(&bad, Some(&listen)), tcp("10.0.0.1:1"), "{bad}");
+            assert_eq!(child_address(&bad, Some(&unresolved)), None, "{bad}");
+            assert_eq!(child_address(&bad, None), None, "{bad}");
+        }
+    }
+
+    /// Stops the tree, with `done` answering the adapters' stops, and checks that the root's group is gone.
+    async fn end_tree(app: &mut App, done: JoinHandle<()>, pid: u32) {
+        let retiring = app.debug.retire().expect("a tree to retire");
+        within("the retire", retiring).await.expect("the retire task");
+        within("the fakes", done).await.expect("the fakes task");
+        assert!(group_gone(pid).await, "the adapter's group is still there");
+    }
+
+    #[tokio::test]
+    async fn session_tree_a_listen_root_dials_its_children_at_its_address() {
+        let (mut app, dir) = test_app("tree-listen");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let script = "echo \"Debug server listening at 127.0.0.1:$1\"; exec sleep 30";
+        let command = ["sh", "-c", script, "sh", listener.local_addr().unwrap().port().to_string().as_str()].map(String::from).to_vec();
+        listen_adapter(&mut app, command, None);
+        shift_f9(&mut app);
+        handle_next(&mut app, |m| matches!(m, AppMsg::DebugReady { .. })).await;
+        let (pid, root_id) = {
+            let l = app.debug.session.as_ref().unwrap();
+            (l.client.pid().expect("a process group"), l.id.0)
+        };
+        let mut root = fake::over_stream(accepted(&listener).await, caps(), Order::InitializedFirst);
+        within("the root's start", async { while root.next().await["command"] != "configurationDone" {} }).await;
+        within("root running", dap_until(&mut app, |a| a.debug.phase() == Some(Phase::Running))).await;
+
+        let main = json!({"type": "pwa-node", "name": "main.js [1]", "__pendingTargetId": "a"});
+        let seq = root.request("startDebugging", json!({"request": "launch", "configuration": main}));
+        let answer = within("the answer", root.response_to(seq)).await;
+        assert_eq!(answer["success"], json!(true));
+        within("the child", dap_until(&mut app, |a| a.debug.tree().len() == 2)).await;
+        let mut child = fake::over_stream(accepted(&listener).await, caps(), Order::InitializedFirst);
+        let init = within("child initialize", child.recv("initialize")).await;
+        assert_eq!(init["arguments"]["adapterID"], json!("lis"));
+        assert_eq!(init["arguments"]["supportsStartDebuggingRequest"], json!(true));
+        assert_eq!(within("child launch", child.recv("launch")).await["arguments"], main);
+        within("the child's start", child.recv("configurationDone")).await;
+        assert_eq!(selected_id(&app), root_id + 1);
+        assert_eq!(app.debug.session.as_ref().unwrap().parent, Some(SessionId(root_id)));
+
+        let sub = json!({"type": "pwa-node", "name": "child.js [2]"});
+        child.request("startDebugging", json!({"request": "launch", "configuration": sub}));
+        within("the grandchild", dap_until(&mut app, |a| a.debug.tree().len() == 3)).await;
+        let mut grandchild = fake::over_stream(accepted(&listener).await, caps(), Order::InitializedFirst);
+        assert_eq!(within("grandchild launch", grandchild.recv("launch")).await["arguments"], sub);
+        within("the grandchild's start", grandchild.recv("configurationDone")).await;
+        assert_eq!(selected_id(&app), root_id + 2);
+        let name = |s: &str| s.to_string();
+        assert_eq!(
+            tree_rows(&app),
+            vec![
+                (root_id, 0, name("demo"), false),
+                (root_id + 1, 1, name("main.js [1]"), false),
+                (root_id + 2, 2, name("child.js [2]"), true),
+            ]
+        );
+        end_tree(&mut app, cooperate_all(vec![grandchild, child, root]), pid).await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn session_tree_a_connect_child_dials_its_own_address() {
+        let (mut app, dir) = test_app("tree-connect");
+        let path = dir.join("l.sock");
+        let root_listener = tokio::net::UnixListener::bind(&path).unwrap();
+        let script = "echo \"Listening for: unix-connect://$1\" >&2; exec sleep 30";
+        let command = ["sh", "-c", script, "sh", path.to_str().unwrap()].map(String::from).to_vec();
+        listen_adapter(&mut app, command, None);
+        shift_f9(&mut app);
+        handle_next(&mut app, |m| matches!(m, AppMsg::DebugReady { .. })).await;
+        let pid = app.debug.session.as_ref().unwrap().client.pid().expect("a process group");
+        let (stream, _) = within("the root's accept", root_listener.accept()).await.unwrap();
+        let mut root = fake::over_stream(stream, caps(), Order::InitializedFirst);
+        within("the root's start", async { while root.next().await["command"] != "configurationDone" {} }).await;
+        within("root running", dap_until(&mut app, |a| a.debug.phase() == Some(Phase::Running))).await;
+
+        let own = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = own.local_addr().unwrap().port();
+        let configuration = json!({"name": "Subprocess 7", "connect": {"host": "127.0.0.1", "port": port}});
+        root.request("startDebugging", json!({"request": "attach", "configuration": configuration}));
+        within("the child", dap_until(&mut app, |a| a.debug.tree().len() == 2)).await;
+        let mut child = fake::over_stream(accepted(&own).await, caps(), Order::InitializedFirst);
+        assert!(tokio::time::timeout(Duration::from_millis(300), root_listener.accept()).await.is_err(), "the root's address was dialed");
+        assert_eq!(tree_rows(&app)[1].2, "Subprocess 7");
+        assert_eq!(app.debug.session.as_ref().unwrap().request, StartRequest::Attach);
+        assert_eq!(within("child attach", child.recv("attach")).await["arguments"], configuration);
+        within("the child's start", child.recv("configurationDone")).await;
+        // An attach is detached: its adapter gets `disconnect` and no `terminate`.
+        let detached = tokio::spawn(async move {
+            let disconnect = child.recv("disconnect").await;
+            child.respond(&disconnect, Value::Null);
+            child.closed().await;
+        });
+        let rooted = cooperate_all(vec![root]);
+        let done = tokio::spawn(async move {
+            detached.await.expect("the attach child");
+            rooted.await.expect("the root");
+        });
+        end_tree(&mut app, done, pid).await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn session_tree_a_child_with_no_address_is_refused() {
+        let (mut app, dir, mut fakes, root) = live("tree-no-address", Order::LaunchDeferred).await;
+        root.request("startDebugging", json!({"request": "launch", "configuration": {"name": "x"}}));
+        let text = "Debug adapter 'fake' asked for a child session, but jetl does not reach it over a socket";
+        within("the toast", dap_until(&mut app, |a| texts(a).iter().any(|t| t == text))).await;
+        assert_eq!(last(&app), (Level::Error, text.to_string()));
+        assert!(tokio::time::timeout(Duration::from_millis(300), fakes.recv()).await.is_err(), "an adapter was connected");
+        assert_eq!(tree_rows(&app).len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn session_tree_a_child_takes_the_marks_and_the_console() {
+        let (mut app, dir, mut fakes, root) = live("tree-marks", Order::LaunchDeferred).await;
+        fake_listen(&mut app);
+        let a = six(&mut app);
+        toggle(&mut app, &a, 2);
+        let mut child = child_of(&mut app, &mut fakes, &root, json!({"type": "x"})).await;
+        let set = within("the child's breakpoints", child.recv("setBreakpoints")).await;
+        assert_eq!(lines(&set), vec![3]);
+        assert_eq!(source(&set), a.to_string_lossy());
+        let id = selected_id(&app);
+        assert_eq!(tree_rows(&app)[1].2, format!("Session {id}"));
+        output(&child, "stdout", "hello\n");
+        within("the child's output", console_until(&mut app, |x| console(x).contains(&"hello".to_string()))).await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A root stopped at line 3 of the six-line source, then a child asked for: (app, dir, fakes, root, child, source).
+    async fn stopped_root_with_a_child(name: &str) -> (App, PathBuf, UnboundedReceiver<FakeAdapter>, FakeAdapter, FakeAdapter, PathBuf) {
+        let (mut app, dir, mut fakes, mut root) = live(name, Order::LaunchDeferred).await;
+        fake_listen(&mut app);
+        let a = six(&mut app);
+        within("the stop", stop_at(&mut app, &mut root, 7, &a, 3)).await;
+        within("suspended", dap_until(&mut app, |x| x.debug.suspended())).await;
+        let child = child_of(&mut app, &mut fakes, &root, json!({"name": "kid"})).await;
+        (app, dir, fakes, root, child, a)
+    }
+
+    #[tokio::test]
+    async fn session_tree_a_suspended_selection_keeps_it() {
+        let (app, dir, _fakes, _root, _child, a) = stopped_root_with_a_child("tree-suspended").await;
+        let r = tree_rows(&app);
+        assert_eq!(r.len(), 2);
+        assert!(r[0].3 && !r[1].3, "{r:?}");
+        assert_eq!(app.debug.parked.len(), 1);
+        assert_eq!(point(&app), Some((a, 2)), "the stop is still shown");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn session_tree_select_swaps_and_shows_the_stop_again() {
+        let (mut app, dir, _fakes, mut root, _child, _a) = stopped_root_with_a_child("tree-select").await;
+        let (root_id, child_id) = (tree_rows(&app)[0].0, tree_rows(&app)[1].0);
+        app.debug_select_session(SessionId(child_id));
+        assert_eq!(selected_id(&app), child_id);
+        assert_eq!(point(&app), None, "the child has no stop to show");
+        let before = tree_rows(&app);
+        app.debug_select_session(SessionId(child_id));
+        app.debug_select_session(SessionId(999));
+        assert_eq!(tree_rows(&app), before, "the selected and an unknown id change nothing");
+        app.debug_select_session(SessionId(root_id));
+        assert_eq!(selected_id(&app), root_id);
+        let req = within("the stack of the stop again", root.recv("stackTrace")).await;
+        assert_eq!(req["arguments"]["threadId"], json!(7));
+        assert_eq!(app.debug.parked.len(), 1);
+        assert!(app.debug.session.as_ref().unwrap().last_stop.is_some());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
