@@ -565,12 +565,18 @@ impl DebugState {
     }
 
     /// Ends `clients` in order, after what is already retiring: each `shutdown` sends its `Stop` when it is called, so a
-    /// parent's goes after its child ended.
+    /// parent's goes after its child ended. The first (deepest) client's `Stop` goes out here, not after what was
+    /// retiring before, so a slow earlier tree never delays it.
     fn retire_clients(&mut self, clients: Vec<DapClient>) {
         let before = self.retiring.take();
+        let mut clients = clients.into_iter();
+        let first = clients.next().map(DapClient::shutdown);
         self.retiring = Some(tokio::spawn(async move {
             if let Some(b) = before {
                 let _ = b.await;
+            }
+            if let Some(f) = first {
+                f.await;
             }
             for c in clients {
                 c.shutdown().await;
@@ -12404,6 +12410,19 @@ pub(crate) mod tests {
     async fn session_tree_stop_ends_the_tree_deepest_first() {
         stop_goes_deepest_first("tree-stop-leaf", false).await;
         stop_goes_deepest_first("tree-stop-root", true).await;
+    }
+
+    /// A tree retired behind a slow earlier one still gets its first `Stop` at once; the parents wait for their child.
+    #[tokio::test]
+    async fn session_tree_retire_sends_the_deepest_stop_before_an_earlier_retire_ends() {
+        let (mut app, dir, mut root, mut child, mut grandchild, _fakes) = three_levels("tree-retire-slow").await;
+        app.debug.retiring = Some(tokio::spawn(std::future::pending::<()>()));
+        let retiring = app.debug.retire().expect("a tree to retire");
+        within("the grandchild's stop", grandchild.recv("terminate")).await;
+        no_terminate(&mut child, "the child").await;
+        no_terminate(&mut root, "the root").await;
+        retiring.abort();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
