@@ -451,8 +451,9 @@ first one found on `PATH` is the default for a language:
 | `gdb` | `gdb -q -i=dap` | c, cpp, rust | none |
 | `debugpy` | `python3 -P -m debugpy.adapter` | python | `console = "internalConsole"`, `subProcess = false` |
 | `dlv` | `dlv dap --client-addr=unix:${socket}` (transport `client-addr`) | go | `mode = "debug"`, `outputMode = "remote"` |
+| `js-debug` | `js-debug-adapter 0 127.0.0.1` (transport `listen`) | javascript, typescript, tsx | `type = "pwa-node"`, `console = "internalConsole"` |
 
-Only `gdb` and `dlv` (delve 1.27.2, Go 1.27.3) have been tried here; the launch arguments of the other three come from reading their sources. `jetl --doctor` and Settings > Dependencies show
+Only `gdb` and `dlv` (delve 1.27.2, Go 1.27.3) have been tried here; the launch arguments of the other four come from reading their sources. `jetl --doctor` and Settings > Dependencies show
 which are found; debugpy's row checks `python3` only, since checking the
 module would run a process.
 
@@ -469,6 +470,30 @@ launch = { program = "${workspaceFolder}" }
 delve's own keys; `mode = "test"` has not been tried. delve builds in the
 project root, so a `go.mod` elsewhere needs delve's `dlvCwd`. The built-in
 `outputMode = "remote"` brings the program's output to the Console.
+
+JavaScript and TypeScript with js-debug: js-debug is not on npm. Unpack the
+`js-debug-dap-v1.140.1.tar.gz` asset of the release at
+github.com/microsoft/vscode-js-debug and put a `js-debug-adapter` script on
+`PATH` (the name Mason's package gives its wrapper; the tarball has none). Two
+lines are enough, with `<dir>` the directory it was unpacked into and `node`
+the absolute path of your node:
+
+```sh
+#!/bin/sh
+exec node <dir>/js-debug/src/dapDebugServer.js "$@"
+```
+
+jetl runs it as `js-debug-adapter 0 127.0.0.1` (a free port on loopback, which
+the adapter prints) and connects over `transport = "listen"`. A `.js`, `.ts` or
+`.tsx` debug block without `adapter` picks it.
+
+```toml
+[debug.node]
+launch = { program = "${workspaceFolder}/main.js" }
+```
+
+A child process (a `fork`, a worker started with node) arrives as a child
+session.
 
 `[debug] inline_values` (default `true`, Live) draws the paused frame's
 variables after the lines of the function that uses them, as `name = value`
@@ -539,7 +564,7 @@ fails with the toast `Debug adapter '<name>' printed no address to connect to wi
 accepts, `Debug adapter '<name>' did not accept a connection at <address> within 10s`; in both the adapter's process
 group is killed. The `initialize` request has its own 10 s limit from the same start, so either toast may come as
 `initialize timed out` instead. `address` with any other transport, a malformed `address`, and `transport = "listen"` on the `gdb`
-adapter are refused with a toast and nothing is started. jetl makes one connection per session. js-debug is not supported.
+adapter are refused with a toast and nothing is started. jetl makes one connection per session. The built-in `js-debug` uses it: every session, the root and each child js-debug asks for, is a connection to the one address it printed.
 
 A debug block says how a run configuration is debugged. It is
 `[debug.<name>]` in `.jetl/run.toml` or `[run.debug.<name>]` in config.toml,

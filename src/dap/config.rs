@@ -205,6 +205,15 @@ const BUILTIN: &[Builtin] = &[
         install_hint: "go install github.com/go-delve/delve/cmd/dlv@v1.27.2, Arch delve",
         transport: Transport::ClientAddr,
     },
+    Builtin {
+        name: "js-debug",
+        command: &["js-debug-adapter", "0", "127.0.0.1"],
+        languages: &["javascript", "typescript", "tsx"],
+        launch: || json!({"type": "pwa-node", "console": "internalConsole"}),
+        exact_env: false,
+        install_hint: "the js-debug-dap-v1.140.1 tarball from github.com/microsoft/vscode-js-debug releases, and a js-debug-adapter script on PATH that runs node <dir>/js-debug/src/dapDebugServer.js \"$@\"",
+        transport: Transport::Listen,
+    },
 ];
 
 fn strings(v: &[&str]) -> Vec<String> {
@@ -555,13 +564,13 @@ mod tests {
         cfg.adapters().into_iter().map(|a| a.name).collect()
     }
 
-    const ALL: &[&str] = &["codelldb", "lldb-dap", "gdb", "debugpy", "dlv", "python3"];
+    const ALL: &[&str] = &["codelldb", "lldb-dap", "gdb", "debugpy", "dlv", "js-debug-adapter", "python3"];
 
     #[test]
     fn builtins_come_in_order_with_their_values() {
         let all = DebugConfig::default().adapters();
-        assert_eq!(all.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), ["codelldb", "lldb-dap", "gdb", "debugpy", "dlv"]);
-        let expect: [(&[&str], &[&str], Value, Transport); 5] = [
+        assert_eq!(all.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), ["codelldb", "lldb-dap", "gdb", "debugpy", "dlv", "js-debug"]);
+        let expect: [(&[&str], &[&str], Value, Transport); 6] = [
             (&["codelldb"], &["rust", "c", "cpp"], json!({"terminal": "console", "sourceLanguages": ["${language}"]}), Transport::Stdio),
             (&["lldb-dap"], &["rust", "c", "cpp"], json!({"console": "internalConsole"}), Transport::Stdio),
             (&["gdb", "-q", "-i=dap"], &["c", "cpp", "rust"], json!({}), Transport::Stdio),
@@ -577,12 +586,19 @@ mod tests {
                 json!({"mode": "debug", "outputMode": "remote"}),
                 Transport::ClientAddr,
             ),
+            (
+                &["js-debug-adapter", "0", "127.0.0.1"],
+                &["javascript", "typescript", "tsx"],
+                json!({"type": "pwa-node", "console": "internalConsole"}),
+                Transport::Listen,
+            ),
         ];
         for (a, (command, languages, launch, transport)) in all.iter().zip(expect) {
             assert_eq!(a.command, command, "{}", a.name);
             assert_eq!(a.languages, languages, "{}", a.name);
             assert_eq!(a.launch, launch, "{}", a.name);
             assert_eq!(a.transport, transport, "{}", a.name);
+            assert_eq!(a.address, None, "{}", a.name);
             assert_eq!(a.exact_env, a.name == "gdb", "{}", a.name);
             assert!(!a.install_hint.is_empty(), "{}", a.name);
         }
@@ -592,7 +608,7 @@ mod tests {
     fn an_override_keeps_omitted_keys() {
         let c = cfg("[debug.adapters.gdb]\nlanguages = [\"c\"]\n");
         let all = c.adapters();
-        assert_eq!(names(&c), ["codelldb", "lldb-dap", "gdb", "debugpy", "dlv"]);
+        assert_eq!(names(&c), ["codelldb", "lldb-dap", "gdb", "debugpy", "dlv", "js-debug"]);
         let gdb = &all[2];
         assert_eq!(gdb.command, ["gdb", "-q", "-i=dap"]);
         assert!(gdb.exact_env);
@@ -610,9 +626,12 @@ mod tests {
     #[test]
     fn an_empty_command_turns_an_adapter_off() {
         for text in ["[debug.adapters.codelldb]\ncommand = []\n", "[debug.adapters.codelldb]\ncommand = [\"\"]\n"] {
-            assert_eq!(names(&cfg(text)), ["lldb-dap", "gdb", "debugpy", "dlv"], "{text}");
+            assert_eq!(names(&cfg(text)), ["lldb-dap", "gdb", "debugpy", "dlv", "js-debug"], "{text}");
         }
-        assert_eq!(names(&cfg("[debug.adapters.nocmd]\nlanguages = [\"go\"]\n")), ["codelldb", "lldb-dap", "gdb", "debugpy", "dlv"]);
+        assert_eq!(
+            names(&cfg("[debug.adapters.nocmd]\nlanguages = [\"go\"]\n")),
+            ["codelldb", "lldb-dap", "gdb", "debugpy", "dlv", "js-debug"]
+        );
     }
 
     #[test]
@@ -620,7 +639,7 @@ mod tests {
         let c = cfg(
             "[debug.adapters.zeta]\ncommand = [\"z\"]\nlanguages = [\"go\"]\n[debug.adapters.alpha]\ncommand = [\"a\"]\nlanguages = [\"go\"]\n",
         );
-        assert_eq!(names(&c), ["alpha", "zeta", "codelldb", "lldb-dap", "gdb", "debugpy", "dlv"]);
+        assert_eq!(names(&c), ["alpha", "zeta", "codelldb", "lldb-dap", "gdb", "debugpy", "dlv", "js-debug"]);
         let alpha = &c.adapters()[0];
         assert!(!alpha.exact_env);
         assert_eq!(alpha.install_hint, "");
@@ -654,6 +673,9 @@ mod tests {
             (&["gdb"], None, Some("c"), "gdb"),
             (ALL, Some("c"), Some("python"), "codelldb"),
             (&["python3"], None, Some("python"), "debugpy"),
+            (&["js-debug-adapter"], None, Some("javascript"), "js-debug"),
+            (&["js-debug-adapter"], None, Some("typescript"), "js-debug"),
+            (&["js-debug-adapter"], None, Some("tsx"), "js-debug"),
         ];
         for (known, block_lang, active, want) in table {
             let a = choose_adapter(&c, &block(None, block_lang, Value::Null), active, &finder(known)).unwrap();
@@ -662,6 +684,21 @@ mod tests {
         let mine = cfg("[debug.adapters.mine]\ncommand = [\"mine\"]\nlanguages = [\"rust\"]\n");
         let a = choose_adapter(&mine, &block(None, None, Value::Null), Some("rust"), &finder(&["mine", "codelldb"])).unwrap();
         assert_eq!(a.name, "mine");
+    }
+
+    const JS_DEBUG_HINT: &str = "the js-debug-dap-v1.140.1 tarball from github.com/microsoft/vscode-js-debug releases, and a js-debug-adapter script on PATH that runs node <dir>/js-debug/src/dapDebugServer.js \"$@\"";
+
+    #[test]
+    fn js_debug_launch_keeps_its_type() {
+        let c = DebugConfig::default();
+        let a = choose_adapter(&c, &block(None, None, Value::Null), Some("javascript"), &finder(&["js-debug-adapter"])).unwrap();
+        assert_eq!(a.name, "js-debug");
+        assert_eq!(a.transport, Transport::Listen);
+        let b = block(None, None, json!({"program": "${workspaceFolder}/main.js"}));
+        let v = resolve_launch(&a, &b, &task(None, &[]), &vars(), &no_env);
+        assert_eq!(v["type"], "pwa-node");
+        assert_eq!(v["console"], "internalConsole");
+        assert_eq!(v["program"], "/w/main.js");
     }
 
     #[test]
@@ -684,6 +721,8 @@ mod tests {
             err,
             "No debug adapter found for go. Install one of: dlv (go install github.com/go-delve/delve/cmd/dlv@v1.27.2, Arch delve)"
         );
+        let err = choose_adapter(&c, &none, Some("javascript"), &finder(&[])).unwrap_err();
+        assert_eq!(err, format!("No debug adapter found for javascript. Install one of: js-debug ({JS_DEBUG_HINT})"));
         let err = choose_adapter(&c, &none, None, &finder(&[])).unwrap_err();
         assert_eq!(
             err,
