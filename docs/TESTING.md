@@ -1435,14 +1435,14 @@ adapter), `pgrep -af '[j]etl29-js/proj/|[.]/main[.]js'` (the program runs as `no
    (the root, js-debug's launcher; no thread), `dap 2:` (the program) after its `startDebugging` request, and the breakpoint
    `id 2` verified on line 5 by an event. Frames: `Thread 0: main.js [<pid>]`, top frame `main.js:5`; Variables: `Local` with
    `total = 3 number`. The counts: one adapter, one `node ./main.js`, one `/tmp/node-cdp.*.sock`. The mark in `child.js:3` is
-   still an open circle (`○`, pending) and the Console says `Breakpoint child.js:3 not placed: no code loaded for this line`.
+   still an open circle (`○`, pending); the Console has no `not placed` line (a session tree tells none, yman 500).
 4. F9: the program forks; after 0.5 to 0.8 s the editor shows `child.js` with `3▶`, `n = 0, i = 0` inline. Frames: `Thread 1:
    child.js [<pid>]` with top frame `child.js:3`; Variables: `Block` `i = 0`, `Local` `n = 0`; the log has `dap 3:` (the child's
    session; its breakpoint `id 1` verified on line 3) and `dap: execution point /tmp/jetl29-js/proj/child.js:2` (0-based). The
-   Console has `main total=3`. The counts: one adapter, `node ./main.js` and `node .../child.js`. **`main.js:5` is an open
-   circle again** and the Console adds `Breakpoint main.js:5 not placed: no code loaded for this line`: the answer to the
-   `setBreakpoints` on `dap 3` (verified false, `breakpoint.provisionalBreakpoint`) overwrote the mark that `dap 2` had
-   verified (filed, yman 500).
+   Console has `main total=3`. The counts: one adapter, `node ./main.js` and `node .../child.js`. **`main.js:5` stays filled
+   (`5●`)** and the Console has no `not placed` line: the answer to the `setBreakpoints` on `dap 3` (verified false,
+   `breakpoint.provisionalBreakpoint`) is that session's verdict only, and the mark shows the merge of the sessions' verdicts,
+   the best of them (Verified) winning. `child.js:3` stays `○`.
 5. F8: the title is `paused (step)`, the execution point goes to line 2, the loop header (`2▶`, `i = 0`).
 6. Ctrl+F2 while paused: one toast, `Debug session stopped`. Within 1.5 s no adapter, no `node ./main.js`, no `child.js`; the
    `/tmp/node-cdp.*.sock` list is empty (js-debug removes its own file, so nothing needed cleaning). The log shows `disconnect`
@@ -1454,6 +1454,9 @@ adapter), `pgrep -af '[j]etl29-js/proj/|[.]/main[.]js'` (the program runs as `no
    node processes are still there 11 s after the start (the child is alive) and gone 31 to 32 s after it; the toast is `Debug
    session ended`, with no exit code (js-debug sends no `exited` event; the log shows `terminated` on `dap 3`, `dap 2`, `dap 1`
    in that order). Ctrl+Q exits 0 with an empty stderr.
+
+Re-run 2026-11-16 after yman 500 (Slice 8): steps 3, 4 and 6 at both sizes; captures
+`~/.claude/plans/backlog-run-29-S8-evidence/js80` and `js120`.
 
 Session line and chooser (yman 437, run 2026-11-16 at 80x24 and 120x40, captures `~/.claude/plans/backlog-run-29-S7-evidence/ses80` and
 `ses120`; marks on `main.js:5` and `child.js:3`, the Frames tab up before the start):
@@ -1535,7 +1538,7 @@ Every Ctrl+Q exit was 0 with an empty stderr; a run torn down with `tmux kill-se
 cursor` on stderr, which is not a jetl exit. Captures, logs, notes and exit files: `~/.claude/plans/backlog-run-29-S6-evidence/py80`
 and `py120`. What only unit tests show: a malformed `connect`, the refusal toast for a request that is neither `launch` nor
 `attach`, and a child that arrives while the tree is stopping (`session_tree_*` in `src/app/debug.rs`). Not checked: the
-breakpoint mark flipping between sessions (yman 500) in this run, `runInTerminal` (yman 438), and a child that is a launch
+`runInTerminal` (yman 438), and a child that is a launch
 request.
 
 ### Scenario: forked child under gdb

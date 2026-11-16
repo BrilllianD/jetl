@@ -141,7 +141,8 @@ pub(super) struct Live {
     pub(super) gdb_wire: bool,
     /// The breakpoints of the start that gdb has yet to speak of: `sent` at launch, less each pair `early_gdb_line` took.
     pub(super) early: BTreeMap<PathBuf, Vec<usize>>,
-    /// The marks still pending at the first stop or the exit have been told to the Console.
+    /// The marks still pending at the first stop or the exit have been told to the Console. A session tree tells none: a
+    /// mark pending in one process may be placed by one that starts later (yman 500).
     pub(super) told_unplaced: bool,
     /// A session under gdb whose program has shown no sign yet: see debug_start_answer.
     pub(super) start_unproven: bool,
@@ -2043,7 +2044,8 @@ impl App {
     /// The program has run: gdb has no more to say of the start's breakpoints, and its `stdout` category is also the
     /// debuggee's, so the gate on those lines closes at the first stop or the exit.
     /// gdb sends no event for a breakpoint it cannot place, so the marks still `Pending` are told here, once per session
-    /// and not after a user's Stop.
+    /// and not after a user's Stop. A session tree tells none: a mark pending in one process may be placed by one that
+    /// starts later (yman 500).
     fn debug_program_seen(&mut self) {
         let Some(live) = self.debug.session.as_mut() else { return };
         live.early.clear();
@@ -2250,6 +2252,9 @@ impl App {
                 let _ = tx.send(AppMsg::Dap(m));
             });
         });
+        if let Some(r) = self.debug.root().map(|r| r.id).and_then(|id| self.debug.live_mut(id)) {
+            r.told_unplaced = true;
+        }
         self.debug.parked.push(Live {
             id,
             adapter,
@@ -2261,7 +2266,7 @@ impl App {
             stop_requested: false,
             early: BTreeMap::new(),
             gdb_wire,
-            told_unplaced: false,
+            told_unplaced: true,
             start_unproven: false,
             sent,
             open,
@@ -12728,6 +12733,22 @@ pub(crate) mod tests {
         assert_eq!(m.state, BpState::Pending);
         assert!(m.verdict(child).is_none());
         assert_eq!(m.verdicts.len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn session_tree_tells_no_mark_as_never_placed() {
+        let (mut app, dir, _fakes, mut root_fake, _child_fake, a, root, child) = two_sessions("tree-no-unplaced").await;
+        let pending = |id: i64| bp(json!({"id": id, "verified": false, "reason": "pending"}));
+        // The tick sends the marks, so the root has them in `sent` and would tell them at its stop.
+        app.on_tick();
+        for session in [root, child] {
+            answered_by(&mut app, session, &a, vec![1, 3], vec![pending(1), pending(2)]);
+        }
+        inject(&mut app, DapBody::Exited(0));
+        assert!(console(&app).iter().all(|t| !t.contains("not placed")), "{:?}", console(&app));
+        within("the root's stop", stop_at(&mut app, &mut root_fake, 7, &a, 2)).await;
+        assert!(console(&app).iter().all(|t| !t.contains("not placed")), "{:?}", console(&app));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
