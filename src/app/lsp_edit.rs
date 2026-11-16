@@ -3546,6 +3546,9 @@ mod tests {
         app.perform(Action::Lsp(LspAction::Rename));
         answer(app, &mut fx.server, "textDocument/prepareRename", range(1, 18, 1, 21)).await;
         let mut d = app.dialog.take().expect("the rename dialog");
+        let mut typed = d.clone();
+        typed.handle_key(KeyEvent::new(KeyCode::Char('z'), KeyModifiers::NONE));
+        assert!(matches!(&typed.kind, DialogKind::Input { input, .. } if input.text == "z"), "the name is selected, typing replaces it");
         let on = |d: &Dialog| matches!(&d.kind, DialogKind::Input { check: Some(c), .. } if c.on);
         assert!(matches!(&d.kind, DialogKind::Input { check: Some(_), .. }) && !on(&d));
         let alt_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::ALT);
