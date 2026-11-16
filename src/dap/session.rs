@@ -348,6 +348,7 @@ impl Session {
             "pathFormat": "path",
             "supportsVariableType": true,
             "supportsVariablePaging": true,
+            "supportsStartDebuggingRequest": true,
         });
         self.send("initialize", args, PendingKind::Initialize, self.created, &mut out);
         out
@@ -547,6 +548,23 @@ impl Session {
     fn answer_reverse(&mut self, r: ReverseRequest, out: &mut Vec<Action>) {
         let seq = self.next_seq;
         self.next_seq += 1;
+        if r.command == "startDebugging" {
+            let request = r.arguments.get("request").cloned().and_then(|v| serde_json::from_value::<StartRequest>(v).ok());
+            let Some(request) = request else {
+                out.push(Action::Send(Outgoing::Response {
+                    seq,
+                    request_seq: r.seq,
+                    success: false,
+                    command: r.command,
+                    message: Some("startDebugging needs request launch or attach".into()),
+                }));
+                return;
+            };
+            let configuration = r.arguments.get("configuration").cloned().unwrap_or(Value::Null);
+            out.push(Action::Send(Outgoing::Response { seq, request_seq: r.seq, success: true, command: r.command, message: None }));
+            out.push(Action::Emit(DapBody::StartDebugging { request, configuration }));
+            return;
+        }
         out.push(Action::Send(Outgoing::Response {
             seq,
             request_seq: r.seq,
@@ -1009,7 +1027,11 @@ mod tests {
         }
 
         fn reverse(&mut self, command: &str, seq: i64) {
-            self.raw(json!({"type": "request", "seq": seq, "command": command, "arguments": {}}));
+            self.reverse_with(command, seq, json!({}));
+        }
+
+        fn reverse_with(&mut self, command: &str, seq: i64, arguments: Value) {
+            self.raw(json!({"type": "request", "seq": seq, "command": command, "arguments": arguments}));
         }
 
         /// The `n`th unanswered request of that command.
@@ -1217,7 +1239,7 @@ mod tests {
             json!({
                 "adapterID": "dbg", "clientID": "jetl", "clientName": "jetl", "linesStartAt1": true,
                 "columnsStartAt1": true, "pathFormat": "path", "supportsVariableType": true,
-                "supportsVariablePaging": true,
+                "supportsVariablePaging": true, "supportsStartDebuggingRequest": true,
             })
         );
         assert_eq!(h.phase(), Phase::Initializing);
@@ -2108,7 +2130,7 @@ mod tests {
             }
         );
         h.answer("initialize", caps());
-        h.reverse("startDebugging", 3);
+        h.reverse_with("startDebugging", 3, json!({"request": "launch", "configuration": {}}));
         h.initialized();
         let seqs: Vec<i64> = h.sent.iter().map(|v| v["seq"].as_i64().unwrap()).collect();
         assert_eq!(seqs, (1..=seqs.len() as i64).collect::<Vec<_>>());
@@ -2132,11 +2154,48 @@ mod tests {
             assert_eq!(h.phase(), phase);
             h.reverse("runInTerminal", 5);
             assert!(matches!(&h.last[..], [Action::Send(Outgoing::Response { request_seq: 5, success: false, .. })]), "{phase:?}");
+            h.reverse_with("startDebugging", 6, json!({"request": "launch", "configuration": {}}));
+            assert!(matches!(&h.last[0], Action::Send(Outgoing::Response { request_seq: 6, success: true, .. })), "{phase:?}");
         }
         let mut h = H::new(&[]);
         h.cmd(Command::Stop);
         h.reverse("runInTerminal", 5);
         assert!(h.last.is_empty());
+    }
+
+    #[test]
+    fn start_debugging_launch_is_answered_then_emitted() {
+        let mut h = running();
+        let configuration = json!({"type": "pwa-node", "name": "main.js [1]", "__pendingTargetId": "a"});
+        h.reverse_with("startDebugging", 41, json!({"request": "launch", "configuration": configuration}));
+        assert_eq!(h.last.len(), 2);
+        let Action::Send(Outgoing::Response { request_seq, success, command, message, .. }) = &h.last[0] else {
+            panic!("answer first: {:?}", h.last[0])
+        };
+        assert_eq!((*request_seq, *success, command.as_str(), message.as_deref()), (41, true, "startDebugging", None));
+        assert_eq!(h.last[1], Action::Emit(DapBody::StartDebugging { request: StartRequest::Launch, configuration }));
+    }
+
+    #[test]
+    fn start_debugging_attach_keeps_connect() {
+        let mut h = running();
+        let configuration = json!({"name": "Subprocess 7", "connect": {"host": "127.0.0.1", "port": 5678}});
+        h.reverse_with("startDebugging", 42, json!({"request": "attach", "configuration": configuration}));
+        assert_eq!(h.last[1], Action::Emit(DapBody::StartDebugging { request: StartRequest::Attach, configuration }));
+    }
+
+    #[test]
+    fn start_debugging_with_another_request_is_refused() {
+        for arguments in [json!({"request": "restart", "configuration": {}}), json!({"configuration": {}})] {
+            let mut h = running();
+            h.reverse_with("startDebugging", 43, arguments);
+            assert_eq!(h.last.len(), 1);
+            let Action::Send(Outgoing::Response { request_seq, success, command, message, .. }) = &h.last[0] else {
+                panic!("not an answer: {:?}", h.last[0])
+            };
+            assert_eq!((*request_seq, *success, command.as_str()), (43, false, "startDebugging"));
+            assert_eq!(message.as_deref(), Some("startDebugging needs request launch or attach"));
+        }
     }
 
     // ---- rules 10, 11

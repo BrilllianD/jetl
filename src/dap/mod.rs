@@ -22,6 +22,7 @@ use std::path::PathBuf;
 
 use serde_json::Value;
 
+use config::StartRequest;
 use protocol::{Breakpoint, BreakpointEvent, Capabilities, OutputEvent, ProcessEvent, StoppedEvent};
 use session::{DapTag, Phase, SessionId};
 
@@ -68,6 +69,11 @@ pub enum DapBody {
     Exited(i64),
     /// The adapter has a program: it can arrive just after an empty threads answer.
     Process(ProcessEvent),
+    /// The adapter asks for a child session (`startDebugging`); already answered.
+    StartDebugging {
+        request: StartRequest,
+        configuration: Value,
+    },
     /// Always last; empty for a normal end.
     Ended {
         reason: String,

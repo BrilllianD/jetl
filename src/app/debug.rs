@@ -1746,6 +1746,9 @@ impl App {
             DapBody::Stopped { epoch, event } => self.debug_stopped(epoch, event),
             DapBody::Running { epoch } => self.debug_running(epoch),
             DapBody::Response { tag, result } => self.debug_response(tag, result),
+            DapBody::StartDebugging { request, .. } => {
+                tracing::warn!("the adapter asked for a child {request:?} session; child sessions are not started yet");
+            }
             DapBody::Ended { reason } => self.debug_ended(reason),
             DapBody::Breakpoints { source, requested, result } => self.debug_breakpoints_answered(&source, &requested, &result),
             DapBody::BreakpointChanged(e) => self.debug_breakpoint_changed(&e),
