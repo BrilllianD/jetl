@@ -1348,7 +1348,7 @@ impl App {
         });
         self.notify(Level::Info, format!("Debugging {} with {}", p.name, p.adapter.name));
         if let Some(c) = lost_cwd {
-            self.notify(Level::Warn, format!("Working directory not found, so gdb stays in the project root: {c}"));
+            self.notify(Level::Warn, format!("Working directory not found: {c}"));
         }
         self.debug_show_window();
     }
@@ -5278,7 +5278,7 @@ pub(crate) mod tests {
         let toml = DEMO.replace("\"fake\"", "\"gdb\"").replace("demo\" }", "demo\", cwd = \"${workspaceFolder}/nodir\" }");
         write_run_toml(&app, &toml);
         let mut fake = start(&mut app, &mut fakes).await;
-        let want = format!("Working directory not found, so gdb stays in the project root: {}/nodir", app.workspace.root.display());
+        let want = format!("Working directory not found: {}/nodir", app.workspace.root.display());
         assert!(texts(&app).contains(&want), "{:?}", texts(&app));
         let n = app.notifications.iter().find(|n| n.text == want).unwrap();
         assert_eq!(n.level, Level::Warn);

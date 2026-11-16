@@ -1273,7 +1273,7 @@ jetl's gdb-only handling was measured under gdb 17.2. On 2026-11-16 (run 29, yma
 | gdb sends no reverse request | `session.rs` answers `not supported` | none | none in all seven probe cases, with `supportsRunInTerminalRequest` and `supportsStartDebuggingRequest` declared | none |
 | A C++ catchpoint stops with reason `breakpoint` in `__cxa_throw`, no source | `debug.rs` `stop_frame` | yes | yes; frames `__cxa_throw`, `depth` :5, `depth` :6 (probe `catch`, Scenario `exception breakpoint filters`) | none |
 | gdb honours `start` and `count` of `variables` | `trusted_paging` | yes | rows `10` to `14` for `start 10, count 5`, hint `indexedVariables` 5000; the `initialize` answer has no `supportsVariablePaging`; answers 71 008 and 72 898 characters as before | none |
-| `launch` with a missing program answers success and idles | `NOT_STARTED`, `start_unproven`, `gdb_cd_fails` | success, then no threads | **changed**: `success: false`, `<path>: No such file or directory.` (also for a missing `cwd`), sent after `configurationDone`; `threads` answers an empty list. jetl shows the Error and the session ends; no `did not start`, and the Warning `Working directory not found, so gdb stays in the project root` is false | no code change: 17.2 needs the old handling and a fix needs the version; follow-up yman 496 |
+| `launch` with a missing program answers success and idles | `NOT_STARTED`, `start_unproven`, `gdb_cd_fails` | success, then no threads | **changed**: `success: false`, `<path>: No such file or directory.` (also for a missing `cwd`), sent after `configurationDone`; `threads` answers an empty list. jetl shows the Error and the session ends; no `did not start`, and the Warning (now `Working directory not found: <cwd>`, no longer claiming gdb stays) comes before it | the Warning was reworded so it holds under both versions; the `start_unproven` / `NOT_STARTED` path stays for 17.2, follow-up yman 496 |
 | gdb declares five exception filters | `exception_filters` | five | **changed**: six, `unhandled` (`Ada exceptions without a handler`) third | docs and a test comment |
 | Stop with an adapter that never answers | `DapClient::shutdown` | 4.4 s | 4.4 s (80x24), 4.3 s (120x40) | none |
 | A `std::map` of 100 000 elements opens in 2.4 s | `dap/vars.rs` price | 2.4 s | 2.7 s (80x24), 2.8 s (120x40), within 2x | none |
@@ -1435,8 +1435,7 @@ neither toast and were not tried.
    `asking once more` and one `dap: the program did not start`, and one `gdb` is alive. Ctrl+F2: `Debug
    session stopped`, no `gdb` left.
 2. `program = "${workspaceFolder}"` (a directory): the same toast and counts. Ctrl+F2.
-3. `program = "missing-here", cwd = "nodir"`: both toasts (`Working directory not found, so gdb stays in
-   the project root: nodir` first, the cwd as written). Ctrl+F2.
+3. `program = "missing-here", cwd = "nodir"`: both toasts (`Working directory not found: nodir` first, the cwd as written). Ctrl+F2.
 4. `program = "${workspaceFolder}/where", cwd = "${workspaceFolder}/nodir"`: the cwd toast with the
    absolute path, no `did not start` (the log has no `dap: the program did not start`), and the Debug
    window's Console says `cwd=/tmp/jetl-dap-demo`: gdb stayed in the project root and ran the program there.
@@ -1457,7 +1456,7 @@ neither toast and were not tried.
    start`. This case is not silent already, and gdb reports exit code 0 for it.
 10. Ctrl+Q: exit 0, empty stderr, no `gdb` or debuggee left.
 
-Observed with gdb 18.1 (2026-11-16, steps 1, 3, 4 and 10, both sizes): gdb answers a launch it cannot carry out with `success: false`, so none of the `did not start` path runs. Step 1 (`nope`): an Error toast `<root>/nope: No such file or directory.`, the Debug window reads `ended`, no `gdb` is left, and the log holds no `asking once more` and no `dap: the program did not start`. Step 3 (`cwd = "nodir"`): the Error `nodir: No such file or directory.` comes with the Warning `Working directory not found, so gdb stays in the project root: nodir`, which is false under 18.1 (gdb does not stay, it fails); step 4 the same with the absolute path, and the program never runs. Step 10: exit 0, empty stderr, nothing left. The 17.2 text above holds for 17.2 only; jetl keeps both paths since no version check is made (follow-up filed).
+Observed with gdb 18.1 (2026-11-16, steps 1, 3, 4 and 10, both sizes): gdb answers a launch it cannot carry out with `success: false`, so none of the `did not start` path runs. Step 1 (`nope`): an Error toast `<root>/nope: No such file or directory.`, the Debug window reads `ended`, no `gdb` is left, and the log holds no `asking once more` and no `dap: the program did not start`. Step 3 (`cwd = "nodir"`): the Error `nodir: No such file or directory.` comes with the Warning `Working directory not found: nodir` (observed with the older wording `..., so gdb stays in the project root`, which was false under 18.1 and was reworded; the new text was not run live); step 4 the same with the absolute path, and the program never runs. Step 10: exit 0, empty stderr, nothing left. The 17.2 text above holds for 17.2 only; jetl keeps both paths since no version check is made (follow-up filed).
 
 What gdb cannot show, and the unit tests prove instead: a failed `threads`, a user's Stop between the two
 rounds, an `exited` with no `process`, a `process` with no `name`.
@@ -1895,7 +1894,7 @@ presses Alt+F5 and then Alt+Right first (the Debug window opens on its Console t
    error toast. Ctrl+Q: the JSON now has `exception` `true` and `catch` `false`.
 8. Every session: exit 0, empty stderr; no `gdb`, `thrower` or tmux server is left.
 
-Under gdb 17.2 the list had five rows, without `Ada exceptions without a handler`, and every `Down` count above one lower (`when thrown` was Down twice). Observed with gdb 18.1 (2026-11-16, steps 1 to 4 and 8, both sizes): the six rows above, `"filters": []` at the first start, `["throw"]` then `[]` then `["catch"]`, the stop at `5▶` with `__cxa_throw  no source` first, and `13▶` with `__cxa_begin_catch  no source`, the rest as under 17.2. Steps 6 and 7 were not re-run: their counts follow from the row order.
+Under gdb 17.2 the list had five rows, without `Ada exceptions without a handler`, and every `Down` count above one lower (`when thrown` was Down twice). Observed with gdb 18.1 (2026-11-16, steps 1 to 4 and 8, both sizes): the six rows above, `"filters": []` at the first start, `["throw"]` then `[]` then `["catch"]`, the stop at `5▶` with `__cxa_throw  no source` first, and `13▶` with `__cxa_begin_catch  no source` then `main  thrower.cpp:13` in Frames (captures e4c at both sizes; which row is selected was not read), the rest as under 17.2. Steps 6 and 7 were not re-run: their counts follow from the row order.
 
 What only the unit tests and the fake adapter show: the `default` handling (an adapter with no saved entry sends its
 `default: true` filters; gdb declares none), a second adapter's rows (the toggle of one that is not the live adapter
@@ -2001,7 +2000,7 @@ real keyboard is not covered). A step reads the pane only with no toast over it.
     line 9. Alt+Shift+F7 five times: Frames' top row is `core::fmt::rt::Argument::new_display<i32>`. Ctrl+F2.
 11. Ctrl+Q while paused: exit 0, empty stderr, no `demo` and no `gdb` left.
 
-gdb 17.2 and 18.1 can show all of it, but their `disassemble` is forward-only (under 18.1 a negative `instructionOffset` is subtracted from the count and no row lies before the address: offset -4 with count 8 gave 4 rows from the pc, offset -4 with count 2 an error `Argument 'count' should be an non-negative integer.`; jetl sends offset 0), so the
+gdb 17.2 can show all of it. Under gdb 18.1 only steps 1, 2, 3 and 11 (C) were run, plus the `disassemble` probe: `disassemble` is forward-only in both versions (under 18.1 a negative `instructionOffset` is subtracted from the count and no row lies before the address: offset -4 with count 8 gave 4 rows from the pc, offset -4 with count 2 an error `Argument 'count' should be an non-negative integer.`; jetl sends offset 0), so the
 listing is 32 instructions from an anchor that stays while the pc is inside the listing. gdb cannot show, and the unit tests
 prove: the refusal when the adapter has no `supportsSteppingGranularity` (gdb declares it), the hint when
 `supportsDisassembleRequest` is missing, a failed or stale `disassemble` answer, and the keys of the panel.

@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - The debug log (`RUST_LOG=jetl=debug`) names the command line of a debug adapter that jetl starts for a socket transport, such as dlv with its socket path (yman 494).
-- Debugging under gdb 18.1 checked: hit counts, log points, exception filters (18.1 adds Ada exceptions without a handler), disassembly and paged variables work as under 17.2, with no code change. gdb 18.1 now fails a launch with a missing program or working directory, which jetl shows as an error (yman 490, yman 496).
+- Debugging under gdb 18.1 checked: hit counts, log points, exception filters (18.1 adds Ada exceptions without a handler), disassembly and paged variables work as under 17.2. gdb 18.1 now fails a launch with a missing program or working directory, which jetl shows as an error; the missing-directory Warning no longer says gdb stays in the project root (yman 490, yman 496).
 - Rename dialogs (Rename Macro…, Rename Layout…, Rename Bookmark Group…, Rename Branch, the project tree's Rename and Rename symbol) open with the old name selected, so typing replaces it (yman 491).
 
 ### Fixed
