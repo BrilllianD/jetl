@@ -137,6 +137,11 @@ pub struct BranchSet {
 }
 
 impl BranchSet {
+    /// Every bookmark group name stored in this set's files, repeats allowed.
+    pub fn bookmark_groups(&self) -> impl Iterator<Item = &str> {
+        self.files.iter().flat_map(|f| f.bookmark_groups.iter().map(|(g, _)| g.as_str()))
+    }
+
     /// Rename the bookmark group `old` in every file's stored groups, or drop it when `new` is `None`
     /// (its bookmarks fall back to the default group, which is never stored).
     pub fn rename_bookmark_group(&mut self, old: &str, new: Option<&str>) {
@@ -920,7 +925,7 @@ impl App {
             closed_bookmark_letters,
             closed_bookmark_groups,
             bookmark_default_group: self.editor.stored_default_group(),
-            bookmark_group_order: self.editor.group_order(),
+            bookmark_group_order: self.editor.group_order(&self.stored_bookmark_groups()),
             closed_breakpoints: self
                 .editor
                 .closed_breakpoint_marks()
@@ -996,6 +1001,17 @@ impl App {
             Ok(_) => self.session_save.last = Some(session),
             Err(e) => tracing::warn!("saving session: {e:#}"),
         }
+    }
+
+    /// The bookmark groups named by the sets stored for other branches and by the set a swap has in flight,
+    /// sorted, without repeats.
+    pub(crate) fn stored_bookmark_groups(&self) -> Vec<String> {
+        let pending = self.branch_swap.pending.iter().map(|(_, set)| set);
+        let mut groups: Vec<String> =
+            self.branch_sets.values().chain(pending).flat_map(|set| set.bookmark_groups()).map(str::to_string).collect();
+        groups.sort();
+        groups.dedup();
+        groups
     }
 
     /// A group rename (`new`) or delete (`None`) also reaches the bookmark sets stored for other branches,
@@ -1807,6 +1823,38 @@ mod tests {
         assert_eq!(fresh.editor.buffers[0].bookmarks[&1].group.as_deref(), Some("Bookmarks"));
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&fresh_dir);
+    }
+
+    #[tokio::test]
+    async fn group_order_keeps_groups_of_other_branches() {
+        let (mut app, dir) = crate::app::tests::test_app("session-group-order-branches");
+        let path = app.workspace.root.join("a.txt");
+        app.editor.open_text(path.clone(), "l0\nl1\n", false, &app.theme);
+        let id = app.editor.buffers[0].id;
+        app.editor.move_bookmark_to_group(id, 0, Some("API".into()));
+        app.editor.move_bookmark_to_group(id, 1, Some("Net".into()));
+        app.session_branch = Some("main".into());
+        let set = |groups: &[(&str, usize)]| BranchSet {
+            files: vec![SessionFile {
+                path: path.clone(),
+                bookmark_groups: groups.iter().map(|(g, l)| (g.to_string(), *l)).collect(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        app.branch_sets.insert("feature".into(), set(&[("Gone", 1)]));
+        app.branch_swap.pending = Some((1, set(&[("Pend", 0)])));
+        let names = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        app.editor.set_group_order(&names(&["Gone", "Pend", "ghost", "API", "Net"]));
+        assert_eq!(app.session().bookmark_group_order, ["Gone", "Pend", "API", "Net"]);
+        assert!(app.editor.move_bookmark_group("Net", false));
+        assert_eq!(app.session().bookmark_group_order, ["Gone", "Pend", "Net", "API"]);
+        assert_eq!(app.editor.groups_in_use(), ["Net", "API"]);
+        // Only set-only groups lie above Net.
+        assert!(!app.editor.move_bookmark_group("Net", false));
+        app.branch_swap.pending = None;
+        assert_eq!(app.session().bookmark_group_order, ["Gone", "Net", "API"]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]

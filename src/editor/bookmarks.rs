@@ -305,10 +305,10 @@ impl Editor {
         groups
     }
 
-    /// The manual group order, only the groups in use.
-    pub fn group_order(&self) -> Vec<String> {
+    /// The manual group order: the groups in use here or in `kept` (stored for other branches).
+    pub fn group_order(&self, kept: &[String]) -> Vec<String> {
         let in_use = self.groups_in_use();
-        self.bookmark_group_order.iter().filter(|g| in_use.contains(g)).cloned().collect()
+        self.bookmark_group_order.iter().filter(|g| in_use.contains(g) || kept.contains(g)).cloned().collect()
     }
 
     /// Set the manual group order (from a session); an invalid name, the default name and a repeat are skipped.
@@ -324,17 +324,29 @@ impl Editor {
         self.bookmark_group_order = kept;
     }
 
-    /// Move the named group `group` one place up or down in `groups_in_use()` and keep the result as the order.
+    /// Move the named group `group` past its nearest neighbour in `groups_in_use()` and keep the result as the
+    /// order. The order is kept whole: a group used only in another branch's stored set keeps its slot.
     /// `false` at either end or for a group not in use.
     pub fn move_bookmark_group(&mut self, group: &str, down: bool) -> bool {
-        let mut groups = self.groups_in_use();
-        let Some(i) = groups.iter().position(|g| g == group) else { return false };
-        let j = if down { i + 1 } else { i.wrapping_sub(1) };
-        if j >= groups.len() {
+        let in_use = self.groups_in_use();
+        if !in_use.iter().any(|g| g == group) {
             return false;
         }
-        groups.swap(i, j);
-        self.bookmark_group_order = groups;
+        let mut full = self.bookmark_group_order.clone();
+        for g in &in_use {
+            if !full.contains(g) {
+                full.push(g.clone());
+            }
+        }
+        let i = full.iter().position(|g| g == group).expect("in use, so listed");
+        let j = if down {
+            full[i + 1..].iter().position(|g| in_use.contains(g)).map(|k| i + 1 + k)
+        } else {
+            full[..i].iter().rposition(|g| in_use.contains(g))
+        };
+        let Some(j) = j else { return false };
+        full.swap(i, j);
+        self.bookmark_group_order = full;
         true
     }
 
@@ -1083,6 +1095,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn move_keeps_groups_used_only_elsewhere() {
+        let (mut app, dir) = test_app("bookmark-move-keeps-elsewhere");
+        open(&mut app, "a.txt", "0\n1\n2\n");
+        let id = app.editor.active_buffer().unwrap().id;
+        for (line, g) in [(0, "API"), (1, "Net"), (2, "b")] {
+            app.editor.move_bookmark_to_group(id, line, Some(g.into()));
+        }
+        let names = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        app.editor.set_group_order(&names(&["X", "API", "Y", "Net"]));
+        assert!(app.editor.move_bookmark_group("Net", false));
+        assert_eq!(app.editor.group_order(&names(&["X", "Y"])), ["X", "Net", "Y", "API", "b"]);
+        assert!(app.editor.move_bookmark_group("b", false));
+        assert_eq!(app.editor.groups_in_use(), ["Net", "b", "API"]);
+        assert_eq!(app.editor.group_order(&[]), ["Net", "b", "API"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
     async fn rename_onto_a_name_kept_in_the_stored_order_leaves_no_duplicate() {
         let (mut app, dir) = test_app("bookmark-rename-order-dup");
         open(&mut app, "a.txt", "0\n1\n");
@@ -1091,7 +1121,7 @@ mod tests {
         // "B" is in the stored order (a session) but no bookmark is in it.
         app.editor.set_group_order(&["A".to_string(), "B".to_string()]);
         app.editor.rename_bookmark_group(Some("A"), "B").unwrap();
-        assert_eq!(app.editor.group_order(), ["B"]);
+        assert_eq!(app.editor.group_order(&[]), ["B"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1261,7 +1291,7 @@ mod tests {
         app.editor.rename_bookmark_group(Some("Net"), "Web").unwrap();
         assert_eq!(app.editor.groups_in_use(), ["API", "Web", "later", "b"]);
         app.editor.delete_bookmark_group("API");
-        assert_eq!(app.editor.group_order(), ["Web", "later"]);
+        assert_eq!(app.editor.group_order(&[]), ["Web", "later"]);
         assert_eq!(app.editor.groups_in_use(), ["Web", "later", "b"]);
         app.perform(Action::Editor(EditorAction::MoveBookmarkToGroup));
         assert_eq!(items(&app), ["Bookmarks", "Web", "later", "b", "New Group…"]);

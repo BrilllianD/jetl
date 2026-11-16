@@ -1172,7 +1172,14 @@ with `/tmp/tm.sh` as in "Run it", `[lsp]` `enabled = false` and `[ui]` `toolbar 
     Escape; `Rename Bookmark Group…` opens the picker; Escape; `Delete Bookmark Group…` opens its picker (or, with no
     named group, the toast `No bookmark groups`).
     Alt+1 (Project window), Shift+F11: the Bookmarks dialog opens with the `(closed)` rows; Escape.
-15. `/tmp/tm.sh kill-server`; no `tmux -L jetl` server and no `jetl` process is left.
+15. Group order across branches, on a fresh `$H` and a git repo `$T` on `main`: bookmarks (F11) on lines 20, 40, 60, line 40
+    into new group `API`, line 60 into `later`; Shift+F11, on the `later` row `M-S-Up`: `later:` is before `API:`; Escape.
+    In another shell `git -C $T checkout -q -b feature`; wait for `feature` in the status bar; toggle off line 60's
+    bookmark (`C-g` `60` `Enter`, F11): `later` is now only in `main`'s stored set. Put line 70 into new group `zeta`;
+    Shift+F11, on the `zeta` row `M-S-Up`: `zeta:` is before `API:` (no `later` row). Escape, `C-q`: `jq .bookmark_group_order`
+    of the session file reads `["later","zeta","API"]`. Start jetl again (on `feature`), close the notes.md tab (`C-w`: a swap keeps
+    tabs the incoming set also has open), `git -C $T checkout -q main`, wait, Shift+F11: `later:` is before `API:` again.
+16. `/tmp/tm.sh kill-server`; no `tmux -L jetl` server and no `jetl` process is left.
 
 Ctrl+F11 then the same mnemonic on its line removes the bookmark; the same
 letter on another line moves it there.
