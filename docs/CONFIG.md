@@ -537,7 +537,8 @@ stderr for the first line that holds `listening` (any case) and dials the addres
 `address` skips the reading: jetl dials it as written, in the same four forms. Without a printed address the start
 fails with the toast `Debug adapter '<name>' printed no address to connect to within 10s`; with an address nobody
 accepts, `Debug adapter '<name>' did not accept a connection at <address> within 10s`; in both the adapter's process
-group is killed. `address` with any other transport, a malformed `address`, and `transport = "listen"` on the `gdb`
+group is killed. The `initialize` request has its own 10 s limit from the same start, so either toast may come as
+`initialize timed out` instead. `address` with any other transport, a malformed `address`, and `transport = "listen"` on the `gdb`
 adapter are refused with a toast and nothing is started. jetl makes one connection per session. js-debug is not supported.
 
 A debug block says how a run configuration is debugged. It is

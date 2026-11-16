@@ -888,7 +888,7 @@ mod tests {
             let conn = dial_conn(rx, None, WAIT, ListenAddr::default(), |t| panic!("{t}"));
             let (emit, mut rx) = collector();
             let client = DapClient::start(spec(&[("/a.c", &[2])]), conn, emit);
-            let (stream, _) = listener.accept().await.unwrap();
+            let (stream, _) = tokio::time::timeout(WAIT, listener.accept()).await.expect("the client dials in time").unwrap();
             let mut adapter = fake::over_stream(stream, caps(), order);
 
             let seen = answer_configuration(&mut adapter).await;
