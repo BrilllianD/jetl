@@ -857,11 +857,11 @@ impl DebugPanel {
     /// The Frames tab: the session line (with two or more sessions), the thread row, then the stack. The stack only
     /// while paused; the rows are valid for that stop only.
     fn render_frames(&mut self, buf: &mut ratatui::buffer::Buffer, content: Rect, focused: bool, theme: &Theme, phase: Option<Phase>) {
-        let hint = |buf: &mut ratatui::buffer::Buffer, text: &str| {
-            buf.set_stringn(content.x + 1, content.y, text, content.width.saturating_sub(1) as usize, theme.dim);
+        let hint = |buf: &mut ratatui::buffer::Buffer, at: Rect, text: &str| {
+            buf.set_stringn(at.x + 1, at.y, text, at.width.saturating_sub(1) as usize, theme.dim);
         };
         if self.session.is_none() {
-            return hint(buf, "Shift+F9 starts the selected configuration");
+            return hint(buf, content, "Shift+F9 starts the selected configuration");
         }
         let mut content = content;
         if let Some(line) = &self.session_line {
@@ -872,11 +872,8 @@ impl DebugPanel {
             }
             content = Rect::new(content.x, content.y + 1, content.width, content.height - 1);
         }
-        let hint = |buf: &mut ratatui::buffer::Buffer, text: &str| {
-            buf.set_stringn(content.x + 1, content.y, text, content.width.saturating_sub(1) as usize, theme.dim);
-        };
         if phase != Some(Phase::Suspended) {
-            return hint(buf, "Frames show while the program is paused");
+            return hint(buf, content, "Frames show while the program is paused");
         }
         let mut list = content;
         if let Some(id) = self.thread {
