@@ -1488,8 +1488,8 @@ steps 1 and 2, so an empty answer later means something.
    (the reply), `dap 2: -> initialize`, `<- response initialize success true`, `dap 2: -> attach`, `dap 2: <- response attach
    success true` (0.3 s after the attach), then `dap: execution point /tmp/jetl29-py/proj/child.py:3` (0-based, so line 4).
    The editor shows `child.py` with `4▶` and `n = 0, i = 0` inline, the title reads `paused (breakpoint)`, Frames:
-   `<module>  child.py:4`, Variables: `i = 0  int`, `n = 0  int`; the Console has `main total=3` and debugpy's own four
-   `Debugger warning: It seems that frozen modules are being used` lines, which come from the child's start. 0.8 s from the
+   `<module>  child.py:4`, Variables: `i = 0  int`, `n = 0  int`; the Console has `main total=3` and debugpy's own
+   `Debugger warning: It seems that frozen modules are being used` warning (wrapped over several lines), which come from the child's start. 0.8 s from the
    key to the stop. The child runs as `python .../debugpy/_vendored/pydevd/pydevd.py --port <port> --ppid <pid of the
    debuggee> --client 127.0.0.1 ... --file /tmp/jetl29-py/proj/child.py`, and `ss -ltnp` shows the adapter's pid listening
    on two loopback ports, one of which is that `--port`: the child session was dialled at the adapter's own listener, as the

@@ -477,7 +477,7 @@ launch = { program = "${workspaceFolder}/main.py", subProcess = true }
 
 Stop ends the child first (`disconnect`, since it is an attach session), then
 the root (`terminate`, `disconnect`). Run with debugpy 1.8.22: after Stop, and
-after Ctrl+Q, no fixture process, launcher or adapter was left within 1.5 s, so
+after Ctrl+Q, no fixture process, launcher or adapter was left about 1.4 s later, so
 nothing needed a follow-up. A child that ends by itself gives no toast.
 
 Go with delve: a `[debug.<name>]` table in `.jetl/run.toml` that names the
