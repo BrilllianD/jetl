@@ -453,7 +453,7 @@ first one found on `PATH` is the default for a language:
 | `dlv` | `dlv dap --client-addr=unix:${socket}` (transport `client-addr`) | go | `mode = "debug"`, `outputMode = "remote"` |
 | `js-debug` | `js-debug-adapter 0 127.0.0.1` (transport `listen`) | javascript, typescript, tsx | `type = "pwa-node"`, `console = "internalConsole"` |
 
-Only `gdb` and `dlv` (delve 1.27.2, Go 1.27.3) have been tried here; the launch arguments of the other four come from reading their sources. `jetl --doctor` and Settings > Dependencies show
+Only `gdb`, `dlv` (delve 1.27.2, Go 1.27.3) and `js-debug` (v1.140.1, node 24.12) have been tried here; the launch arguments of the other three come from reading their sources. `jetl --doctor` and Settings > Dependencies show
 which are found; debugpy's row checks `python3` only, since checking the
 module would run a process.
 

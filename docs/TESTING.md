@@ -1328,7 +1328,7 @@ shell's own command line out of the match), and start only when both print nothi
 Re-run 2026-11-16 after the session tree (yman 437, Slice 4), gdb 18.1, at 80x24 and 120x40: unchanged. jetl declares `supportsStartDebuggingRequest` and accepts `startDebugging`; gdb 18.1 still sends none, so this run shows only that a single session behaves as before (the unit tests `session_tree_*` hold the tree). Captures: `~/.claude/plans/backlog-run-29-S4-evidence/dbg80` and `dbg120`.
 
 Each run exits 0 with an empty stderr on Ctrl+Q. What gdb cannot show, and the unit tests prove
-instead: the other two start orders (js-debug's and delve's), a root switch and a replaced session's silence,
+instead: the other start orders (js-debug's is in `### Scenario: Debug Node with js-debug (a session tree)`, delve's in its own), a root switch and a replaced session's silence,
 and the debugpy command (debugpy is not installed).
 
 ### Scenario: Debug a Go program with delve
@@ -1402,6 +1402,63 @@ Re-run 2026-11-16 after the session tree (yman 437, Slice 4): unchanged (steps 1
 
 Captures: `~/.claude/plans/backlog-run-29-S3-evidence/`. The unit tests also run the other start orders and the failures with a 300 ms wait
 (no address, nothing accepting).
+
+### Scenario: Debug Node with js-debug (a session tree)
+
+Needs js-debug v1.140.1 (the `js-debug-dap-v1.140.1.tar.gz` release asset, sha256 `c72fab31bcbfdce6ad1f42adfd28eff8d4681dd3b03b5e2e6f9e72e6f9927faf`,
+unpacked to `/tmp/jetl29-tools/js-debug-dap`) and node 24.12.0. The tarball has no `js-debug-adapter` command, so the run
+writes the two-line wrapper `/tmp/jetl29-tools/bin/js-debug-adapter`: `#!/bin/sh` and `exec <absolute node>
+/tmp/jetl29-tools/js-debug-dap/js-debug/src/dapDebugServer.js "$@"` (`exec` makes node the adapter process, so jetl's process
+group owns it). Run 2026-11-16 at 80x24 and at 120x40, private tmux socket `jetl29` through `/tmp/tm29.sh`, jetl started as
+`jetl /tmp/jetl29-js/proj` with `PATH=/tmp/jetl29-tools/bin:<dir of node>:...` (js-debug starts the program with the `node` on
+PATH), `RUST_LOG=jetl=debug`, `XDG_*` under `/tmp/jetl29-js/xdg`, `[lsp] enabled = false`, `[ui] toolbar = false`. Fixture
+`/tmp/jetl29-js/proj`: `main.js` (1 `const { fork } = require("child_process");`, 2 `const path = require("path");`, 3 `let total
+= 0;`, 4 `for (let i = 0; i < 3; i++) total += i;`, 5 `console.log("main total=" + total);`, 6 `const child =
+fork(path.join(__dirname, "child.js"));`, 7 `child.on("exit", (code) => console.log("child exit " + code));`), `child.js` (1 `let
+n = 0;`, 2 `for (let i = 0; i < 2; i++) {`, 3 `  n += i;`, 4 `}`, 5 `console.log("child n=" + n);`, 6 `setTimeout(() =>
+console.log("child done"), 30000);`, which keeps the child alive 30 s so a failed Stop shows), and `.jetl/run.toml` with
+`[[configs]] name = "node"`, `command = ["node", "main.js"]` and `[debug.node]` with `launch = { program =
+"${workspaceFolder}/main.js" }` and no `adapter` (the language picks the preset). Counts: `pgrep -af '[d]apDebugServer'` (the
+adapter), `pgrep -af '[j]etl29-js/proj/|[.]/main[.]js'` (the program runs as `node ./main.js`, the child as `node
+/tmp/jetl29-js/proj/child.js`) and the `/tmp/node-cdp.*.sock` files; start only when the first two print nothing.
+
+1. `jetl --doctor` with the PATH above: `ok  js-debug  /tmp/jetl29-tools/bin/js-debug-adapter (javascript, typescript, tsx)`,
+   after `dlv`. Without `/tmp/jetl29-tools/bin` on PATH: `missing  js-debug  js-debug-adapter not found (javascript, typescript,
+   tsx): the js-debug-dap-v1.140.1 tarball from ...` with the whole hint.
+2. Not installed (no `/tmp/jetl29-tools/bin` on PATH), `main.js` open (Ctrl+N), Shift+F9: the Warning toast `No debug adapter
+   found for javascript. Install one of: js-debug (the js-debug-dap-v1.140.1 tarball from github.com/microsoft/vscode-js-debug
+   releases, ...`. The toast holds four text lines and ends in an ellipsis, so the part about the `js-debug-adapter` script on
+   PATH is not shown, at 80x24 and at 120x40 (filed, yman 501; `jetl --doctor` shows all of it). Nothing starts; Ctrl+Q exits 0.
+3. With the PATH: `main.js`, Ctrl+G 5, Ctrl+F8; `child.js`, Ctrl+G 3, Ctrl+F8; back to `main.js`. Shift+F9: `Debugging node with
+   js-debug`, and `paused (breakpoint)` with `5▶` and `total = 3` as the inline value after 0.8 to 1.3 s. The log has `js-debug:
+   spawning ["js-debug-adapter", "0", "127.0.0.1"]`, `js-debug stdout: Debug server listening at 127.0.0.1:<port>`, then `dap 1:`
+   (the root, js-debug's launcher; no thread), `dap 2:` (the program) after its `startDebugging` request, and the breakpoint
+   `id 2` verified on line 5 by an event. Frames: `Thread 0: main.js [<pid>]`, top frame `main.js:5`; Variables: `Local` with
+   `total = 3 number`. The counts: one adapter, one `node ./main.js`, one `/tmp/node-cdp.*.sock`. The mark in `child.js:3` is
+   still an open circle (`○`, pending) and the Console says `Breakpoint child.js:3 not placed: no code loaded for this line`.
+4. F9: the program forks; after 0.5 to 0.8 s the editor shows `child.js` with `3▶`, `n = 0, i = 0` inline. Frames: `Thread 1:
+   child.js [<pid>]` with top frame `child.js:3`; Variables: `Block` `i = 0`, `Local` `n = 0`; the log has `dap 3:` (the child's
+   session; its breakpoint `id 1` verified on line 3) and `dap: execution point /tmp/jetl29-js/proj/child.js:2` (0-based). The
+   Console has `main total=3`. The counts: one adapter, `node ./main.js` and `node .../child.js`. **`main.js:5` is an open
+   circle again** and the Console adds `Breakpoint main.js:5 not placed: no code loaded for this line`: the answer to the
+   `setBreakpoints` on `dap 3` (verified false, `breakpoint.provisionalBreakpoint`) overwrote the mark that `dap 2` had
+   verified (filed, yman 500).
+5. F8: the title is `paused (step)`, the execution point goes to line 2, the loop header (`2▶`, `i = 0`).
+6. Ctrl+F2 while paused: one toast, `Debug session stopped`. Within 1.5 s no adapter, no `node ./main.js`, no `child.js`; the
+   `/tmp/node-cdp.*.sock` list is empty (js-debug removes its own file, so nothing needed cleaning). The log shows `disconnect`
+   to `dap 3`, then `dap 2`, then `dap 1` (deepest first), each answered success.
+7. Shift+F9 again, then Ctrl+Q while paused in `main.js`: exit 0, empty stderr (1.3 to 1.8 s), and the counts print nothing
+   within 5 s.
+8. Marks removed (Ctrl+F8 on both lines), Shift+F9: `Debugging node with js-debug`; nothing stops. The program prints
+   `main total=3`, `child n=1`; after the child's 30 s timer it prints `child done` and `child exit 0`. The adapter and both
+   node processes are still there 11 s after the start (the child is alive) and gone 31 to 32 s after it; the toast is `Debug
+   session ended`, with no exit code (js-debug sends no `exited` event; the log shows `terminated` on `dap 3`, `dap 2`, `dap 1`
+   in that order). Ctrl+Q exits 0 with an empty stderr.
+
+Captures, logs, notes and exit files: `~/.claude/plans/backlog-run-29-S5-evidence/js80` and `js120`. What only unit tests show:
+the `listen` failures (no address, nothing accepting, `stdio` with an `address`), a debugpy-style `connect` child, and the
+refusal toast for a `startDebugging` that is neither `launch` nor `attach` (`session_tree_*` and the listen tests in
+`src/app/debug.rs`).
 
 ### Scenario: forked child under gdb
 
