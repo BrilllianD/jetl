@@ -2167,6 +2167,10 @@ impl App {
     /// Swaps the selected session with the parked `id` and resets the views; `false` when there is no such parked session.
     fn debug_swap_in(&mut self, id: SessionId) -> bool {
         let Some(i) = self.debug.parked.iter().position(|l| l.id == id) else { return false };
+        // A carrier not yet answered would be answered on a parked session, which has no Run to Cursor: take it away now.
+        if self.debug.session.as_ref().and_then(|l| l.run_to.as_ref()).is_some_and(|r| !r.answered) {
+            self.debug_run_to_done();
+        }
         match self.debug.session.as_mut() {
             Some(selected) => std::mem::swap(selected, &mut self.debug.parked[i]),
             // The selected one just ended.
@@ -12288,6 +12292,24 @@ pub(crate) mod tests {
         assert_eq!(req["arguments"]["threadId"], json!(7));
         assert_eq!(app.debug.parked.len(), 1);
         assert!(app.debug.session.as_ref().unwrap().last_stop.is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn session_tree_a_parked_stop_takes_an_unanswered_run_to_carrier_away() {
+        let (mut app, dir, _fakes, mut root, child, a) = stopped_root_with_a_child("tree-run-to-swap").await;
+        let child_id = tree_rows(&app)[1].0;
+        at_line(&mut app, 4);
+        run_to_cursor(&mut app);
+        let carrier = within("the carrier", root.recv("setBreakpoints")).await;
+        assert_eq!(entries(&carrier), json!([{"line": 5}]));
+        assert!(live_of(&app).run_to.is_some());
+        child.event("stopped", json!({"reason": "breakpoint", "threadId": 1}));
+        within("the child is selected", dap_until(&mut app, |x| selected_id(x) == child_id)).await;
+        let restore = within("the root's restore", root.recv("setBreakpoints")).await;
+        assert_eq!(entries(&restore), json!([]), "the carrier is gone from the root's source");
+        assert_eq!(source(&restore), a.to_string_lossy());
+        assert!(live_of(&app).run_to.is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
