@@ -179,6 +179,8 @@ pub(super) struct Live {
     pub(super) name: String,
     /// The last stop, shown again when the session is selected; cleared by `Running`.
     pub(super) last_stop: Option<StoppedEvent>,
+    /// `Command::Stop` was sent to this session by a user Stop of the tree.
+    pub(super) stop_sent: bool,
 }
 
 /// One row of the session tree.
@@ -465,8 +467,53 @@ impl DebugState {
         self.session.iter().chain(self.parked.iter())
     }
 
+    pub(super) fn lives_mut(&mut self) -> impl Iterator<Item = &mut Live> {
+        self.session.iter_mut().chain(self.parked.iter_mut())
+    }
+
     pub(super) fn live(&self, id: SessionId) -> Option<&Live> {
         self.lives().find(|l| l.id == id)
+    }
+
+    fn live_mut(&mut self, id: SessionId) -> Option<&mut Live> {
+        self.lives_mut().find(|l| l.id == id)
+    }
+
+    /// The session the tree was started with.
+    fn root(&self) -> Option<&Live> {
+        self.lives().find(|l| l.parent.is_none())
+    }
+
+    /// Takes the session `id` and all below it out of the tree, deepest first, a higher id first among equals, `id` last.
+    fn take_subtree(&mut self, id: SessionId) -> Vec<Live> {
+        let parents: Vec<(SessionId, Option<SessionId>)> = self.lives().map(|l| (l.id, l.parent)).collect();
+        let below = |mut at: Option<SessionId>| {
+            while let Some(p) = at {
+                if p == id {
+                    return true;
+                }
+                at = parents.iter().find(|(i, _)| *i == p).and_then(|(_, q)| *q);
+            }
+            false
+        };
+        let doomed: Vec<SessionId> = parents.iter().filter(|(i, p)| *i == id || below(*p)).map(|(i, _)| *i).collect();
+        let mut taken: Vec<Live> = Vec::new();
+        if self.session.as_ref().is_some_and(|l| doomed.contains(&l.id)) {
+            taken.extend(self.session.take());
+        }
+        let (gone, kept): (Vec<Live>, Vec<Live>) = std::mem::take(&mut self.parked).into_iter().partition(|l| doomed.contains(&l.id));
+        self.parked = kept;
+        taken.extend(gone);
+        let depth = |l: &Live| {
+            let (mut d, mut at) = (0, l.parent);
+            while let Some(p) = at {
+                d += 1;
+                at = parents.iter().find(|(i, _)| *i == p).and_then(|(_, q)| *q);
+            }
+            d
+        };
+        taken.sort_by_key(|l| (std::cmp::Reverse(depth(l)), std::cmp::Reverse(l.id.0)));
+        taken
     }
 
     /// Takes the whole tree, deepest first, a higher id first among equals, the root last.
@@ -1210,9 +1257,11 @@ impl App {
     }
 
     fn debug_stop(&mut self) {
-        if let Some(live) = self.debug.session.as_mut() {
-            live.stop_requested = true;
-            live.client.send(Command::Stop);
+        if self.debug.session.is_some() {
+            for live in self.debug.lives_mut() {
+                live.stop_requested = true;
+            }
+            self.debug_stop_leaves(false);
         } else if self.debug.starting {
             if self.debug.pending_build() {
                 self.debug_panel.set_stage(Some(BuildStage::NotStarted));
@@ -1224,6 +1273,19 @@ impl App {
             self.notify(Level::Info, "Debug start cancelled");
         } else {
             self.notify(Level::Info, "No debug session is running");
+        }
+    }
+
+    /// Sends `Stop` to every session with no child in the tree, so the tree ends deepest first: each end sends it to the
+    /// new leaves (`debug_session_ended`). `only_unsent` skips the ones that have had it.
+    fn debug_stop_leaves(&mut self, only_unsent: bool) {
+        let parents: Vec<SessionId> = self.debug.lives().filter_map(|l| l.parent).collect();
+        for live in self.debug.lives_mut() {
+            if parents.contains(&live.id) || (only_unsent && live.stop_sent) {
+                continue;
+            }
+            live.stop_sent = true;
+            live.client.send(Command::Stop);
         }
     }
 
@@ -1504,6 +1566,7 @@ impl App {
             parent: None,
             name: p.name.clone(),
             last_stop: None,
+            stop_sent: false,
         });
         self.notify(Level::Info, format!("Debugging {} with {}", p.name, p.adapter.name));
         if let Some(c) = lost_cwd {
@@ -1808,13 +1871,11 @@ impl App {
             tracing::debug!("dropping a message of an old debug session");
             return;
         }
+        if let DapBody::Ended { reason } = m.body {
+            return self.debug_session_ended(m.session, reason);
+        }
         if self.debug.session.as_ref().is_none_or(|l| l.id != m.session) {
-            // A parked session: only its request for a child is handled here.
-            match m.body {
-                DapBody::StartDebugging { request, configuration } => self.debug_start_child(m.session, request, configuration),
-                other => tracing::debug!("dropping a message of a parked debug session: {other:?}"),
-            }
-            return;
+            return self.dap_parked_msg(m.session, m.body);
         }
         match m.body {
             DapBody::Phase(p) => {
@@ -1846,7 +1907,7 @@ impl App {
             DapBody::Running { epoch } => self.debug_running(epoch),
             DapBody::Response { tag, result } => self.debug_response(tag, result),
             DapBody::StartDebugging { request, configuration } => self.debug_start_child(m.session, request, configuration),
-            DapBody::Ended { reason } => self.debug_ended(reason),
+            DapBody::Ended { .. } => {}
             DapBody::Breakpoints { source, requested, result } => self.debug_breakpoints_answered(&source, &requested, &result),
             DapBody::BreakpointChanged(e) => self.debug_breakpoint_changed(&e),
             // Split and matched on the Console thread: a program can print 100 000 lines a second.
@@ -1866,6 +1927,52 @@ impl App {
                 }
             }
             DapBody::Started { capabilities } => self.debug_started(&capabilities),
+        }
+    }
+
+    /// A message of a session of the tree that is not the selected one. A stop selects its session.
+    fn dap_parked_msg(&mut self, id: SessionId, body: DapBody) {
+        match body {
+            DapBody::Stopped { epoch, event } => {
+                if self.debug_swap_in(id) {
+                    self.debug_stopped(epoch, event);
+                }
+            }
+            DapBody::Phase(p) => {
+                if let Some(l) = self.debug.live_mut(id) {
+                    l.phase = p;
+                }
+            }
+            DapBody::Running { epoch } => {
+                if let Some(l) = self.debug.live_mut(id) {
+                    l.epoch = epoch;
+                    l.last_stop = None;
+                }
+            }
+            DapBody::Exited(c) => {
+                if let Some(l) = self.debug.live_mut(id) {
+                    l.exit_code = Some(c);
+                }
+            }
+            DapBody::Output(e) => {
+                if let Some(l) = self.debug.live(id) {
+                    let _ = l.console.send(e);
+                }
+            }
+            DapBody::Error(e) => self.notify(Level::Error, e),
+            DapBody::Info(e) => self.notify(Level::Info, e),
+            DapBody::Warning(e) => self.notify(Level::Warn, e),
+            DapBody::Started { capabilities } => self.debug_started(&capabilities),
+            DapBody::BreakpointChanged(e) => self.debug_breakpoint_changed(&e),
+            DapBody::Breakpoints { source, requested, result } => {
+                self.debug_apply_breakpoints_answer(&source, &requested, &result, false);
+                self.debug_refresh_breakpoint_list();
+            }
+            DapBody::StartDebugging { request, configuration } => self.debug_start_child(id, request, configuration),
+            DapBody::Ended { .. } => {}
+            other @ (DapBody::Response { .. } | DapBody::Process(_)) => {
+                tracing::debug!("dropping a message of a parked debug session: {other:?}");
+            }
         }
     }
 
@@ -2045,6 +2152,11 @@ impl App {
         if !self.debug_swap_in(id) {
             return;
         }
+        self.debug_show_selected();
+    }
+
+    /// Shows the selected session's stop again, if it is suspended.
+    fn debug_show_selected(&mut self) {
         let shown =
             self.debug.session.as_ref().filter(|l| l.phase == Phase::Suspended).and_then(|l| l.last_stop.clone().map(|e| (l.epoch, e)));
         if let Some((epoch, event)) = shown {
@@ -2055,8 +2167,11 @@ impl App {
     /// Swaps the selected session with the parked `id` and resets the views; `false` when there is no such parked session.
     fn debug_swap_in(&mut self, id: SessionId) -> bool {
         let Some(i) = self.debug.parked.iter().position(|l| l.id == id) else { return false };
-        let Some(selected) = self.debug.session.as_mut() else { return false };
-        std::mem::swap(selected, &mut self.debug.parked[i]);
+        match self.debug.session.as_mut() {
+            Some(selected) => std::mem::swap(selected, &mut self.debug.parked[i]),
+            // The selected one just ended.
+            None => self.debug.session = Some(self.debug.parked.remove(i)),
+        }
         self.debug.parked.sort_by_key(|l| l.id.0);
         self.debug_clear_views();
         true
@@ -2065,6 +2180,9 @@ impl App {
     /// `parent` asked for a child session: dials it and adds it to the tree, selected unless the selected one is suspended.
     fn debug_start_child(&mut self, parent: SessionId, request: StartRequest, configuration: Value) {
         let generation = self.workspace.generation;
+        if self.debug.root().is_some_and(|r| r.stop_requested) {
+            return tracing::info!("dap: no child session while the tree is stopping");
+        }
         let Some(p) = self.debug.live(parent) else { return };
         let (adapter, not_started, gdb_wire, trusted_paging) = (p.adapter.clone(), p.not_started.clone(), p.gdb_wire, p.trusted_paging);
         let (console, gate, listen) = (p.console.clone(), p.gate.clone(), p.listen.clone());
@@ -2143,6 +2261,7 @@ impl App {
             parent: Some(parent),
             name,
             last_stop: None,
+            stop_sent: false,
         });
         if !self.debug.suspended() {
             self.debug_select_session(id);
@@ -2862,13 +2981,14 @@ impl App {
     /// An answer to the newest `setBreakpoints` of a source; results are positional. A closed file has no marks to
     /// update, and a mark gone since the request is not brought back.
     fn debug_breakpoints_answered(&mut self, source: &Path, requested: &[usize], result: &[Breakpoint]) {
-        self.debug_apply_breakpoints_answer(source, requested, result);
+        self.debug_apply_breakpoints_answer(source, requested, result, true);
         self.debug_refresh_breakpoint_list();
     }
 
-    fn debug_apply_breakpoints_answer(&mut self, source: &Path, requested: &[usize], result: &[Breakpoint]) {
+    /// `selected`: the answer is the selected session's, the only one Run to Cursor's entry can ride on.
+    fn debug_apply_breakpoints_answer(&mut self, source: &Path, requested: &[usize], result: &[Breakpoint], selected: bool) {
         tracing::debug!("dap: breakpoints of {}: {requested:?} answered {result:?}", source.display());
-        let skip = self.debug_run_to_answered(source, requested, result);
+        let skip = if selected { self.debug_run_to_answered(source, requested, result) } else { None };
         let Some(marks) = self.editor.breakpoint_marks_mut(source) else { return };
         let mut lines = Vec::new();
         for (line, bp) in requested.iter().zip(result) {
@@ -2921,32 +3041,70 @@ impl App {
         if !self.debug.active() {
             return;
         }
-        let Some(gdb_wire) = self.debug.session.as_ref().map(|l| l.gdb_wire) else { return };
+        let Some(gdb_wire) = self.debug.root().map(|l| l.gdb_wire) else { return };
         let now = wire_breakpoints(&self.editor.all_breakpoints(), gdb_wire);
         let open = open_sources(&self.editor, &now);
-        let Some(live) = self.debug.session.as_mut() else { return };
-        let changes = breakpoint_changes(&live.sent, &live.open, &now, &open);
-        live.sent = now;
-        live.open = open;
-        // The temporary entry of Run to Cursor rides on every change of its source, and `sent` stays the marks'.
-        let run_to = live.run_to.as_ref().map(|r| (r.source.clone(), r.line));
-        for (source, breakpoints) in changes {
-            let breakpoints = match &run_to {
-                Some((path, line)) if *path == source => with_run_to(breakpoints, *line),
-                _ => breakpoints,
-            };
-            let modified = source_modified(&self.editor, &source);
-            let lines: Vec<usize> = breakpoints.iter().map(|b| b.line).collect();
-            tracing::debug!("dap: sending breakpoints of {}: {lines:?}, modified {modified}", source.display());
-            if breakpoints.iter().any(|b| b.condition.is_some() || b.log_message.is_some() || b.hit_condition.is_some()) {
-                tracing::debug!("dap: specs of {}: {breakpoints:?}", source.display());
+        let selected = self.debug.session.as_ref().map(|l| l.id);
+        // Every live session of the tree, each against what it was last told.
+        for live in self.debug.lives_mut().filter(|l| l.phase != Phase::Ended) {
+            let changes = breakpoint_changes(&live.sent, &live.open, &now, &open);
+            live.sent = now.clone();
+            live.open = open.clone();
+            // The temporary entry of Run to Cursor rides on every change of its source, and `sent` stays the marks'.
+            let run_to = live.run_to.as_ref().filter(|_| Some(live.id) == selected).map(|r| (r.source.clone(), r.line));
+            for (source, breakpoints) in changes {
+                let breakpoints = match &run_to {
+                    Some((path, line)) if *path == source => with_run_to(breakpoints, *line),
+                    _ => breakpoints,
+                };
+                let modified = source_modified(&self.editor, &source);
+                let lines: Vec<usize> = breakpoints.iter().map(|b| b.line).collect();
+                tracing::debug!("dap: sending breakpoints of {}: {lines:?}, modified {modified}", source.display());
+                if breakpoints.iter().any(|b| b.condition.is_some() || b.log_message.is_some() || b.hit_condition.is_some()) {
+                    tracing::debug!("dap: specs of {}: {breakpoints:?}", source.display());
+                }
+                live.client.send(Command::SetBreakpoints { source, breakpoints, modified });
             }
-            self.debug.send(Command::SetBreakpoints { source, breakpoints, modified });
+        }
+    }
+
+    /// `Ended` of the session `id`. The root's ends the whole tree; another one's removes it and what it started.
+    fn debug_session_ended(&mut self, id: SessionId, reason: String) {
+        let Some(live) = self.debug.live(id) else { return };
+        if live.parent.is_none() {
+            return self.debug_ended(reason);
+        }
+        let mut removed = self.debug.take_subtree(id);
+        let ended = removed.pop().expect("the ended session is in what was removed");
+        if self.debug.session.is_none() {
+            // The selected one went: its nearest ancestor still in the tree is selected.
+            let mut at = ended.parent;
+            while let Some(p) = at {
+                if self.debug_swap_in(p) {
+                    self.debug_show_selected();
+                    break;
+                }
+                at = self.debug.live(p).and_then(|l| l.parent);
+            }
+        }
+        if !reason.is_empty() {
+            self.notify(Level::Warn, format!("Debug session '{}' ended: {reason}", ended.name));
+        }
+        let clients: Vec<DapClient> = removed.into_iter().chain([ended]).map(|l| l.client).collect();
+        self.debug.retire_clients(clients);
+        if self.debug.root().is_some_and(|r| r.stop_requested) {
+            self.debug_stop_leaves(true);
         }
     }
 
     fn debug_ended(&mut self, reason: String) {
-        let Some(live) = self.debug.session.take() else { return };
+        let mut tree = self.debug.take_tree();
+        let Some(live) = tree.pop() else { return };
+        // The root's end ends the tree: what it started is stopped, deepest first.
+        let clients: Vec<DapClient> = tree.into_iter().map(|l| l.client).collect();
+        if !clients.is_empty() {
+            self.debug.retire_clients(clients);
+        }
         self.editor.reset_breakpoint_states();
         self.debug_refresh_breakpoint_list();
         self.editor.set_execution_point(None);
@@ -12130,6 +12288,224 @@ pub(crate) mod tests {
         assert_eq!(req["arguments"]["threadId"], json!(7));
         assert_eq!(app.debug.parked.len(), 1);
         assert!(app.debug.session.as_ref().unwrap().last_stop.is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The adapter that has received `terminate` ends as `cooperate` does for the rest: `terminated`, `disconnect` answered.
+    async fn finish_stop(fake: &mut FakeAdapter) {
+        fake.event("terminated", Value::Null);
+        let disconnect = within("disconnect", fake.recv("disconnect")).await;
+        fake.respond(&disconnect, Value::Null);
+    }
+
+    /// `fake` gets no `terminate` in 300 ms.
+    async fn no_terminate(fake: &mut FakeAdapter, what: &str) {
+        assert!(tokio::time::timeout(Duration::from_millis(300), fake.recv("terminate")).await.is_err(), "{what} got a terminate");
+    }
+
+    /// The App handles messages for 300 ms.
+    async fn pump_a_while(app: &mut App) {
+        let _ = tokio::time::timeout(Duration::from_millis(300), dap_until(app, |_| false)).await;
+    }
+
+    type Three = (App, PathBuf, FakeAdapter, FakeAdapter, FakeAdapter, UnboundedReceiver<FakeAdapter>);
+
+    /// A root, its child and its grandchild, all running, the grandchild selected: (app, dir, root, child, grandchild, fakes).
+    async fn three_levels(name: &str) -> Three {
+        let (mut app, dir, mut fakes, root) = live(name, Order::LaunchDeferred).await;
+        fake_listen(&mut app);
+        let child = child_of(&mut app, &mut fakes, &root, json!({"name": "main.js [1]"})).await;
+        let grandchild = child_of(&mut app, &mut fakes, &child, json!({"name": "child.js [2]"})).await;
+        within("every session started", dap_until(&mut app, |a| a.debug.tree().iter().all(|r| r.phase != Phase::Initializing))).await;
+        (app, dir, root, child, grandchild, fakes)
+    }
+
+    #[tokio::test]
+    async fn session_tree_a_parked_stop_selects_its_session() {
+        let (mut app, dir, mut root, _child, _grandchild, _fakes) = three_levels("tree-parked-stop").await;
+        let root_id = tree_rows(&app)[0].0;
+        assert_ne!(selected_id(&app), root_id);
+        root.event("stopped", json!({"reason": "breakpoint", "threadId": 1}));
+        within("the root is selected", dap_until(&mut app, |a| selected_id(a) == root_id)).await;
+        let req = within("the root's stack", root.recv("stackTrace")).await;
+        assert_eq!(req["arguments"]["threadId"], json!(1));
+        assert_eq!(app.debug.parked.len(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn session_tree_parked_output_phase_and_exit_are_kept() {
+        let (mut app, dir, mut fakes, root) = live("tree-parked-kept", Order::LaunchDeferred).await;
+        fake_listen(&mut app);
+        let _child = child_of(&mut app, &mut fakes, &root, json!({"name": "kid"})).await;
+        let root_id = SessionId(tree_rows(&app)[0].0);
+        let child_id = selected_id(&app);
+        assert_ne!(child_id, root_id.0);
+        output(&root, "stdout", "from the root\n");
+        within("the root's output", console_until(&mut app, |x| console(x).contains(&"from the root".to_string()))).await;
+        root.event("exited", json!({"exitCode": 3}));
+        within("the root's exit code", dap_until(&mut app, |a| a.debug.live(root_id).is_some_and(|l| l.exit_code == Some(3)))).await;
+        let generation = app.workspace.generation;
+        app.dap_msg(DapMsg { generation, session: root_id, body: DapBody::Phase(Phase::Suspended) });
+        let rows = app.debug.tree();
+        assert_eq!(rows[0].phase, Phase::Suspended);
+        assert_eq!(selected_id(&app), child_id, "the child stays selected");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Ctrl+F2 with the tree's `selected` session chosen: the adapters get `terminate` one level at a time.
+    async fn stop_goes_deepest_first(name: &str, root_selected: bool) {
+        let (mut app, dir, mut root, mut child, mut grandchild, _fakes) = three_levels(name).await;
+        if root_selected {
+            app.debug_select_session(SessionId(tree_rows(&app)[0].0));
+        }
+        ctrl_f2(&mut app);
+        within("the grandchild's stop", grandchild.recv("terminate")).await;
+        no_terminate(&mut child, "the child").await;
+        no_terminate(&mut root, "the root").await;
+        finish_stop(&mut grandchild).await;
+        within("the grandchild's end", dap_until(&mut app, |a| a.debug.tree().len() == 2)).await;
+        within("the child's stop", child.recv("terminate")).await;
+        no_terminate(&mut root, "the root").await;
+        finish_stop(&mut child).await;
+        within("the child's end", dap_until(&mut app, |a| a.debug.tree().len() == 1)).await;
+        within("the root's stop", root.recv("terminate")).await;
+        finish_stop(&mut root).await;
+        within("the root's end", dap_until(&mut app, gone)).await;
+        assert_eq!(last(&app), (Level::Info, "Debug session stopped".to_string()));
+        let retiring = app.debug.retiring.take().expect("the ends are retiring");
+        within("the retire", retiring).await.expect("the retire task");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn session_tree_stop_ends_the_tree_deepest_first() {
+        stop_goes_deepest_first("tree-stop-leaf", false).await;
+        stop_goes_deepest_first("tree-stop-root", true).await;
+    }
+
+    #[tokio::test]
+    async fn session_tree_a_child_end_reselects_its_parent() {
+        let (mut app, dir, root, child, mut grandchild, _fakes) = three_levels("tree-child-end").await;
+        let ids: Vec<u64> = tree_rows(&app).iter().map(|r| r.0).collect();
+        grandchild.event("terminated", Value::Null);
+        let disconnect = within("disconnect", grandchild.recv("disconnect")).await;
+        grandchild.respond(&disconnect, Value::Null);
+        within("the grandchild's end", dap_until(&mut app, |a| a.debug.tree().len() == 2)).await;
+        assert_eq!(selected_id(&app), ids[1], "the child, not the root");
+        assert!(!texts(&app).iter().any(|t| t.starts_with("Debug session")), "{:?}", texts(&app));
+        child.close();
+        within("the child's end", dap_until(&mut app, |a| a.debug.tree().len() == 1)).await;
+        assert_eq!(last(&app), (Level::Warn, "Debug session 'main.js [1]' ended: adapter exited".to_string()));
+        assert_eq!(selected_id(&app), ids[0]);
+        drop(root);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn session_tree_a_mid_end_stops_its_subtree() {
+        let (mut app, dir, root, child, mut grandchild, _fakes) = three_levels("tree-mid-end").await;
+        child.close();
+        within("the subtree's end", dap_until(&mut app, |a| a.debug.tree().len() == 1)).await;
+        within("the grandchild's stop", grandchild.recv("terminate")).await;
+        finish_stop(&mut grandchild).await;
+        let retiring = app.debug.retiring.take().expect("the subtree is retiring");
+        within("the retire", retiring).await.expect("the retire task");
+        assert_eq!(selected_id(&app), tree_rows(&app)[0].0);
+        drop(root);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn session_tree_the_root_end_ends_all() {
+        let (mut app, dir, mut root, mut child, mut grandchild, _fakes) = three_levels("tree-root-end").await;
+        root.event("terminated", Value::Null);
+        let disconnect = within("disconnect", root.recv("disconnect")).await;
+        root.respond(&disconnect, Value::Null);
+        within("the root's end", dap_until(&mut app, gone)).await;
+        assert!(app.debug.tree().is_empty());
+        assert_eq!(last(&app), (Level::Info, "Debug session ended".to_string()));
+        within("the grandchild's stop", grandchild.recv("terminate")).await;
+        no_terminate(&mut child, "the child").await;
+        finish_stop(&mut grandchild).await;
+        within("the child's stop", child.recv("terminate")).await;
+        finish_stop(&mut child).await;
+        let retiring = app.debug.retiring.take().expect("the tree is retiring");
+        within("the retire", retiring).await.expect("the retire task");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn session_tree_breakpoint_edits_reach_every_session() {
+        let (mut app, dir, mut fakes, mut root) = live("tree-edits", Order::LaunchDeferred).await;
+        fake_listen(&mut app);
+        let mut child = child_of(&mut app, &mut fakes, &root, json!({"name": "kid"})).await;
+        within("the child's start", dap_until(&mut app, |a| a.debug.tree().iter().all(|r| r.phase != Phase::Initializing))).await;
+        let a = six(&mut app);
+        toggle(&mut app, &a, 3);
+        app.on_tick();
+        for fake in [&mut root, &mut child] {
+            let set = within("setBreakpoints", fake.recv("setBreakpoints")).await;
+            assert_eq!(lines(&set), vec![4]);
+            assert_eq!(source(&set), a.to_string_lossy());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn session_tree_no_child_while_stopping() {
+        let (mut app, dir, mut fakes, mut root) = live("tree-no-child-stopping", Order::LaunchDeferred).await;
+        fake_listen(&mut app);
+        ctrl_f2(&mut app);
+        root.request("startDebugging", json!({"request": "launch", "configuration": {"name": "late"}}));
+        pump_a_while(&mut app).await;
+        assert!(fakes.try_recv().is_err(), "a child adapter was connected");
+        assert_eq!(tree_rows(&app).len(), 1);
+        cooperate(&mut root).await;
+        within("the end", dap_until(&mut app, gone)).await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn session_tree_a_child_that_cannot_dial_ends_alone() {
+        let (mut app, dir) = test_app("tree-cannot-dial");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let script = "echo \"Debug server listening at 127.0.0.1:$1\"; exec sleep 30";
+        let command = ["sh", "-c", script, "sh", listener.local_addr().unwrap().port().to_string().as_str()].map(String::from).to_vec();
+        listen_adapter(&mut app, command, None);
+        app.debug.connect_wait = Some(Duration::from_millis(300));
+        shift_f9(&mut app);
+        handle_next(&mut app, |m| matches!(m, AppMsg::DebugReady { .. })).await;
+        let pid = app.debug.session.as_ref().unwrap().client.pid().expect("a process group");
+        let mut root = fake::over_stream(accepted(&listener).await, caps(), Order::InitializedFirst);
+        within("the root's start", async { while root.next().await["command"] != "configurationDone" {} }).await;
+        within("root running", dap_until(&mut app, |a| a.debug.phase() == Some(Phase::Running))).await;
+        let root_id = selected_id(&app);
+
+        let port = {
+            let dead = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            dead.local_addr().unwrap().port()
+        };
+        let configuration = json!({"name": "Subprocess 7", "connect": {"host": "127.0.0.1", "port": port}});
+        root.request("startDebugging", json!({"request": "attach", "configuration": configuration}));
+        let error = format!("Debug adapter 'lis' did not accept a connection at 127.0.0.1:{port} within 300ms");
+        within("the dial's toast", dap_until(&mut app, |a| texts(a).contains(&error))).await;
+        let ended = "Debug session 'Subprocess 7' ended: adapter exited".to_string();
+        within("the child's end", dap_until(&mut app, |a| texts(a).contains(&ended))).await;
+        assert_eq!(tree_rows(&app).len(), 1);
+        assert_eq!(selected_id(&app), root_id);
+        assert_eq!(app.debug.phase(), Some(Phase::Running));
+        let at = |t: &String| texts(&app).iter().position(|x| x == t).unwrap();
+        assert!(at(&error) < at(&ended));
+
+        ctrl_f2(&mut app);
+        let done = cooperate_all(vec![root]);
+        within("the end", dap_until(&mut app, gone)).await;
+        within("the fakes", done).await.expect("the fakes task");
+        if let Some(retiring) = app.debug.retiring.take() {
+            within("the retire", retiring).await.expect("the retire task");
+        }
+        assert!(group_gone(pid).await, "the adapter's group is still there");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -1325,6 +1325,8 @@ shell's own command line out of the match), and start only when both print nothi
 11. The same with Ctrl+Q instead of Ctrl+F2: jetl exits 0 with an empty stderr after 4.1 to 4.4 s,
     and neither process is left.
 
+Re-run 2026-11-16 after the session tree (yman 437, Slice 4), gdb 18.1, at 80x24 and 120x40: unchanged. jetl declares `supportsStartDebuggingRequest` and accepts `startDebugging`; gdb 18.1 still sends none, so this run shows only that a single session behaves as before (the unit tests `session_tree_*` hold the tree). Captures: `~/.claude/plans/backlog-run-29-S4-evidence/dbg80` and `dbg120`.
+
 Each run exits 0 with an empty stderr on Ctrl+Q. What gdb cannot show, and the unit tests prove
 instead: the other two start orders (js-debug's and delve's), a root switch and a replaced session's silence,
 and the debugpy command (debugpy is not installed).
@@ -1395,6 +1397,8 @@ with `demo.c` (a loop; `gcc -g -O0 -o demo demo.c`) and `.jetl/run.toml` with `[
 6. `transport = "stdio"` with `address` kept: Shift+F9 gives `Debug adapter 'sgdb' could not start: transport = "listen" is the
    only one that takes address`; `pgrep -x socat` and `pgrep -x sleep` print nothing.
 7. Restore step 1's table, Shift+F9, Ctrl+Q while paused: exit 0, empty stderr, nothing left, tmux socket `jetl29` has no server.
+
+Re-run 2026-11-16 after the session tree (yman 437, Slice 4): unchanged (steps 1-3 and 7, both sizes, gdb 18.1; captures `~/.claude/plans/backlog-run-29-S4-evidence/lis80` and `lis120`).
 
 Captures: `~/.claude/plans/backlog-run-29-S3-evidence/`. The unit tests also run the other start orders and the failures with a 300 ms wait
 (no address, nothing accepting).

@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - `[debug.adapters.<name>] transport = "listen"`: jetl starts `command`, reads its stdout and stderr for the first line holding `listening` and dials the address at its end (`host:port`, `[v6]:port`, `unix:/path` or `/path`; also the forms of dlv, js-debug and lldb-dap), retrying for up to 10 s; the new `address` key dials a given address instead. Failures show `printed no address to connect to` or `did not accept a connection at <address>`; `address` with another transport, a malformed `address` and `listen` on gdb are refused (yman 437).
+- Child debug sessions: jetl declares `supportsStartDebuggingRequest` and accepts an adapter's `startDebugging` (js-debug, debugpy), dialling the child at the root's `listen` address or at the request's `connect` host and port. A session that stops becomes the selected one, breakpoint edits reach every session, Stop ends the whole tree deepest first, and a child's end leaves its parent selected (yman 437).
 
 ### Changed
 
