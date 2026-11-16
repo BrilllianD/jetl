@@ -1171,6 +1171,7 @@ with `/tmp/tm.sh` as in "Run it", `[lsp]` `enabled = false` and `[ui]` `toolbar 
     `Delete Bookmark Group…` are enabled (no file needed). `Bookmarks…` lists the closed file's rows ending `(closed)`;
     Escape; `Rename Bookmark Group…` opens the picker; Escape; `Delete Bookmark Group…` opens its picker (or, with no
     named group, the toast `No bookmark groups`).
+    Alt+1 (Project window), Shift+F11: the Bookmarks dialog opens with the `(closed)` rows; Escape.
 15. `/tmp/tm.sh kill-server`; no `tmux -L jetl` server and no `jetl` process is left.
 
 Ctrl+F11 then the same mnemonic on its line removes the bookmark; the same

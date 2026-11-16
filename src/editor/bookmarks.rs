@@ -1114,6 +1114,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn shift_f11_shows_bookmarks_with_no_tab() {
+        let (mut app, dir) = test_app("bookmark-shift-f11");
+        let gone = app.workspace.root.join("gone.txt");
+        let in_group = |g: &str| Bookmark { mnemonic: None, group: Some(g.into()) };
+        app.editor.restore_closed_bookmarks(&[(gone.clone(), 1, in_group("API"))]);
+        assert!(app.editor.active_buffer().is_none());
+        for panel in [PanelId::Project, PanelId::Git] {
+            app.focus.set(panel);
+            key(&mut app, KeyCode::F(11), KeyModifiers::SHIFT);
+            assert!(matches!(app.dialog.as_ref().map(|d| &d.id), Some(DialogId::Bookmarks(_))), "{panel:?}");
+            assert_eq!(items(&app), ["API: ◆ gone.txt:2 (closed)"], "{panel:?}");
+            app.dialog = None;
+        }
+        open(&mut app, "a.txt", "a0\na1\n");
+        app.focus.set(PanelId::Editor);
+        key(&mut app, KeyCode::F(11), KeyModifiers::SHIFT);
+        assert!(matches!(app.dialog.as_ref().map(|d| &d.id), Some(DialogId::Bookmarks(_))));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
     async fn delete_group_action_picks_confirms_and_moves() {
         let (mut app, dir) = test_app("bookmark-delete-action");
         assert!(matches!(Action::from_id("editor.delete_bookmark_group"), Some(Action::Editor(EditorAction::DeleteBookmarkGroup))));

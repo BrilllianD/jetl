@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Rename dialogs (Rename Macro…, Rename Layout…, Rename Bookmark Group…, Rename Branch, the project tree's Rename and Rename symbol) open with the old name selected, so typing replaces it (yman 491).
 
+### Fixed
+
+- Shift+F11 (Bookmarks…) works with no tab open; it is now bound in `[global]` (yman 493).
+
 ## [0.12.0] - 2026-11-16
 
 ### Added

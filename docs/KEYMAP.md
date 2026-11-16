@@ -94,6 +94,7 @@ position report.
 | `Alt+W U` | `editor.unsplit` | Unsplit (merge the group into the one beside it) |
 | `Alt+W Shift+U` | `editor.unsplit_all` | Unsplit all (one group) |
 | `Alt+W M` | `editor.move_tab_to_opposite_group` | Move the active tab to the opposite group |
+| `Shift+F11` | `editor.show_bookmarks` | Show bookmarks |
 | `Ctrl+0` * | `editor.goto_bookmark_0` | Go to bookmark 0 |
 | `Alt+B 0` | `editor.goto_bookmark_0` | Go to bookmark 0 |
 | `Ctrl+1` * | `editor.goto_bookmark_1` | Go to bookmark 1 |
@@ -253,7 +254,6 @@ position report.
 | `Ctrl+Alt+Left` | `editor.nav_back` | Navigate back to the previous caret position |
 | `Ctrl+Alt+Right` | `editor.nav_forward` | Navigate forward |
 | `F11` | `editor.toggle_bookmark` | Toggle bookmark on the caret line |
-| `Shift+F11` | `editor.show_bookmarks` | Show bookmarks |
 | `Ctrl+F11` | `editor.toggle_numbered_bookmark` | Toggle mnemonic bookmark (a digit or letter) on the caret line |
 | `Ctrl+F8` | `debug.toggle_breakpoint` | Toggle breakpoint on each caret's line; a live debug session gets the change |
 | `Ctrl+Alt+Z` | `editor.revert_change` | Revert the change at the caret to HEAD |

@@ -215,6 +215,8 @@
 "alt-b x" = "editor.goto_bookmark_x"
 "alt-b y" = "editor.goto_bookmark_y"
 "alt-b z" = "editor.goto_bookmark_z"
+# Bookmarks… (Shift+F11) works with no file open; F11 and Ctrl+F11 stay in [editor].
+"shift-f11" = "editor.show_bookmarks"
 
 [editor]
 "enter" = "editor.newline"
@@ -314,7 +316,6 @@
 "ctrl-alt-left" = "editor.nav_back"
 "ctrl-alt-right" = "editor.nav_forward"
 "f11" = "editor.toggle_bookmark"
-"shift-f11" = "editor.show_bookmarks"
 "ctrl-f11" = "editor.toggle_numbered_bookmark"
 "ctrl-f8" = "debug.toggle_breakpoint"
 "alt-shift-f8" = "debug.edit_breakpoint"
