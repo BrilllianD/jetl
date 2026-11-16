@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The debug log (`RUST_LOG=jetl=debug`) names the command line of a debug adapter that jetl starts for a socket transport, such as dlv with its socket path (yman 494).
 - Rename dialogs (Rename Macro…, Rename Layout…, Rename Bookmark Group…, Rename Branch, the project tree's Rename and Rename symbol) open with the old name selected, so typing replaces it (yman 491).
 
 ### Fixed

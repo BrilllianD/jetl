@@ -520,7 +520,7 @@ listens on a unix socket in it and starts the adapter with `${socket}` in `comma
 `${socket}` is refused and nothing is started. jetl accepts one connection and waits 10 s for
 it; if the adapter does not connect, the start fails with a toast and the adapter's process
 group is killed. The directory is removed once the adapter has connected, at the timeout, when
-the start fails and at exit. The adapter's stdout and stderr go to the log (debug level).
+the start fails and at exit. The adapter's command line, stdout and stderr go to the log (debug level).
 With `stdio`, `${socket}` is left as written. The `gdb` adapter speaks DAP over stdio only: `transport = "client-addr"` on it is refused with a toast and nothing is started. In plain words: other local users cannot reach
 the socket, so they can neither connect before the adapter nor read the launch arguments;
 root can. If jetl is killed with SIGKILL while it waits, an empty `jetl-dap-*` directory can

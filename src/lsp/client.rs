@@ -129,9 +129,10 @@ fn spawn_server(name: &str, argv: &[String], cwd: &Path, tied: bool) -> std::io:
 }
 
 /// Start `argv` in `cwd` in its own session for an adapter that talks over a socket: stdin null, stdout and stderr
-/// to the log at debug level. The caller owns the child (`kill_on_drop`).
+/// to the log at debug level, after one line with the command line itself. The caller owns the child (`kill_on_drop`).
 pub fn spawn_logged(name: &str, argv: &[String], cwd: &Path) -> std::io::Result<tokio::process::Child> {
     let mut cmd = server_command(argv, cwd, false)?;
+    tracing::debug!("{name}: spawning {argv:?}");
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = cmd.spawn()?;
     if let Some(out) = child.stdout.take() {
@@ -719,6 +720,26 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         panic!("the log lacks the adapter's lines: {log:?}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn spawn_logged_logs_its_argv() {
+        let buf = LogBuf::default();
+        let sub = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::DEBUG)
+            .with_ansi(false)
+            .with_writer({
+                let buf = buf.clone();
+                move || buf.clone()
+            })
+            .finish();
+        let _guard = tracing::subscriber::set_default(sub);
+        let argv = ["sh", "-c", "exit 0"].map(String::from);
+        let mut child = spawn_logged("adapt", &argv, Path::new("/tmp")).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), child.wait()).await.expect("exits in time").unwrap();
+        let log = String::from_utf8_lossy(&buf.0.lock().unwrap()).into_owned();
+        assert!(log.contains(r#"adapt: spawning ["sh", "-c", "exit 0"]"#), "the log lacks the argv line: {log:?}");
     }
 
     const GEN: u64 = 3;

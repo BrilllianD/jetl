@@ -1336,7 +1336,8 @@ dlv's own; both are gone after the stop.
    the menu fills the window down to its border, which holds 8 rows, so a longer list has not been seen. While paused,
    `pgrep -a dlv` shows `dlv dap --client-addr=unix:/tmp/jetl28-go/xdg/run/jetl-dap-<pid>-0-<hex>/sock` and the `jetl-dap-*`
    directory does not exist (removed at the accept). The jetl log holds no argv of dlv and no `dlv stdout` line: delve's own text arrives as DAP
-   `output` events, which the Console shows (`Building ...`, `Type 'dlv help' ...`).
+   `output` events, which the Console shows (`Building ...`, `Type 'dlv help' ...`). Since yman 494 the log has
+   one line `dlv: spawning [...]` with the socket path (unit test `spawn_logged_logs_its_argv`; dlv not re-run).
 3. F8: the execution point moves from line 13 to 14. F9: the next stop is `13▶` with `i = 1`. The Console holds `sum=0`:
    `outputMode = "remote"` brings the program's output into it.
 4. Ctrl+F2: `Debug session stopped`; within 2 s no `dlv`, no `__debug_bin` process, and no `__debug_bin*` file in `proj`.
