@@ -642,6 +642,10 @@ pub enum DebugAction {
     ChooseThread,
     /// Make a thread the one shown and stepped (the menu's rows).
     SelectThread(i64),
+    /// The menu of the debug session tree.
+    ChooseSession,
+    /// Make a session the selected one (the menu's rows).
+    SelectSession(u64),
     // The Debug tool window's Console and Frames lists.
     Up,
     Down,
@@ -1338,6 +1342,7 @@ pub static REGISTRY: LazyLock<Vec<ActionInfo>> = LazyLock::new(|| {
         "debug.end" => "Debug: last line", Debug(DebugAction::End);
         "debug.open" => "Debug: jump to the selected line's location", Debug(DebugAction::Open);
         "debug.choose_thread" => "Debug: choose the thread", Debug(DebugAction::ChooseThread);
+        "debug.choose_session" => "Debug: choose the debug session", Debug(DebugAction::ChooseSession);
         "debug.expand" => "Debug: expand the selected variable", Debug(DebugAction::Expand);
         "debug.collapse" => "Debug: collapse the selected variable", Debug(DebugAction::Collapse);
 
@@ -1527,7 +1532,7 @@ impl Action {
                 | DebugAction::Collapse
                 | DebugAction::RemoveWatch,
             ) => &["debug", "global"],
-            Action::Debug(DebugAction::ChooseThread) => &["debug", "global"],
+            Action::Debug(DebugAction::ChooseThread | DebugAction::ChooseSession) => &["debug", "global"],
             Action::Debug(_) => &["global"],
             Action::Problems(_) => &["problems", "global"],
             Action::History(_) => &["local_history", "global"],

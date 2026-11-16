@@ -473,6 +473,7 @@ position report.
 | `End` | `debug.end` | Debug: last line |
 | `Enter` | `debug.open` | Debug: jump to the selected line's location |
 | `T` | `debug.choose_thread` | Debug: choose the thread |
+| `S` | `debug.choose_session` | Debug: choose the debug session |
 | `Right` | `debug.expand` | Debug: expand the selected variable |
 | `Left` | `debug.collapse` | Debug: collapse the selected variable |
 

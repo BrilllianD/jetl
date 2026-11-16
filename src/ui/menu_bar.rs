@@ -509,6 +509,13 @@ mod tests {
         assert!(needs_buffer(&Action::Editor(EditorAction::MoveBookmarkToGroup)));
     }
 
+    #[test]
+    fn the_session_chooser_needs_no_open_tab() {
+        use crate::actions::DebugAction;
+        assert!(!needs_buffer(&Action::Debug(DebugAction::ChooseSession)));
+        assert!(!needs_buffer(&Action::Debug(DebugAction::SelectSession(1))));
+    }
+
     fn bar() -> MenuBar {
         bar_with(Icons::Unicode)
     }

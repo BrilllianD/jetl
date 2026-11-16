@@ -185,8 +185,6 @@ pub(super) struct Live {
 
 /// One row of the session tree.
 #[derive(Debug, Clone, PartialEq)]
-// Read by the session chooser (yman 437, Slice 7).
-#[cfg_attr(not(test), allow(dead_code))]
 pub(super) struct SessionRow {
     pub(super) id: SessionId,
     pub(super) depth: usize,
@@ -537,7 +535,6 @@ impl DebugState {
     }
 
     /// The tree in pre-order by id.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(super) fn tree(&self) -> Vec<SessionRow> {
         let mut all: Vec<&Live> = self.lives().collect();
         all.sort_by_key(|l| l.id.0);
@@ -1101,6 +1098,8 @@ impl App {
             DebugAction::ShowExecutionPoint => self.debug_show_execution_point(),
             DebugAction::ChooseThread => self.debug_choose_thread(),
             DebugAction::SelectThread(t) => self.debug_select_thread(t),
+            DebugAction::ChooseSession => self.debug_choose_session(),
+            DebugAction::SelectSession(id) => self.debug_select_session(SessionId(id)),
             DebugAction::Evaluate => self.debug_evaluate_dialog(),
             DebugAction::RunToCursor => self.debug_run_to_cursor(),
             DebugAction::EditBreakpoint => self.debug_edit_breakpoint_at_caret(),
@@ -2849,6 +2848,30 @@ impl App {
         let tag = DapTag { epoch, kind: TagKind::Frames { thread, seq } };
         let arguments = json!({"threadId": thread, "startFrame": 0, "levels": 20});
         self.debug.send(Command::Request { command: "stackTrace".into(), arguments, tag });
+    }
+
+    /// `s`: the menu of the session tree; a row selects that session.
+    fn debug_choose_session(&mut self) {
+        let rows = self.debug.tree();
+        match rows.len() {
+            0 => return self.notify(Level::Info, "No debug session"),
+            1 => return self.notify(Level::Info, "Only one debug session"),
+            _ => {}
+        }
+        if !self.debug_window_shown() {
+            return self.notify(Level::Info, "The Debug window is not shown");
+        }
+        self.debug_panel.set_tab(DebugTab::Frames);
+        let items: Vec<MenuItem> = rows
+            .into_iter()
+            .map(|row| {
+                let paused = if row.phase == Phase::Suspended { "  paused" } else { "" };
+                let label = format!("{}{}{paused}", "  ".repeat(row.depth), row.name);
+                MenuItem::new(label, Action::Debug(DebugAction::SelectSession(row.id.0))).enabled(!row.selected)
+            })
+            .collect();
+        let (x, y) = self.debug_panel.menu_anchor();
+        self.apply_effects(vec![Effect::ContextMenu(ContextMenu::new(items, x, y).shifted())]);
     }
 
     fn debug_resume(&mut self, kind: ResumeKind) {
@@ -9085,6 +9108,7 @@ pub(crate) mod tests {
         assert_eq!(action_of(&mut app, key(F8, KeyModifiers::SHIFT)), dbg(DebugAction::StepOut));
         assert_eq!(action_of(&mut app, key(KeyCode::F(10), KeyModifiers::ALT)), dbg(DebugAction::ShowExecutionPoint));
         assert_eq!(action_of(&mut app, k(KeyCode::Char('t'))), dbg(DebugAction::ChooseThread));
+        assert_eq!(action_of(&mut app, k(KeyCode::Char('s'))), dbg(DebugAction::ChooseSession));
         assert_eq!(
             action_of(&mut app, key(KeyCode::Right, KeyModifiers::ALT)),
             Some(Action::App(crate::actions::AppAction::NextToolWindowTab)),
@@ -12346,6 +12370,96 @@ pub(crate) mod tests {
         let grandchild = child_of(&mut app, &mut fakes, &child, json!({"name": "child.js [2]"})).await;
         within("every session started", dap_until(&mut app, |a| a.debug.tree().iter().all(|r| r.phase != Phase::Initializing))).await;
         (app, dir, root, child, grandchild, fakes)
+    }
+
+    /// The open menu's (label, enabled, action) rows.
+    fn menu_rows(app: &App) -> Vec<(String, bool, Option<Action>)> {
+        let menu = app.menu.as_ref().expect("a menu");
+        menu.items.iter().map(|i| (i.label.clone(), i.enabled, i.action.clone())).collect()
+    }
+
+    fn select_session(id: u64) -> Option<Action> {
+        Some(Action::Debug(DebugAction::SelectSession(id)))
+    }
+
+    #[tokio::test]
+    async fn session_chooser_lists_the_tree_indented() {
+        let (mut app, dir, _root, _child, _grandchild, _fakes) = three_levels("chooser-indent").await;
+        let ids: Vec<u64> = tree_rows(&app).iter().map(|r| r.0).collect();
+        in_frames(&mut app);
+        app.debug_panel.set_tab(DebugTab::Console);
+        press(&mut app, KeyCode::Char('s'));
+        assert_eq!(
+            menu_rows(&app),
+            [
+                ("demo".to_string(), true, select_session(ids[0])),
+                ("  main.js [1]".to_string(), true, select_session(ids[1])),
+                ("    child.js [2]".to_string(), false, select_session(ids[2])),
+            ]
+        );
+        assert_eq!(app.debug_panel.tab(), DebugTab::Frames);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn session_chooser_marks_paused_sessions() {
+        let (mut app, dir, _fakes, _root, _child, _a) = stopped_root_with_a_child("chooser-paused").await;
+        let ids: Vec<u64> = tree_rows(&app).iter().map(|r| r.0).collect();
+        app.perform(Action::Debug(DebugAction::ChooseSession));
+        assert_eq!(
+            menu_rows(&app),
+            [("demo  paused".to_string(), false, select_session(ids[0])), ("  kid".to_string(), true, select_session(ids[1]))]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn session_chooser_refuses_without_a_tree() {
+        let (mut app, dir) = test_app("chooser-none");
+        app.perform(Action::Debug(DebugAction::ChooseSession));
+        assert_eq!(last(&app), (Level::Info, "No debug session".to_string()));
+        assert!(app.menu.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let (mut app, dir, _fakes, _fake) = live("chooser-one", Order::LaunchDeferred).await;
+        app.perform(Action::Debug(DebugAction::ChooseSession));
+        assert_eq!(last(&app), (Level::Info, "Only one debug session".to_string()));
+        assert!(app.menu.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let (mut app, dir, _root, _child, _grandchild, _fakes) = three_levels("chooser-hidden").await;
+        app.debug_panel.set_tab(DebugTab::Console);
+        app.layout.hide(ToolWindowId::Debug);
+        app.perform(Action::Debug(DebugAction::ChooseSession));
+        assert_eq!(last(&app), (Level::Info, "The Debug window is not shown".to_string()));
+        assert!(app.menu.is_none());
+        assert_eq!(app.debug_panel.tab(), DebugTab::Console);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn session_chooser_selecting_a_parked_paused_session_shows_its_frames() {
+        let (mut app, dir, _fakes, mut root, _child, a) = stopped_root_with_a_child("chooser-select").await;
+        let ids: Vec<u64> = tree_rows(&app).iter().map(|r| r.0).collect();
+        in_frames(&mut app);
+        press(&mut app, KeyCode::Char('s'));
+        app.menu = None;
+        app.perform(Action::Debug(DebugAction::SelectSession(ids[1])));
+        assert_eq!(selected_id(&app), ids[1]);
+        press(&mut app, KeyCode::Char('s'));
+        assert!(menu_rows(&app)[0].1);
+        app.menu = None;
+        let before = tree_rows(&app);
+        app.perform(Action::Debug(DebugAction::SelectSession(999)));
+        assert_eq!(tree_rows(&app), before, "an unknown id changes nothing");
+        app.perform(Action::Debug(DebugAction::SelectSession(ids[0])));
+        assert_eq!(selected_id(&app), ids[0]);
+        let req = within("the root's stack", root.recv("stackTrace")).await;
+        root.respond(&req, json!({"stackFrames": [frame_at(0, "add", &a, 3)]}));
+        within("frames", dap_until(&mut app, |x| x.debug_panel.frame(0).is_some())).await;
+        assert_eq!(names(&app), ["add"]);
+        assert_eq!(selected_id(&app), ids[0]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
