@@ -5320,7 +5320,13 @@ fn debug_marks(theme: &Theme) -> Vec<Mark> {
 }
 
 /// A paused session whose Frames tab lists `add`, `main` and a frame with no source, the second one selected.
-async fn frames_window(name: &str, add: &str, width: u16, height: u16) -> (Fixture, ratatui::Terminal<ratatui::backend::TestBackend>) {
+async fn frames_window(
+    name: &str,
+    add: &str,
+    width: u16,
+    height: u16,
+    child: Option<&str>,
+) -> (Fixture, ratatui::Terminal<ratatui::backend::TestBackend>) {
     use super::debug::tests::{DEMO, caps, paused, six, with_fake_adapters, write_run_toml};
     use crate::actions::{Action, DebugAction};
     use crate::dap::fake::Order;
@@ -5331,7 +5337,15 @@ async fn frames_window(name: &str, add: &str, width: u16, height: u16) -> (Fixtu
     let mut fakes = with_fake_adapters(app, caps(), Order::LaunchEarly);
     write_run_toml(app, DEMO);
     let a = six(app);
-    let _fake = paused(app, &mut fakes, &a, 3).await;
+    let fake = paused(app, &mut fakes, &a, 3).await;
+    // Held until the draw: dropping the child's adapter ends it and the tree shrinks to one.
+    let _child = match child {
+        Some(n) => {
+            super::debug::tests::fake_listen(app);
+            Some(super::debug::tests::child_of(app, &mut fakes, &fake, serde_json::json!({"name": n})).await)
+        }
+        None => None,
+    };
     let row = |id: i64, name: &str, place: Option<&str>| FrameRow {
         id,
         name: name.into(),
@@ -5353,7 +5367,7 @@ async fn frames_window(name: &str, add: &str, width: u16, height: u16) -> (Fixtu
 
 #[tokio::test]
 async fn debug_window_frames() {
-    let (fx, term) = frames_window("debug-frames", "add", 120, 40).await;
+    let (fx, term) = frames_window("debug-frames", "add", 120, 40, None).await;
     let mut marks = debug_marks(&fx.app.theme);
     marks.push(Mark::style('W', "selected row", fx.app.theme.list_selected));
     assert_snapshot!("debug_window_frames", snapshot(&term, &marks, None));
@@ -5361,10 +5375,18 @@ async fn debug_window_frames() {
 
 #[tokio::test]
 async fn debug_window_frames_narrow() {
-    let (fx, term) = frames_window("debug-frames-narrow", &"a".repeat(200), 80, 24).await;
+    let (fx, term) = frames_window("debug-frames-narrow", &"a".repeat(200), 80, 24, None).await;
     let mut marks = debug_marks(&fx.app.theme);
     marks.push(Mark::style('W', "selected row", fx.app.theme.list_selected));
     assert_snapshot!("debug_window_frames_narrow", snapshot(&term, &marks, None));
+}
+
+#[tokio::test]
+async fn debug_window_frames_sessions() {
+    let (fx, term) = frames_window("debug-frames-sessions", "add", 80, 24, Some("main.js [1]")).await;
+    let mut marks = debug_marks(&fx.app.theme);
+    marks.push(Mark::style('W', "selected row", fx.app.theme.list_selected));
+    assert_snapshot!("debug_window_frames_sessions", snapshot(&term, &marks, None));
 }
 
 /// A paused session in `add` whose Disassembly tab lists the C probe's rows from `0x555555555139`, the pc on row 3 and

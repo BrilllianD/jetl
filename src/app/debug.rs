@@ -549,6 +549,16 @@ impl DebugState {
         rows
     }
 
+    /// The Frames tab's session line: the selected session among the tree's, or `None` for a tree of fewer than two.
+    pub(crate) fn session_line(&self) -> Option<String> {
+        let rows = self.tree();
+        if rows.len() < 2 {
+            return None;
+        }
+        let k = rows.iter().position(|r| r.selected)?;
+        Some(format!(" Session: {} ({} of {}) ▾ ", rows[k].name, k + 1, rows.len()))
+    }
+
     /// Stops the tree gracefully and returns what to wait for. `DapClient::shutdown` sends its own `Stop`.
     fn retire(&mut self) -> Option<JoinHandle<()>> {
         // Dropping the build kills its process group.
@@ -2870,7 +2880,7 @@ impl App {
                 MenuItem::new(label, Action::Debug(DebugAction::SelectSession(row.id.0))).enabled(!row.selected)
             })
             .collect();
-        let (x, y) = self.debug_panel.menu_anchor();
+        let (x, y) = self.debug_panel.session_anchor();
         self.apply_effects(vec![Effect::ContextMenu(ContextMenu::new(items, x, y).shifted())]);
     }
 
@@ -12078,7 +12088,7 @@ pub(crate) mod tests {
     // ---- the session tree (yman 437) ----
 
     /// The root's `listen` as a resolved address, for Fake adapters that have none.
-    fn fake_listen(app: &mut App) {
+    pub(crate) fn fake_listen(app: &mut App) {
         let addr: ListenAddr = Arc::new(std::sync::OnceLock::from(DialAddr::Tcp("127.0.0.1:9".into())));
         app.debug.session.as_mut().unwrap().listen = Some(addr);
     }
@@ -12111,7 +12121,7 @@ pub(crate) mod tests {
     }
 
     /// `parent` asks for a launch child with `configuration`; returns the child's adapter once the App has added it.
-    async fn child_of(
+    pub(crate) async fn child_of(
         app: &mut App,
         fakes: &mut UnboundedReceiver<FakeAdapter>,
         parent: &FakeAdapter,
@@ -12292,6 +12302,20 @@ pub(crate) mod tests {
         within("suspended", dap_until(&mut app, |x| x.debug.suspended())).await;
         let child = child_of(&mut app, &mut fakes, &root, json!({"name": "kid"})).await;
         (app, dir, fakes, root, child, a)
+    }
+
+    #[tokio::test]
+    async fn session_line_counts_the_tree() {
+        let (app, dir, _fakes, _root) = live("line-counts", Order::LaunchDeferred).await;
+        assert_eq!(app.debug.session_line(), None);
+        let _ = std::fs::remove_dir_all(&dir);
+        let (mut app, dir, _fakes, _root, child, _a) = stopped_root_with_a_child("line-counts-2").await;
+        assert_eq!(app.debug.session_line().as_deref(), Some(" Session: demo (1 of 2) ▾ "));
+        let id = app.debug.tree()[1].id;
+        app.debug_select_session(id);
+        assert_eq!(app.debug.session_line().as_deref(), Some(" Session: kid (2 of 2) ▾ "));
+        drop(child);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]

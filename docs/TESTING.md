@@ -1455,6 +1455,24 @@ adapter), `pgrep -af '[j]etl29-js/proj/|[.]/main[.]js'` (the program runs as `no
    session ended`, with no exit code (js-debug sends no `exited` event; the log shows `terminated` on `dap 3`, `dap 2`, `dap 1`
    in that order). Ctrl+Q exits 0 with an empty stderr.
 
+Session line and chooser (yman 437, run 2026-11-16 at 80x24 and 120x40, captures `~/.claude/plans/backlog-run-29-S7-evidence/ses80` and
+`ses120`; marks on `main.js:5` and `child.js:3`, the Frames tab up before the start):
+
+9. Before the start the Frames tab says `Shift+F9 starts the selected configuration`; after Shift+F9, with only the root, it
+   says `Frames show while the program is paused` and has no session line.
+10. Paused in `main.js:5`: the first row of the tab is ` Session: main.js [<pid>] (2 of 2) ▾ ` (tab colour), then `Thread 0:
+    main.js [<pid>] ▾`, then the frames.
+11. F9, stopped in `child.js:3`: ` Session: child.js [<pid>] (3 of 3) ▾ `, `Thread 1: child.js [<pid>] ▾`.
+12. `s`: a menu under the line with three rows, `node`, `  main.js [<pid>]` and `    child.js [<pid>]  paused` (two spaces of indent
+    per level; the selected row, `child.js`, is disabled). Esc closes it. A left click on the line (an SGR mouse press and
+    release sent with `send-keys -l`) opens the same menu.
+13. `s`, Enter on the first row (`node`): ` Session: node (1 of 3) ▾ `, the title says `running`, the tab says `Frames show while
+    the program is paused`. `s` again: the menu lists the same three rows, `node` now the disabled one. Enter on the first
+    enabled row (`main.js`): ` Session: main.js [<pid>] (2 of 3) ▾ `, running, the same hint. Choosing `child.js` shows its
+    line `(3 of 3)`, `Thread 1` and the frames at `child.js:3` again.
+14. Ctrl+F2: the title says `ended`, the line is gone with the tree, and within 0.7 s `pgrep` finds no `dapDebugServer`
+    and no `main.js`/`child.js` process, and no `/tmp/node-cdp.*.sock` is left. Ctrl+Q exits 0 with an empty stderr.
+
 Captures, logs, notes and exit files: `~/.claude/plans/backlog-run-29-S5-evidence/js80` and `js120`. What only unit tests show:
 the `listen` failures (no address, nothing accepting, `stdio` with an `address`), a debugpy-style `connect` child, and the
 refusal toast for a `startDebugging` that is neither `launch` nor `attach` (`session_tree_*` and the listen tests in

@@ -186,6 +186,9 @@ pub struct DebugPanel {
     /// Screen cells of the drawn tabs.
     tab_hits: Vec<(DebugTab, Rect)>,
     thread_rect: Rect,
+    /// The session line the App formats, shown while the tree has two or more sessions; pushed before each render.
+    session_line: Option<String>,
+    session_rect: Rect,
     /// What the user opened, closed and selected in the Variables tab, per function, for this session. `bump` does
     /// not touch it: only the user's acts change it, so a stop never shrinks it.
     kept: KeptPaths,
@@ -518,13 +521,32 @@ impl DebugPanel {
         }
     }
 
+    /// The text of the session line, or `None` for no line (fewer than two sessions).
+    pub fn set_session_line(&mut self, line: Option<String>) {
+        self.session_line = line;
+    }
+
+    /// Where the session menu opens: under the session line, else under the first tab, else the corner. The menu
+    /// draws one row below its anchor. Off the Frames tab the line is not drawn yet, but it will be, right under the
+    /// tab row.
+    pub fn session_anchor(&self) -> (u16, u16) {
+        if self.session_rect.width > 0 {
+            (self.session_rect.x, self.session_rect.y)
+        } else if let Some((_, r)) = self.tab_hits.first() {
+            (r.x, r.y + 1)
+        } else {
+            (0, 0)
+        }
+    }
+
     /// Where a menu opens: under the thread row, else under the first tab, else the corner. The menu draws one row
-    /// below its anchor. Off the Frames tab the thread row is not drawn yet, but it will be, right under the tab row.
+    /// below its anchor. Off the Frames tab the thread row is not drawn yet, but it will be, right under the tab row
+    /// (and under the session line, when there is one).
     pub fn menu_anchor(&self) -> (u16, u16) {
         if self.thread_rect.width > 0 {
             (self.thread_rect.x, self.thread_rect.y)
         } else if let Some((_, r)) = self.tab_hits.first() {
-            (r.x, r.y + u16::from(self.thread.is_some()))
+            (r.x, r.y + u16::from(self.session_line.is_some()) + u16::from(self.thread.is_some()))
         } else {
             (0, 0)
         }
@@ -596,6 +618,7 @@ impl DebugPanel {
         self.hits.clear();
         self.tab_hits.clear();
         self.thread_rect = Rect::default();
+        self.session_rect = Rect::default();
         self.link_rects.clear();
         self.list_rect = Rect::default();
         if r.height == 0 || r.width < 4 {
@@ -831,7 +854,8 @@ impl DebugPanel {
         out
     }
 
-    /// The Frames tab: the thread row, then the stack. Only while paused; the rows are valid for that stop only.
+    /// The Frames tab: the session line (with two or more sessions), the thread row, then the stack. The stack only
+    /// while paused; the rows are valid for that stop only.
     fn render_frames(&mut self, buf: &mut ratatui::buffer::Buffer, content: Rect, focused: bool, theme: &Theme, phase: Option<Phase>) {
         let hint = |buf: &mut ratatui::buffer::Buffer, text: &str| {
             buf.set_stringn(content.x + 1, content.y, text, content.width.saturating_sub(1) as usize, theme.dim);
@@ -839,6 +863,18 @@ impl DebugPanel {
         if self.session.is_none() {
             return hint(buf, "Shift+F9 starts the selected configuration");
         }
+        let mut content = content;
+        if let Some(line) = &self.session_line {
+            let mut x = content.x;
+            self.session_rect = put(buf, &mut x, content.y, content.right(), line, theme.tab_active);
+            if content.height <= 1 {
+                return;
+            }
+            content = Rect::new(content.x, content.y + 1, content.width, content.height - 1);
+        }
+        let hint = |buf: &mut ratatui::buffer::Buffer, text: &str| {
+            buf.set_stringn(content.x + 1, content.y, text, content.width.saturating_sub(1) as usize, theme.dim);
+        };
         if phase != Some(Phase::Suspended) {
             return hint(buf, "Frames show while the program is paused");
         }
@@ -896,6 +932,10 @@ impl DebugPanel {
                 if let Some((tab, _)) = self.tab_hits.iter().find(|(_, r)| r.contains(pos)).copied() {
                     self.set_tab(tab);
                 }
+                true
+            }
+            MouseEventKind::Down(MouseButton::Left) if self.session_rect.width > 0 && self.session_rect.contains(pos) => {
+                cx.effects.push(Effect::Perform(crate::actions::Action::Debug(DebugAction::ChooseSession)));
                 true
             }
             MouseEventKind::Down(MouseButton::Left) if self.thread_rect.width > 0 && self.thread_rect.contains(pos) => {
@@ -1798,6 +1838,42 @@ mod tests {
         p.set_tab(DebugTab::Frames);
         let frames = draw(&mut p, 60, 10, Some(Phase::Suspended));
         assert!(row_text(&frames, p.menu_anchor().1, 60).contains("Thread 1"), "the thread row is the anchor's");
+    }
+
+    #[test]
+    fn the_session_line_opens_the_session_menu() {
+        let line = " Session: demo (1 of 2) ▾ ";
+        let mut p = suspended_with(three());
+        p.set_session_line(Some(line.into()));
+        let term = draw(&mut p, 60, 10, Some(Phase::Suspended));
+        assert!(row_text(&term, 3, 60).contains(line), "{}", row_text(&term, 3, 60));
+        assert!(row_text(&term, 4, 60).contains(" Thread 1: t ▾ "), "{}", row_text(&term, 4, 60));
+        let r = p.session_rect;
+        assert!(r.width > 0);
+        let mut handled = false;
+        let fx = with_cx(|cx| handled = p.handle_mouse(&press(r.x + 2, r.y, 1), Some(Phase::Suspended), cx));
+        assert!(handled);
+        assert!(matches!(fx.as_slice(), [Effect::Perform(Action::Debug(DebugAction::ChooseSession))]), "{fx:?}");
+        assert_eq!(p.session_anchor(), (r.x, r.y));
+        // In every other phase the line is still the first row, the hint the next, and no thread row.
+        for phase in PHASES.into_iter().filter(|ph| ph.is_some() && *ph != Some(Phase::Suspended)) {
+            let term = draw(&mut p, 60, 10, phase);
+            assert!(row_text(&term, 3, 60).contains(line), "{phase:?}: {}", row_text(&term, 3, 60));
+            assert_eq!(p.thread_rect, Rect::default(), "{phase:?}");
+            assert!(row_text(&term, 4, 60).contains("Frames show while the program is paused"), "{phase:?}: {}", row_text(&term, 4, 60));
+        }
+        // The Console tab: no line drawn, the anchors point where it will be.
+        p.set_tab(DebugTab::Console);
+        draw(&mut p, 60, 10, Some(Phase::Suspended));
+        assert_eq!(p.session_rect, Rect::default());
+        assert_eq!(p.session_anchor().1, p.tab_hits[0].1.y + 1);
+        assert_eq!(p.menu_anchor().1, p.tab_hits[0].1.y + 2);
+        // No line: the thread row is back on row 3.
+        p.set_tab(DebugTab::Frames);
+        p.set_session_line(None);
+        let term = draw(&mut p, 60, 10, Some(Phase::Suspended));
+        assert!(row_text(&term, 3, 60).contains(" Thread 1: t ▾ "), "{}", row_text(&term, 3, 60));
+        assert_eq!(p.session_rect, Rect::default());
     }
 
     /// The menu `debug.choose_thread` opens, drawn over the panel in a terminal `h` rows high; the thread row's

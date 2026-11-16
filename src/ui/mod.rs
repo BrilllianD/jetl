@@ -77,6 +77,8 @@ pub fn render_tool_window(app: &mut App, frame: &mut Frame, tw: ToolWindowId, r:
         ToolWindowId::Hierarchy => app.hierarchy_panel.render(frame, r, focused, theme, app.hierarchy.as_ref()),
         ToolWindowId::Debug => {
             let phase = app.debug.phase();
+            let line = app.debug.session_line();
+            app.debug_panel.set_session_line(line);
             app.debug_panel.render(frame, r, focused, theme, phase);
         }
     }
