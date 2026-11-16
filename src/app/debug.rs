@@ -3450,8 +3450,7 @@ pub(crate) mod tests {
             a.config.debug.adapters.insert("debugpy".into(), o);
         };
         let python = refused("debug-refuse-python", &with("language = \"python\""), py).await;
-        assert_eq!(python.0, Level::Warn);
-        assert!(python.1.starts_with("No debug adapter found for python. Install one of: debugpy ("), "{}", python.1);
+        assert_eq!(python, warn("No debug adapter found for python: nonexistent-dap-xyz not found. See jetl --doctor"));
         let needs_build = warn("Cannot debug 'demo': ${artifact} needs a build step: add build = [...] to its debug table");
         for (i, launch) in ["launch = { program = \"${artifact}\" }", "launch = { program = \"x\", args = [\"-a\", \"${artifact}\"] }"]
             .into_iter()

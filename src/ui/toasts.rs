@@ -101,7 +101,7 @@ impl Toasts {
             return;
         }
         let right = area.right().saturating_sub(1);
-        let mut w = (area.width / 2).clamp(22, 52);
+        let mut w = toast_width(area.width);
         let mut x = right.saturating_sub(w);
         // A toast's edge on a gutter hides its marks: start right of it. Only a gutter
         // that leaves MIN_W cells counts; a toast narrower than that would not read.
@@ -161,6 +161,20 @@ impl Toasts {
     }
 }
 
+/// The width of a toast in an area `area_width` cells wide, before any gutter narrows it.
+fn toast_width(area_width: u16) -> u16 {
+    (area_width / 2).clamp(22, 52)
+}
+
+/// True when `text` shows whole, with no `…`, in a toast in an area `area_width` wide, and in the
+/// narrowest toast, the one beside an editor gutter.
+#[cfg(test)]
+pub(crate) fn fits(text: &str, area_width: u16) -> bool {
+    [usize::from(toast_width(area_width) - 4), usize::from(MIN_W - 4)]
+        .into_iter()
+        .all(|cells| wrap(text, cells, usize::MAX).len() <= MAX_LINES)
+}
+
 /// Greedy wrap at spaces (or anywhere for long words) into at most
 /// `max_lines` lines of `width` cells; a cut last line ends with `…`.
 pub(crate) fn wrap(text: &str, width: usize, max_lines: usize) -> Vec<String> {
@@ -203,6 +217,16 @@ pub(crate) fn wrap(text: &str, width: usize, max_lines: usize) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn fits_uses_the_toast_line_limit() {
+        assert!(super::fits("short", 80));
+        assert!(!super::fits(&"word ".repeat(40), 120));
+        // 26 cells: four lines of 25 and 24 chars fill the limit; one more word makes a fifth.
+        let four = "aaaaaaaaaaaaaaaaaaaaaaaaa bbbbbbbbbbbbbbbbbbbbbbbbb ccccccccccccccccccccccccc ddddddddddddddddddddddddd";
+        assert!(super::fits(four, 80));
+        assert!(!super::fits(&format!("{four} e"), 80));
+    }
+
     use super::*;
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;

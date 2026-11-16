@@ -1298,7 +1298,7 @@ shell's own command line out of the match), and start only when both print nothi
    nothing live reaches Run: `No task is running`.
 3. Rewrite `.jetl/run.toml` and press Shift+F9 each time: without a `[debug.demo]` table,
    `No debug configuration: add [debug.<name>] to .jetl/run.toml`; with `adapter = "codelldb"`, the
-   toast says `codelldb not found` with its install hint; with `launch = "x"`, a toast with
+   toast is `Debug adapter 'codelldb': codelldb not found. See jetl --doctor`; with `launch = "x"`, a toast with
    `launch must be a table` (Run does not show it); with `launch = { program = "...", env = "x" }`, an
    error row in the Event Log (Alt+5) with gdb's text and then `Debug session ended`, and no `gdb` left.
 4. A `cwd` with a line break: `launch = { program = "...", cwd = "/tmp\nshell touch /tmp/pwned" }`
@@ -1425,10 +1425,9 @@ adapter), `pgrep -af '[j]etl29-js/proj/|[.]/main[.]js'` (the program runs as `no
 1. `jetl --doctor` with the PATH above: `ok  js-debug  /tmp/jetl29-tools/bin/js-debug-adapter (javascript, typescript, tsx)`,
    after `dlv`. Without `/tmp/jetl29-tools/bin` on PATH: `missing  js-debug  js-debug-adapter not found (javascript, typescript,
    tsx): the js-debug-dap-v1.140.1 tarball from ...` with the whole hint.
-2. Not installed (no `/tmp/jetl29-tools/bin` on PATH), `main.js` open (Ctrl+N), Shift+F9: the Warning toast `No debug adapter
-   found for javascript. Install one of: js-debug (the js-debug-dap-v1.140.1 tarball from github.com/microsoft/vscode-js-debug
-   releases, ...`. The toast holds four text lines and ends in an ellipsis, so the part about the `js-debug-adapter` script on
-   PATH is not shown, at 80x24 and at 120x40 (filed, yman 501; `jetl --doctor` shows all of it). Nothing starts; Ctrl+Q exits 0.
+2. Not installed (no `/tmp/jetl29-tools/bin` on PATH), `main.js` open (Ctrl+N), Shift+F9: the Warning toast reads `No debug adapter
+   found for javascript: js-debug-adapter not found. See jetl --doctor` in full, with no ellipsis, at 80x24 and at 120x40 (fixed,
+   yman 501; `jetl --doctor` shows the whole install hint). Nothing starts; Ctrl+Q exits 0.
 3. With the PATH: `main.js`, Ctrl+G 5, Ctrl+F8; `child.js`, Ctrl+G 3, Ctrl+F8; back to `main.js`. Shift+F9: `Debugging node with
    js-debug`, and `paused (breakpoint)` with `5▶` and `total = 3` as the inline value after about 0.8 s. The log has `js-debug:
    spawning ["js-debug-adapter", "0", "127.0.0.1"]`, `js-debug stdout: Debug server listening at 127.0.0.1:<port>`, then `dap 1:`
@@ -1458,6 +1457,9 @@ adapter), `pgrep -af '[j]etl29-js/proj/|[.]/main[.]js'` (the program runs as `no
 
 Re-run 2026-11-16 after yman 500 (Slice 8): steps 3, 4 and 6 at both sizes; captures
 `~/.claude/plans/backlog-run-29-S8-evidence/js80` and `js120`.
+
+Re-run 2026-11-16 after yman 501: step 1 (missing row, whole hint) and step 2 at both sizes with `PATH=/usr/bin:/bin`; the toast fits in 3 lines at 80x24 and
+2 at 120x40, no ellipsis in it, Ctrl+Q exits 0 with an empty stderr; captures `~/.claude/plans/backlog-run-29-501-evidence/js80` and `js120`.
 
 Session line and chooser (yman 437, run 2026-11-16 at 80x24 and 120x40, captures `~/.claude/plans/backlog-run-29-S7-evidence/ses80` and
 `ses120`; marks on `main.js:5` and `child.js:3`, the Frames tab up before the start):

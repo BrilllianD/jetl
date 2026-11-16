@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The Warning shown when no debug adapter is installed names the commands it looked for and points to `jetl --doctor` instead of quoting install hints, so it is no longer cut off with an ellipsis (js-debug at any size; codelldb, lldb-dap and gdb at 80x24 and 120x40) (yman 501).
 - A breakpoint verified by one debug session of a tree no longer turns pending when another session (such as js-debug's child process) answers that it has not placed it; each session's breakpoint ids are its own, and a session tree no longer warns that a breakpoint was not placed, since a process that starts later can still place it (yman 500).
 - Shift+F11 (Bookmarks…) works with no tab open; it is now bound in `[global]` (yman 493).
 - The bookmark group order keeps a group whose bookmarks are only in another branch's stored editor set, so it is back in its place after a branch switch, also after Alt+Shift+Up/Down and a restart (yman 492).

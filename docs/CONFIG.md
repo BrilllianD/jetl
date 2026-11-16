@@ -454,7 +454,7 @@ first one found on `PATH` is the default for a language:
 | `js-debug` | `js-debug-adapter 0 127.0.0.1` (transport `listen`) | javascript, typescript, tsx | `type = "pwa-node"`, `console = "internalConsole"` |
 
 Only `gdb`, `dlv` (delve 1.27.2, Go 1.27.3), `js-debug` (v1.140.1, node 24.12) and `debugpy` (1.8.22, Python 3.14) have been tried here; the launch arguments of the other two come from reading their sources. `jetl --doctor` and Settings > Dependencies show
-which are found; debugpy's row checks `python3` only, since checking the
+which are found. When none is found, the Warning names the commands looked for and points to `jetl --doctor`, which shows each install hint; debugpy's row checks `python3` only, since checking the
 module would run a process.
 
 Python with debugpy: `subProcess` stays `false` by default. Set it to `true` in

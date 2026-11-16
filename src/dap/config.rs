@@ -289,6 +289,11 @@ fn fill_language(launch: &mut Value, language: Option<&str>) {
     }
 }
 
+/// The pointer that ends a built-in's "not found" error: its install hint is too long for a toast.
+fn doctor(has_hint: bool) -> &'static str {
+    if has_hint { ". See jetl --doctor" } else { "" }
+}
+
 /// The adapter for a block: the one it names, else the first installed one that lists the language
 /// (`block.language`, else `language`). The result's `launch` has `${language}` filled in, so send
 /// only this to `resolve_launch`, never an entry of `DebugConfig::adapters` directly.
@@ -300,8 +305,7 @@ pub fn choose_adapter(cfg: &DebugConfig, block: &DebugBlock, language: Option<&s
             format!("Debug adapter '{name}' is not configured, or its command is empty: see [debug.adapters] in config.toml")
         })?;
         if find(&a.command[0]).is_none() {
-            let hint = if a.install_hint.is_empty() { String::new() } else { format!(". Install: {}", a.install_hint) };
-            return Err(format!("Debug adapter '{name}': {} not found{hint}", a.command[0]));
+            return Err(format!("Debug adapter '{name}': {} not found{}", a.command[0], doctor(!a.install_hint.is_empty())));
         }
         a
     } else {
@@ -315,11 +319,9 @@ pub fn choose_adapter(cfg: &DebugConfig, block: &DebugBlock, language: Option<&s
         match candidates.iter().position(|a| find(&a.command[0]).is_some()) {
             Some(i) => candidates.into_iter().nth(i).expect("position is in range"),
             None => {
-                let list: Vec<String> = candidates
-                    .iter()
-                    .map(|a| if a.install_hint.is_empty() { a.name.clone() } else { format!("{} ({})", a.name, a.install_hint) })
-                    .collect();
-                return Err(format!("No debug adapter found for {language}. Install one of: {}", list.join("; ")));
+                let cmds: Vec<&str> = candidates.iter().map(|a| a.command[0].as_str()).collect();
+                let hinted = candidates.iter().any(|a| !a.install_hint.is_empty());
+                return Err(format!("No debug adapter found for {language}: {} not found{}", cmds.join(", "), doctor(hinted)));
             }
         }
     };
@@ -658,7 +660,7 @@ mod tests {
         let err = choose_adapter(&off, &block(Some("gdb"), None, Value::Null), None, &found).unwrap_err();
         assert_eq!(err, unknown.replace("nope", "gdb"));
         let err = choose_adapter(&c, &block(Some("gdb"), None, Value::Null), None, &finder(&[])).unwrap_err();
-        assert_eq!(err, "Debug adapter 'gdb': gdb not found. Install: your distribution's gdb package");
+        assert_eq!(err, "Debug adapter 'gdb': gdb not found. See jetl --doctor");
         let mine = cfg("[debug.adapters.mine]\ncommand = [\"mine\"]\nlanguages = [\"go\"]\n");
         let err = choose_adapter(&mine, &block(Some("mine"), None, Value::Null), None, &finder(&[])).unwrap_err();
         assert_eq!(err, "Debug adapter 'mine': mine not found");
@@ -686,8 +688,6 @@ mod tests {
         assert_eq!(a.name, "mine");
     }
 
-    const JS_DEBUG_HINT: &str = "the js-debug-dap-v1.140.1 tarball from github.com/microsoft/vscode-js-debug releases, and a js-debug-adapter script on PATH that runs node <dir>/js-debug/src/dapDebugServer.js \"$@\"";
-
     #[test]
     fn js_debug_launch_keeps_its_type() {
         let c = DebugConfig::default();
@@ -702,27 +702,35 @@ mod tests {
     }
 
     #[test]
+    fn every_missing_adapter_message_fits_a_toast() {
+        let c = DebugConfig::default();
+        let mut texts = Vec::new();
+        for a in c.adapters() {
+            for lang in &a.languages {
+                texts.push(choose_adapter(&c, &block(None, None, Value::Null), Some(lang), &finder(&[])).unwrap_err());
+            }
+            texts.push(choose_adapter(&c, &block(Some(&a.name), None, Value::Null), None, &finder(&[])).unwrap_err());
+        }
+        assert!(!texts.is_empty());
+        for text in texts {
+            for w in [80u16, 120] {
+                assert!(crate::ui::toasts::fits(&text, w), "{text:?} at {w}");
+            }
+        }
+    }
+
+    #[test]
     fn the_no_adapter_message_names_the_language_and_hints() {
         let c = DebugConfig::default();
         let none = block(None, None, Value::Null);
         let err = choose_adapter(&c, &none, Some("rust"), &finder(&[])).unwrap_err();
-        let hints: Vec<String> = c
-            .adapters()
-            .iter()
-            .filter(|a| a.languages.iter().any(|l| l == "rust"))
-            .map(|a| format!("{} ({})", a.name, a.install_hint))
-            .collect();
-        assert_eq!(hints.len(), 3);
-        assert_eq!(err, format!("No debug adapter found for rust. Install one of: {}", hints.join("; ")));
+        assert_eq!(err, "No debug adapter found for rust: codelldb, lldb-dap, gdb not found. See jetl --doctor");
         let err = choose_adapter(&c, &none, Some("lua"), &finder(&[])).unwrap_err();
         assert_eq!(err, "No debug adapter for lua: add one as [debug.adapters.<name>] in config.toml");
         let err = choose_adapter(&c, &none, Some("go"), &finder(&[])).unwrap_err();
-        assert_eq!(
-            err,
-            "No debug adapter found for go. Install one of: dlv (go install github.com/go-delve/delve/cmd/dlv@v1.27.2, Arch delve)"
-        );
+        assert_eq!(err, "No debug adapter found for go: dlv not found. See jetl --doctor");
         let err = choose_adapter(&c, &none, Some("javascript"), &finder(&[])).unwrap_err();
-        assert_eq!(err, format!("No debug adapter found for javascript. Install one of: js-debug ({JS_DEBUG_HINT})"));
+        assert_eq!(err, "No debug adapter found for javascript: js-debug-adapter not found. See jetl --doctor");
         let err = choose_adapter(&c, &none, None, &finder(&[])).unwrap_err();
         assert_eq!(
             err,
@@ -733,10 +741,7 @@ mod tests {
         assert!(!err.contains("lldb-dap") && err.contains("codelldb") && err.contains("gdb"), "{err}");
         let bare = cfg("[debug.adapters.mine]\ncommand = [\"mine\"]\nlanguages = [\"go\"]\n");
         let err = choose_adapter(&bare, &none, Some("go"), &finder(&[])).unwrap_err();
-        assert_eq!(
-            err,
-            "No debug adapter found for go. Install one of: mine; dlv (go install github.com/go-delve/delve/cmd/dlv@v1.27.2, Arch delve)"
-        );
+        assert_eq!(err, "No debug adapter found for go: mine, dlv not found. See jetl --doctor");
     }
 
     #[test]
