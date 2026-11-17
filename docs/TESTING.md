@@ -1285,7 +1285,7 @@ jetl's gdb-only handling was measured under gdb 17.2. On 2026-11-16 (run 29, yma
 | gdb sends no reverse request | `session.rs` accepts `startDebugging` (yman 437) and answers any other reverse request `not supported` | none | none in all seven probe cases, with `supportsRunInTerminalRequest` and `supportsStartDebuggingRequest` declared | none |
 | A C++ catchpoint stops with reason `breakpoint` in `__cxa_throw`, no source | `debug.rs` `stop_frame` | yes | yes; frames `__cxa_throw`, `depth` :5, `depth` :6 (probe `catch`, Scenario `exception breakpoint filters`) | none |
 | gdb honours `start` and `count` of `variables` | `trusted_paging` | yes | rows `10` to `14` for `start 10, count 5`, hint `indexedVariables` 5000; the `initialize` answer has no `supportsVariablePaging`; answers 71 008 and 72 898 characters as before | none |
-| `launch` with a missing program answers success and idles | `NOT_STARTED`, `start_unproven`, `gdb_cd_fails` | success, then no threads | **changed**: `success: false`, `<path>: No such file or directory.` (also for a missing `cwd`), sent after `configurationDone`; `threads` answers an empty list. jetl shows the Error and the session ends; no `did not start`, and the Warning (now `Working directory not found: <cwd>`, no longer claiming gdb stays) comes before it | the Warning was reworded so it holds under both versions; the `start_unproven` / `NOT_STARTED` path stays for 17.2, follow-up yman 496 |
+| `launch` with a missing program answers success and idles | `NOT_STARTED`, `start_unproven`, `gdb_cd_fails` | success, then no threads | **changed**: `success: false`, `<path>: No such file or directory.` (also for a missing `cwd`), sent after `configurationDone`; `threads` answers an empty list. jetl shows the Error and the session ends; no `did not start`, and the Warning (now `Working directory not found: <cwd>`, no longer claiming gdb stays) comes before it | the Warning was reworded so it holds under both versions; the `start_unproven` / `NOT_STARTED` path stays for 17.2 with no version check, by design (yman 496), pinned by `gdb_18_answers_a_bad_launch_with_an_error_and_no_start_toast` |
 | gdb declares five exception filters | `exception_filters` | five | **changed**: six, `unhandled` (`Ada exceptions without a handler`) third | docs and a test comment |
 | Stop with an adapter that never answers | `DapClient::shutdown` | 4.4 s | 4.4 s (80x24), 4.3 s (120x40) | none |
 | A `std::map` of 100 000 elements opens in 2.4 s | `dap/vars.rs` price | 2.4 s | 2.7 s (80x24), 2.8 s (120x40), within 2x | none |
@@ -1415,10 +1415,11 @@ with `demo.c` (a loop; `gcc -g -O0 -o demo demo.c`) and `.jetl/run.toml` with `[
    connection at 127.0.0.1:<port> within 8s` comes 8.0 s after `Debugging demo with sgdb` (log timestamps), the log holds no
    `initialize timed out`, then `Debug session ended: adapter exited`; no `sleep`, `socat` or `gdb` left after 5 s.
 9. The same with `sleep 6`: `Debugging demo with sgdb`, `paused (breakpoint)` about 6.2 s later with the mark `▶`; Ctrl+F2 ends the
-   session and leaves nothing; Ctrl+Q: exit 0, empty stderr.
+   session and leaves nothing; Ctrl+Q: empty stderr (exit 0 read at 120x40; at 80x24 the exit code was not read).
 
 Run 2026-11-18 (yman 498) at 80x24 and 120x40, socket `jetl30`, project `/tmp/jetl30-listen/proj` (`demo.c` from the
-`/tmp/jetl-dap-demo` fixture, breakpoint on line 4): step 8 three times at each size, steps 5 and 9 once at each (captures
+`/tmp/jetl-dap-demo` fixture, breakpoint on line 4): step 8 three times at 120x40 and twice at 80x24 (a third 80x24 capture has no log and may be stale), steps 5 and 9
+once at each (captures
 `~/.claude/plans/backlog-run-30-evidence/S2/t2-80` and `t2-120`).
 
 Re-run 2026-11-16 after the session tree (yman 437, Slice 4): unchanged (steps 1-3 and 7, both sizes, gdb 18.1; captures `~/.claude/plans/backlog-run-29-S4-evidence/lis80` and `lis120`).
@@ -1615,7 +1616,8 @@ Observed here (gdb 17.2): all of the above, each run exiting 0 with an empty std
 
 ### Scenario: A program that did not start
 
-Needs the fixture of `### Scenario: Debug and Stop` (`/tmp/jetl-dap-demo`, gdb 17.2; steps 1, 3, 4 and 10 re-checked under gdb 18.1 on 2026-11-16 and 2026-11-18, where they read differently, see below), at 80x24 and at
+Needs the fixture of `### Scenario: Debug and Stop` (`/tmp/jetl-dap-demo`, gdb 17.2; steps 1, 3, 4 and 10 re-checked under gdb 18.1 on 2026-11-16 and 2026-11-18, where they read differently, see below;
+step 10's exit code was read on 2026-11-16 only), at 80x24 and at
 120x40, with `RUST_LOG=jetl=debug` (the log is `$XDG_STATE_HOME/jetl/jetl.log`; warnings are logged there
 as well as shown). Add to the fixture: `where.c`, a `main` that prints `cwd=` and `getcwd`'s result,
 built `gcc -g -O0 -o where where.c`; a copy of `demo` with the execute bit removed (`noperm`); an empty
