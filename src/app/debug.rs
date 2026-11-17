@@ -1067,7 +1067,9 @@ fn prepare_attach(job: AttachJob) -> Result<Prepared, String> {
 const DEBUG_TEST_RUST_ONLY: &str =
     "Debug Test at Caret supports Rust only; Python and JavaScript wait for debug adapter research (yman 451)";
 
-/// What a session under gdb says when `launch` left no program: gdb logs the failure of `cd`, `file` and `run` only.
+/// What a session under gdb 17.2 says when `launch` left no program: it answers `launch` with success and only logs the
+/// failure of `cd`, `file` and `run`. gdb 18.1 fails the `launch` instead, so this text is 17.2's; no version check is
+/// made, by design (yman 496).
 const NOT_STARTED: &str = "The program did not start: check launch.program and launch.cwd";
 
 /// Whether gdb's `cd <cwd>` fails, after which it stays in the root it was spawned in and an absolute `program` runs
@@ -2106,11 +2108,13 @@ impl App {
         self.debug.send(Command::Request { command: "threads".into(), arguments: json!({}), tag });
     }
 
-    /// gdb's `launch` answers success whatever `cd`, `file` and `run` did, and then says nothing, so a missing program
+    /// gdb 17.2's `launch` answers success whatever `cd`, `file` and `run` did, and then says nothing, so a missing program
     /// shows only as no threads. One empty answer is not enough: gdb holds an event back while a request is in flight,
     /// so a good program's `process` can land just after it (10 to 28 percent of short programs, measured). It sends
     /// them before it handles the next request, and `threads` queues behind `run`, so a second empty answer with no sign
     /// of the program is the verdict, however slow the start. The flag is the proof: any sign has cleared it.
+    /// gdb 18.1 answers such a `launch` with `success: false`, so the session ends before `Running` and this check is never
+    /// asked (`gdb_18_answers_a_bad_launch_with_an_error_and_no_start_toast`).
     fn debug_start_answer(&mut self, epoch: u64, confirm: bool, result: Result<Value, String>) {
         let Some(live) = self.debug.session.as_mut() else { return };
         if !live.start_unproven {
@@ -5969,6 +5973,39 @@ pub(crate) mod tests {
         let _fake = start(&mut app, &mut fakes).await;
         assert!(texts(&app).iter().all(|t| !t.contains("Working directory not found")), "{:?}", texts(&app));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// gdb 18.1 answers a `launch` it cannot run with `success: false`: the Error shows, the session ends, and the
+    /// did-not-start check (gdb 17.2's) is never asked.
+    #[tokio::test]
+    async fn gdb_18_answers_a_bad_launch_with_an_error_and_no_start_toast() {
+        for (name, nodir) in [("gdb18-missing-program", false), ("gdb18-missing-cwd", true)] {
+            let (mut app, dir) = test_app(name);
+            let mut fakes = with_fake_adapters(&mut app, caps(), Order::LaunchDeferred);
+            app.config.debug.adapters.insert("gdb".into(), AdapterOverride { command: Some(vec!["sh".into()]), ..Default::default() });
+            let mut toml = DEMO.replace("\"fake\"", "\"gdb\"");
+            if nodir {
+                toml = toml.replace("demo\" }", "demo\", cwd = \"${workspaceFolder}/nodir\" }");
+            }
+            write_run_toml(&app, &toml);
+            let root = app.workspace.root.display().to_string();
+            let err = format!("{root}/{}: No such file or directory.", if nodir { "nodir" } else { "nope" });
+            let mut fake = start(&mut app, &mut fakes).await;
+            let launch = fake.recv("launch").await;
+            fake.respond_error(&launch, &err);
+            cooperate(&mut fake).await;
+            within("the session ends", dap_until(&mut app, gone)).await;
+            let shown = texts(&app);
+            let at = shown.iter().position(|t| *t == err).unwrap_or_else(|| panic!("{name}: no Error in {shown:?}"));
+            assert_eq!(app.notifications[at].level, Level::Error, "{name}");
+            assert_eq!(not_started(&app), 0, "{name}: {shown:?}");
+            assert!(!app.debug.active(), "{name}");
+            if nodir {
+                let warn = shown.iter().position(|t| *t == format!("Working directory not found: {root}/nodir"));
+                assert!(warn.is_some_and(|w| w < at), "{name}: {shown:?}");
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 
     #[tokio::test]

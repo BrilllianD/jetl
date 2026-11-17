@@ -1274,7 +1274,7 @@ Each run exits 0 with an empty stderr on Ctrl+Q.
 
 ### gdb versions checked
 
-jetl's gdb-only handling was measured under gdb 17.2. On 2026-11-16 (run 29, yman 490) it was checked again under gdb 18.1 (`GNU gdb (GDB) 18.1`): first by a DAP probe of `gdb -q -i=dap` (a `Content-Length` client, one case per premise, every request gdb sends recorded; its `probe-<case>.log` files come from `-iex "set debug dap-log-file /tmp/<dir>/probe-<case>.log"`), then by the tmux runs of the scenarios marked "re-checked under gdb 18.1" below, at 80x24 and at 120x40. Evidence: `~/.claude/plans/backlog-run-29-S2-evidence/490/`. A premise that holds changes nothing; where 18.1 differs and 17.2 still needs the old handling, no version check is added and a follow-up is filed.
+jetl's gdb-only handling was measured under gdb 17.2. On 2026-11-16 (run 29, yman 490) it was checked again under gdb 18.1 (`GNU gdb (GDB) 18.1`): first by a DAP probe of `gdb -q -i=dap` (a `Content-Length` client, one case per premise, every request gdb sends recorded; its `probe-<case>.log` files come from `-iex "set debug dap-log-file /tmp/<dir>/probe-<case>.log"`), then by the tmux runs of the scenarios marked "re-checked under gdb 18.1" below, at 80x24 and at 120x40. Evidence: `~/.claude/plans/backlog-run-29-S2-evidence/490/`. A premise that holds changes nothing; where 18.1 differs and 17.2 still needs the old handling, no version check is added, by design (yman 496): the 17.2 path stays, and `gdb_18_answers_a_bad_launch_with_an_error_and_no_start_toast` pins the 18.1 answer (Error, session ends, no `did not start` toast).
 
 | Premise | jetl code | 17.2 | 18.1 | Action |
 |---|---|---|---|---|
@@ -1317,7 +1317,7 @@ shell's own command line out of the match), and start only when both print nothi
    gives `Cannot debug 'demo': line break in its working directory` (all of it in the toast at 80x24, on
    two lines), starts no `gdb`, and `/tmp/pwned` does not exist.
 5. A program that does not exist: `launch = { program = "${workspaceFolder}/nope" }`. gdb 17.2 answers the
-   launch with success and idles (gdb 18.1 answers `success: false`: an Error toast `<root>/nope: No such file or directory.` and `Debug session ended`, no `gdb` left, re-checked 2026-11-16). The toast `The program did not start: check launch.program and
+   launch with success and idles (gdb 18.1 answers `success: false`: an Error toast `<root>/nope: No such file or directory.` and `Debug session ended`, no `gdb` left, re-checked 2026-11-16 and 2026-11-18 (run 30, yman 496), both sizes). The toast `The program did not start: check launch.program and
    launch.cwd` comes once, and the session stays live (one `gdb`) until Ctrl+F2:
    `Debug session stopped`, no `gdb` left.
 6. In `/tmp/jetl-dap-sleepy`: Shift+F9 shows one `jetl-dbg-sleepy` and one `gdb` (the positive
@@ -1604,7 +1604,7 @@ Observed here (gdb 17.2): all of the above, each run exiting 0 with an empty std
 
 ### Scenario: A program that did not start
 
-Needs the fixture of `### Scenario: Debug and Stop` (`/tmp/jetl-dap-demo`, gdb 17.2; steps 1, 3, 4 and 10 re-checked under gdb 18.1 on 2026-11-16, where they read differently, see below), at 80x24 and at
+Needs the fixture of `### Scenario: Debug and Stop` (`/tmp/jetl-dap-demo`, gdb 17.2; steps 1, 3, 4 and 10 re-checked under gdb 18.1 on 2026-11-16 and 2026-11-18, where they read differently, see below), at 80x24 and at
 120x40, with `RUST_LOG=jetl=debug` (the log is `$XDG_STATE_HOME/jetl/jetl.log`; warnings are logged there
 as well as shown). Add to the fixture: `where.c`, a `main` that prints `cwd=` and `getcwd`'s result,
 built `gcc -g -O0 -o where where.c`; a copy of `demo` with the execute bit removed (`noperm`); an empty
@@ -1640,7 +1640,9 @@ neither toast and were not tried.
    start`. This case is not silent already, and gdb reports exit code 0 for it.
 10. Ctrl+Q: exit 0, empty stderr, no `gdb` or debuggee left.
 
-Observed with gdb 18.1 (2026-11-16, steps 1, 3, 4 and 10, both sizes): gdb answers a launch it cannot carry out with `success: false`, so none of the `did not start` path runs. Step 1 (`nope`): an Error toast `<root>/nope: No such file or directory.`, the Debug window reads `ended`, no `gdb` is left, and the log holds no `asking once more` and no `dap: the program did not start`. Step 3 (`cwd = "nodir"`): the Error `nodir: No such file or directory.` comes with the Warning `Working directory not found: nodir` (observed with the older wording `..., so gdb stays in the project root`, which was false under 18.1 and was reworded; the new text was not run live); step 4 the same with the absolute path, and the program never runs. Step 10: exit 0, empty stderr, nothing left. The 17.2 text above holds for 17.2 only; jetl keeps both paths since no version check is made (follow-up filed).
+Observed with gdb 18.1 (2026-11-16, steps 1, 3, 4 and 10, both sizes): gdb answers a launch it cannot carry out with `success: false`, so none of the `did not start` path runs. Step 1 (`nope`): an Error toast `<root>/nope: No such file or directory.`, the Debug window reads `ended`, no `gdb` is left, and the log holds no `asking once more` and no `dap: the program did not start`. Step 3 (`cwd = "nodir"`): the Error `nodir: No such file or directory.` comes with the Warning `Working directory not found: nodir` (observed with the older wording `..., so gdb stays in the project root`, which was false under 18.1 and was reworded; the new text was not run live); step 4 the same with the absolute path, and the program never runs. Step 10: exit 0, empty stderr, nothing left. The 17.2 text above holds for 17.2 only; jetl keeps both paths since no version check is made, by design (yman 496).
+
+Re-checked with gdb 18.1 on 2026-11-18 (run 30, yman 496; steps 1, 3 and 4 at 80x24 and 120x40, step 10 as the Ctrl+Q after each run; evidence `~/.claude/plans/backlog-run-30-evidence/S2/T1-*`): step 1, the Error `<root>/nope: No such file or directory.`, then `Debug session ended`; step 3, the Error `nodir: No such file or directory.`, then `Debug session ended`, and the log holds one `Working directory not found: nodir` (the current wording; the Warning itself was read in the log only, the Error toast had already replaced it at the first screen capture 0.4 s after the press, so the on-screen Warning was not seen under the new wording); step 4, the Error `<root>/nodir: No such file or directory.` and `Debug session ended` (the Console was not read, so that the program never ran was not checked this time). Each run: 0 matches of `asking once more\|the program did not start` in the log, no `gdb` left, Ctrl+Q ends the tmux session with an empty stderr (the exit code itself was not read). The unit test above pins the same answer without gdb.
 
 What gdb cannot show, and the unit tests prove instead: a failed `threads`, a user's Stop between the two
 rounds, an `exited` with no `process`, a `process` with no `name`.
