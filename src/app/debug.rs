@@ -33,7 +33,7 @@ use crate::dap::protocol::{
     ScopesBody, StackFrame, StackTraceBody, StoppedEvent, Thread, ThreadsBody, Variable, VariablesBody, body_of,
 };
 use crate::dap::session::{
-    Command, DapTag, INIT_TIMEOUT, Phase, ResumeKind, SessionId, SessionSpec, SourceBreakpoint, SourceBreakpoints, TagKind, chosen_filters,
+    CONNECT_WAIT, Command, DapTag, Phase, ResumeKind, SessionId, SessionSpec, SourceBreakpoint, SourceBreakpoints, TagKind, chosen_filters,
 };
 use crate::dap::vars::{MAX_CHILDREN, UNPAGED_LIMIT, VarItem, scopes_to_open};
 use crate::dap::{DapBody, DapMsg};
@@ -390,7 +390,8 @@ pub struct DebugState {
     inline_extra: InlineExtra,
     /// The last `SessionId` handed out.
     next_id: u64,
-    /// How long a `client-addr` adapter has to connect; `None` is `INIT_TIMEOUT`. Tests shorten it.
+    /// How long a `client-addr` adapter has to connect, and how long a `listen` or child-session dial retries; `None` is
+    /// `CONNECT_WAIT`. Tests shorten it.
     connect_wait: Option<Duration>,
     /// `debug.start`s so far; only the newest one's `DebugReady` is used.
     seq: u64,
@@ -1484,7 +1485,7 @@ impl App {
             }
             Connector::Process if p.adapter.transport == Transport::ClientAddr => {
                 let tx = self.bus_tx.clone();
-                let wait = self.debug.connect_wait.unwrap_or(INIT_TIMEOUT);
+                let wait = self.debug.connect_wait.unwrap_or(CONNECT_WAIT);
                 // The id the session gets below, without spending one on a failed start.
                 let id = session.unwrap_or(SessionId(self.debug.next_id + 1));
                 connect_client_addr(&p.adapter, &root, wait, move |text| {
@@ -1493,7 +1494,7 @@ impl App {
             }
             Connector::Process if p.adapter.transport == Transport::Listen => {
                 let tx = self.bus_tx.clone();
-                let wait = self.debug.connect_wait.unwrap_or(INIT_TIMEOUT);
+                let wait = self.debug.connect_wait.unwrap_or(CONNECT_WAIT);
                 let id = session.unwrap_or(SessionId(self.debug.next_id + 1));
                 connect_listen(&p.adapter, &root, wait, move |text| {
                     let _ = tx.send(AppMsg::Dap(DapMsg { generation, session: id, body: DapBody::Error(text) }));
@@ -2218,7 +2219,7 @@ impl App {
             );
         };
         let id = self.debug.new_session_id();
-        let wait = self.debug.connect_wait.unwrap_or(INIT_TIMEOUT);
+        let wait = self.debug.connect_wait.unwrap_or(CONNECT_WAIT);
         let tx = self.bus_tx.clone();
         let conn: std::io::Result<Conn> = match &mut self.debug.connector {
             Connector::Process => {

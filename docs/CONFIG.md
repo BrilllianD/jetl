@@ -570,7 +570,7 @@ makes a directory only your user can open (mode 0700) under `$XDG_RUNTIME_DIR`, 
 the temp directory (also when `$XDG_RUNTIME_DIR` is set but jetl cannot make a directory in it),
 listens on a unix socket in it and starts the adapter with `${socket}` in `command` replaced by the socket's path, for example
 `command = ["dlv", "dap", "--client-addr=unix:${socket}"]`. A `client-addr` command with no
-`${socket}` is refused and nothing is started. jetl accepts one connection and waits 10 s for
+`${socket}` is refused and nothing is started. jetl accepts one connection and waits 8 s for
 it; if the adapter does not connect, the start fails with a toast and the adapter's process
 group is killed. The directory is removed once the adapter has connected, at the timeout, when
 the start fails and at exit. The adapter's command line, stdout and stderr go to the log (debug level).
@@ -581,12 +581,11 @@ stay behind.
 
 With `listen`, for an adapter that listens on an address of its own, jetl starts `command`, reads its stdout and
 stderr for the first line that holds `listening` (any case) and dials the address at the end of that line: `host:port`,
-`[v6]:port`, `unix:/path` or `/path`. It retries for up to 10 s, since the adapter may bind a moment after it prints.
+`[v6]:port`, `unix:/path` or `/path`. It retries for up to 8 s, since the adapter may bind a moment after it prints.
 `address` skips the reading: jetl dials it as written, in the same four forms. Without a printed address the start
-fails with the toast `Debug adapter '<name>' printed no address to connect to within 10s`; with an address nobody
-accepts, `Debug adapter '<name>' did not accept a connection at <address> within 10s`; in both the adapter's process
-group is killed. The `initialize` request has its own 10 s limit from the same start, so either toast may come as
-`initialize timed out` instead. `address` with any other transport, a malformed `address`, and `transport = "listen"` on the `gdb`
+fails with the toast `Debug adapter '<name>' printed no address to connect to within 8s`; with an address nobody
+accepts, `Debug adapter '<name>' did not accept a connection at <address> within 8s`; in both the adapter's process
+group is killed. The 8 s wait leaves `initialize` (10 s from the start) 2 s to answer, so the connect toast is the one shown. `address` with any other transport, a malformed `address`, and `transport = "listen"` on the `gdb`
 adapter are refused with a toast and nothing is started. jetl makes one connection per session. The built-in `js-debug` uses it: every session, the root and each child js-debug asks for, is a connection to the one address it printed.
 
 A debug block says how a run configuration is debugged. It is

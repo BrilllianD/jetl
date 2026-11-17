@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- The connect wait of a `client-addr` adapter and of the `listen` and child-session dials is 8 s, leaving `initialize` (10 s from the start) 2 s to answer, so an adapter that binds late gets the connect toast (`did not accept a connection ... within 8s`) and not `initialize timed out` (yman 498).
+
 ## [0.13.0] - 2026-11-18
 
 ### Added

@@ -1403,12 +1403,23 @@ with `demo.c` (a loop; `gcc -g -O0 -o demo demo.c`) and `.jetl/run.toml` with `[
 3. Ctrl+F2: `Debug session stopped`; within 2 s no socat, gdb or demo.
 4. Edit `config.toml` with jetl running: `command = ["socat", "UNIX-LISTEN:/tmp/jetl29-listen/a.sock,unlink-early",
    "EXEC:gdb -q -i=dap"]`, `address = "unix:/tmp/jetl29-listen/a.sock"`. Shift+F9 pauses as in step 1; Ctrl+F2 cleans up as in step 3.
-5. `command = ["sleep", "30"]`, no `address`: Shift+F9; after about 10 s the Error toast
-   `Debug adapter 'sgdb' printed no address to connect to within 10s`, then `Debug session ended: adapter exited` (the 10 s wait
-   races initialize's own 10 s timeout: one run ended with `initialize timed out` instead); no `sleep 30` left.
+5. `command = ["sleep", "30"]`, no `address`: Shift+F9; after about 8 s the Error toast
+   `Debug adapter 'sgdb' printed no address to connect to within 8s`, then `Debug session ended: adapter exited`; no `sleep 30` left.
+   Re-run 2026-11-18 (yman 498, 80x24 and 120x40): the log says `within 8s` 8.0 s after `Debugging demo with sgdb` and holds no
+   `initialize timed out`; no `sleep` left after 5 s.
 6. `transport = "stdio"` with `address` kept: Shift+F9 gives `Debug adapter 'sgdb' could not start: transport = "listen" is the
    only one that takes address`; `pgrep -x socat` and `pgrep -x sleep` print nothing.
 7. Restore step 1's table, Shift+F9, Ctrl+Q while paused: exit 0, empty stderr, nothing left, tmux socket `jetl29` has no server.
+8. A late-binding adapter, with `address = "127.0.0.1:<free port>"` and `command = ["sh", "-c", "sleep 9; exec socat
+   TCP-LISTEN:<port>,bind=127.0.0.1 'EXEC:gdb -q -i=dap'"]`: Shift+F9; the Error toast `Debug adapter 'sgdb' did not accept a
+   connection at 127.0.0.1:<port> within 8s` comes 8.0 s after `Debugging demo with sgdb` (log timestamps), the log holds no
+   `initialize timed out`, then `Debug session ended: adapter exited`; no `sleep`, `socat` or `gdb` left after 5 s.
+9. The same with `sleep 6`: `Debugging demo with sgdb`, `paused (breakpoint)` about 6.2 s later with the mark `▶`; Ctrl+F2 ends the
+   session and leaves nothing; Ctrl+Q: exit 0, empty stderr.
+
+Run 2026-11-18 (yman 498) at 80x24 and 120x40, socket `jetl30`, project `/tmp/jetl30-listen/proj` (`demo.c` from the
+`/tmp/jetl-dap-demo` fixture, breakpoint on line 4): step 8 three times at each size, steps 5 and 9 once at each (captures
+`~/.claude/plans/backlog-run-30-evidence/S2/t2-80` and `t2-120`).
 
 Re-run 2026-11-16 after the session tree (yman 437, Slice 4): unchanged (steps 1-3 and 7, both sizes, gdb 18.1; captures `~/.claude/plans/backlog-run-29-S4-evidence/lis80` and `lis120`).
 

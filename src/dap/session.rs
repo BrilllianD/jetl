@@ -21,6 +21,9 @@ use super::protocol::{
 
 /// Applies to `initialize` alone; the session ends when it passes.
 pub const INIT_TIMEOUT: Duration = Duration::from_secs(10);
+/// The wait of a `client-addr` accept and of a `listen` or child-session dial: `INIT_TIMEOUT` minus a 2 s margin, so a
+/// connection always leaves `initialize` time to answer.
+pub const CONNECT_WAIT: Duration = Duration::from_secs(8);
 /// Every request but `initialize`, `launch` and the stop requests.
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long each stage of a stop (`terminate`, then `disconnect`) waits before going on.
@@ -1460,6 +1463,11 @@ mod tests {
     }
 
     // ---- rule 4
+
+    #[test]
+    fn connect_wait_leaves_initialize_two_seconds() {
+        assert!(CONNECT_WAIT + Duration::from_secs(2) <= INIT_TIMEOUT);
+    }
 
     #[test]
     fn init_timeout_ends_the_session() {
