@@ -821,10 +821,12 @@ mod tests {
         }
     }
 
-    /// A port nothing listens on now.
-    fn free_port() -> u16 {
-        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        l.local_addr().unwrap().port()
+    /// A port that refuses connections until `listen` is called on the returned socket, and that no other socket can
+    /// bind while the socket lives (no SO_REUSEADDR). Keep it alive for as long as the port must stay dead.
+    fn reserved_port() -> tokio::net::TcpSocket {
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        socket
     }
 
     /// Writes `ping` into `conn`, reads it on `server`, answers `pong` and reads that from `conn`.
@@ -842,15 +844,15 @@ mod tests {
 
     #[tokio::test]
     async fn dial_conn_reaches_a_tcp_listener_bound_late() {
-        let addr = format!("127.0.0.1:{}", free_port());
+        let socket = reserved_port();
+        let addr = socket.local_addr().unwrap().to_string();
         let (tx, rx) = oneshot::channel();
         let resolved = ListenAddr::default();
         let mut conn = dial_conn(rx, None, WAIT, resolved.clone(), |t| panic!("{t}"));
         tx.send(DialAddr::Tcp(addr.clone())).unwrap();
-        let bind = addr.clone();
         let server = tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(120)).await;
-            let listener = tokio::net::TcpListener::bind(bind).await.unwrap();
+            let listener = socket.listen(1).unwrap();
             listener.accept().await.unwrap().0
         });
         let mut accepted = tokio::time::timeout(WAIT, server).await.expect("the bridge dials the listener once it is up").unwrap();

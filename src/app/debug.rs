@@ -12824,10 +12824,10 @@ pub(crate) mod tests {
         within("root running", dap_until(&mut app, |a| a.debug.phase() == Some(Phase::Running))).await;
         let root_id = selected_id(&app);
 
-        let port = {
-            let dead = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            dead.local_addr().unwrap().port()
-        };
+        // Held and never listening: every dial is refused, and no other socket can take the port.
+        let dead = tokio::net::TcpSocket::new_v4().unwrap();
+        dead.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let port = dead.local_addr().unwrap().port();
         let configuration = json!({"name": "Subprocess 7", "connect": {"host": "127.0.0.1", "port": port}});
         root.request("startDebugging", json!({"request": "attach", "configuration": configuration}));
         let error = format!("Debug adapter 'lis' did not accept a connection at 127.0.0.1:{port} within 300ms");
@@ -12848,6 +12848,7 @@ pub(crate) mod tests {
             within("the retire", retiring).await.expect("the retire task");
         }
         assert!(group_gone(pid).await, "the adapter's group is still there");
+        drop(dead);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
