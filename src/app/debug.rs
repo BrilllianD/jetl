@@ -1213,7 +1213,7 @@ impl App {
     }
 
     pub(super) fn debug_processes(&mut self, generation: u64, seq: u64, items: Vec<procs::ProcInfo>, ptrace_scope: Option<u8>) {
-        if generation != self.workspace.generation || !self.debug.pick.as_ref().is_some_and(|p| p.seq == seq) {
+        if generation != self.workspace.generation || self.debug.pick.as_ref().is_none_or(|p| p.seq != seq) {
             tracing::debug!("dropping the process list of an older pick");
             return;
         }

@@ -168,7 +168,7 @@ impl App {
         if !self.config.editor.snippets {
             return None;
         }
-        if !(self.focus.is(PanelId::Editor) && !self.editor.find_focused() && !self.editor.merge_active() && self.mode == Mode::Insert) {
+        if !self.focus.is(PanelId::Editor) || self.editor.find_focused() || self.editor.merge_active() || self.mode != Mode::Insert {
             return None;
         }
         let b = self.editor.active_buffer().filter(|b| !b.read_only)?;

@@ -957,7 +957,7 @@ impl Palette {
     /// Show the rows of off-thread filter `seq` if it is still the latest of
     /// this palette; false (dropped) otherwise.
     pub fn apply_filter(&mut self, seq: u64, rows: Vec<usize>) -> bool {
-        if !self.pending.as_ref().is_some_and(|p| p.seq == seq) {
+        if self.pending.as_ref().is_none_or(|p| p.seq != seq) {
             return false;
         }
         if let Some(p) = self.pending.take() {

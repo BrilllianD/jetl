@@ -211,7 +211,7 @@ impl App {
             p.docs_due = want.map(|_| now + DOCS_DELAY);
             return;
         }
-        if !p.docs_due.is_some_and(|d| now >= d) {
+        if p.docs_due.is_none_or(|d| now < d) {
             return;
         }
         p.docs_due = None;

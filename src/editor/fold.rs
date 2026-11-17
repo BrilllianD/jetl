@@ -140,7 +140,7 @@ impl Folds {
             let lo = rope.line_to_char(h + 1);
             let hi = rope.line_to_char(last) + line_len_no_eol(rope, last);
             let k = heads.partition_point(|&p| p < lo);
-            if !heads.get(k).is_some_and(|&p| p <= hi) {
+            if heads.get(k).is_none_or(|&p| p > hi) {
                 return true;
             }
             // A selection over the whole hidden text (Select All, Select

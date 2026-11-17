@@ -483,7 +483,7 @@ impl RunPanel {
                     ];
                     cx.effects.push(Effect::ContextMenu(ContextMenu::new(items, m.x, m.y)));
                 } else if tree && self.expanders.iter().any(|(r, row)| *row == i && r.contains((m.x, m.y).into())) {
-                    self.set_expanded(!self.row_key(i).is_some_and(|k| !self.collapsed.contains(&k)));
+                    self.set_expanded(self.row_key(i).is_none_or(|k| self.collapsed.contains(&k)));
                 } else if m.clicks == 2 || self.link_rects.iter().any(|(r, _)| r.contains((m.x, m.y).into())) {
                     if tree {
                         self.open_row(i, cx);
