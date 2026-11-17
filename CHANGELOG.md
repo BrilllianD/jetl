@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A file open on both branches takes the incoming branch's bookmarks (lines, numbers, letters and groups) when the branch changes, with the incoming text loaded first; before, the tab kept the outgoing branch's bookmarks. A tab with unsaved edits keeps its own (yman 495).
 - The connect wait of a `client-addr` adapter and of the `listen` and child-session dials is 8 s, leaving `initialize` (10 s from the start) 2 s to answer, so an adapter that binds late gets the connect toast (`did not accept a connection ... within 8s`) and not `initialize timed out` (yman 498).
 
 ## [0.13.0] - 2026-11-18
