@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-11-18
+
 ### Added
 
 - `[debug.adapters.<name>] transport = "listen"`: jetl starts `command`, reads its stdout and stderr for the first line holding `listening` and dials the address at its end (`host:port`, `[v6]:port`, `unix:/path` or `/path`; also the forms of dlv, js-debug and lldb-dap), retrying for up to 10 s; the new `address` key dials a given address instead. Failures show `printed no address to connect to` or `did not accept a connection at <address>`; `address` with another transport, a malformed `address` and `listen` on gdb are refused (yman 437).
@@ -907,7 +909,8 @@ First release.
   for Phase 11).
 - No 3-pane conflict resolver; conflicted files show as `U` and are resolved in the editor.
 
-[Unreleased]: https://bitbucket.org/BrilllianD/jetl-ide/branches/compare/HEAD..v0.12.0
+[Unreleased]: https://bitbucket.org/BrilllianD/jetl-ide/branches/compare/HEAD..v0.13.0
+[0.13.0]: https://bitbucket.org/BrilllianD/jetl-ide/src/v0.13.0/
 [0.12.0]: https://bitbucket.org/BrilllianD/jetl-ide/src/v0.12.0/
 [0.11.0]: https://bitbucket.org/BrilllianD/jetl-ide/src/v0.11.0/
 [0.10.0]: https://bitbucket.org/BrilllianD/jetl-ide/src/v0.10.0/
