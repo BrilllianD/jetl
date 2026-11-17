@@ -1119,24 +1119,64 @@ impl App {
     }
 
     /// The files of a branch swap's set arrived: open them unless the root
-    /// changed or a later swap superseded this one.
+    /// changed or a later swap superseded this one. Clean tabs the set also
+    /// lists take its disk text and bookmarks.
     pub(crate) fn branch_set_loaded(&mut self, generation: u64, seq: u64, set: BranchSet, files: Vec<std::io::Result<Vec<u8>>>) {
         if generation != self.workspace.generation || self.branch_swap.pending.as_ref().map(|(s, _)| *s) != Some(seq) {
             tracing::debug!("dropping a superseded branch set");
             return;
         }
         self.branch_swap.pending = None;
-        self.open_editor_set(&set, files);
+        self.open_editor_set(&set, files, true);
         self.request_session_save();
         self.dirty_frame = true;
     }
 
+    /// Restore a file's digits, letters and groups on buffer `i` (its
+    /// bookmark lines are set first).
+    fn restore_file_bookmarks(&mut self, i: usize, f: &SessionFile, default: &str) {
+        self.editor.restore_digits(i, &f.bookmark_digits);
+        self.editor.restore_letters(i, &f.bookmark_letters);
+        self.editor.buffers[i].set_bookmark_groups(&f.bookmark_groups, default);
+    }
+
     /// Open a set's files that are not open yet (`files[i]` read from
     /// `set.files[i]`), lay them out in its groups and restore recency and
-    /// the active tab. Open tabs stay; missing and unreadable files are
-    /// skipped.
-    pub(crate) fn open_editor_set(&mut self, set: &BranchSet, files: Vec<std::io::Result<Vec<u8>>>) {
+    /// the active tab. Open tabs stay; with `take_kept`, clean ones first
+    /// take the set's disk text and bookmark state (dirty ones keep theirs).
+    /// Missing and unreadable files are skipped.
+    pub(crate) fn open_editor_set(&mut self, set: &BranchSet, files: Vec<std::io::Result<Vec<u8>>>, take_kept: bool) {
         let default = self.editor.default_group().to_string();
+        if take_kept {
+            let kept: Vec<(usize, usize)> = set
+                .files
+                .iter()
+                .enumerate()
+                .filter_map(|(k, f)| {
+                    let i = self.editor.index_of(&f.path)?;
+                    let b = &self.editor.buffers[i];
+                    (!b.dirty() && !self.editor.is_merge_buffer(b.id)).then_some((k, i))
+                })
+                .collect();
+            let mut sink = Vec::new();
+            // Pass 1 clears every kept tab's old marks: digits and letters
+            // are editor-global, so one still held would block another's.
+            for &(k, i) in &kept {
+                let f = &set.files[k];
+                if let Some(Ok(bytes)) = files.get(k)
+                    && let Ok(text) = String::from_utf8(bytes.clone())
+                {
+                    self.editor.reload_clean(&f.path, text, &mut sink);
+                }
+                self.editor.buffers[i].set_bookmarks(&f.bookmarks);
+            }
+            for &(k, i) in &kept {
+                self.restore_file_bookmarks(i, &set.files[k], &default);
+            }
+            for c in sink {
+                self.history.capture(c);
+            }
+        }
         for (f, result) in set.files.iter().zip(files) {
             if self.editor.index_of(&f.path).is_some() {
                 continue;
@@ -1152,9 +1192,7 @@ impl App {
             let i = self.editor.open_text(f.path.clone(), &text, lossy, &self.theme);
             self.editor.restore_view(i, (f.line, f.col), (f.scroll_line, f.scroll_col), &f.folds, f.wrap);
             self.editor.buffers[i].set_bookmarks(&f.bookmarks);
-            self.editor.restore_digits(i, &f.bookmark_digits);
-            self.editor.restore_letters(i, &f.bookmark_letters);
-            self.editor.buffers[i].set_bookmark_groups(&f.bookmark_groups, &default);
+            self.restore_file_bookmarks(i, f, &default);
             self.editor.buffers[i].set_breakpoints(&f.breakpoints);
             self.editor.buffers[i].restore_breakpoint_specs(&loaded_specs(&f.breakpoint_specs));
             if f.pinned {
@@ -1188,7 +1226,7 @@ impl App {
         }
         self.editor.set_default_group(session.bookmark_default_group.as_deref());
         self.editor.set_group_order(&session.bookmark_group_order);
-        self.open_editor_set(&session.editor_set(), files);
+        self.open_editor_set(&session.editor_set(), files, false);
         self.editor.restore_closed_bookmarks(&closed_bookmarks_of(&session, self.editor.default_group()));
         let breakpoints: Vec<_> = session
             .closed_breakpoints
@@ -2298,11 +2336,90 @@ mod tests {
         };
         let mut set = set;
         set.files[0].breakpoint_specs = vec![cond_spec(1, "i == 2")];
-        app.open_editor_set(&set, vec![Ok(b"a\nb\n".to_vec())]);
+        app.open_editor_set(&set, vec![Ok(b"a\nb\n".to_vec())], false);
         assert_eq!(app.editor.buffers[0].breakpoints.keys().copied().collect::<Vec<_>>(), vec![1]);
         assert_eq!(app.editor.buffers[0].breakpoints[&1].spec.condition.as_deref(), Some("i == 2"));
         assert_eq!(app.editor_set().files[0].breakpoints, vec![1]);
         assert_eq!(app.editor_set().files[0].breakpoint_specs, vec![cond_spec(1, "i == 2")]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    const SIX: &[u8] = b"0\n1\n2\n3\n4\n5\n";
+
+    /// A and B open on the outgoing set (A bookmarked) and the incoming set
+    /// that lists B then A; returns the app, the incoming set and its files.
+    fn kept_tab_swap(name: &str, a_text: &[u8]) -> (App, PathBuf, BranchSet, Vec<std::io::Result<Vec<u8>>>) {
+        let (mut app, dir) = crate::app::tests::test_app(name);
+        let root = app.workspace.root.clone();
+        let generation = app.workspace.generation;
+        app.session_loaded(generation, Session { root: root.clone(), ..Default::default() }, vec![]);
+        for n in ["a.txt", "b.txt"] {
+            std::fs::write(root.join(n), SIX).unwrap();
+        }
+        let file = |n: &str| SessionFile { path: root.join(n), ..Default::default() };
+        let mut out_a = file("a.txt");
+        out_a.bookmarks = vec![0, 2];
+        out_a.bookmark_digits = vec![(1, 0)];
+        out_a.bookmark_letters = vec![('K', 2)];
+        out_a.bookmark_groups = vec![("API".into(), 2)];
+        let outgoing = BranchSet { files: vec![out_a, file("b.txt")], ..Default::default() };
+        app.open_editor_set(&outgoing, vec![Ok(SIX.to_vec()), Ok(SIX.to_vec())], false);
+        let mut in_b = file("b.txt");
+        in_b.bookmarks = vec![3];
+        in_b.bookmark_digits = vec![(1, 3)];
+        let mut in_a = file("a.txt");
+        in_a.bookmarks = vec![1, 4];
+        in_a.bookmark_letters = vec![('Z', 1)];
+        in_a.bookmark_groups = vec![("zeta".into(), 4)];
+        let incoming = BranchSet { files: vec![in_b, in_a], ..Default::default() };
+        let files = vec![Ok(SIX.to_vec()), Ok(a_text.to_vec())];
+        (app, dir, incoming, files)
+    }
+
+    fn land(app: &mut App, set: &BranchSet, files: Vec<std::io::Result<Vec<u8>>>) {
+        let generation = app.workspace.generation;
+        app.branch_swap.pending = Some((7, set.clone()));
+        app.branch_set_loaded(generation, 7, set.clone(), files);
+    }
+
+    #[tokio::test]
+    async fn kept_tabs_take_the_incoming_sets_bookmarks() {
+        let new_a = b"x\ny\n0\n1\n2\n3\n4\n5\n";
+        let (mut app, dir, incoming, files) = kept_tab_swap("kept-tab-bookmarks", new_a);
+        let a_path = incoming.files[1].path.clone();
+        // The file changed on disk before the swap; the watcher has not run.
+        std::fs::write(&a_path, new_a).unwrap();
+        let f = std::fs::OpenOptions::new().write(true).open(&a_path).unwrap();
+        f.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(10)).unwrap();
+        land(&mut app, &incoming, files);
+        let a = &app.editor.buffers[app.editor.index_of(&a_path).unwrap()];
+        assert_eq!(a.text().as_bytes(), new_a);
+        assert_eq!(a.bookmarks.keys().copied().collect::<Vec<_>>(), vec![1, 4]);
+        assert_eq!(a.letters(), vec![('Z', 1)]);
+        assert!(a.digits().is_empty());
+        assert_eq!(a.grouped(), vec![("zeta".to_string(), 4)]);
+        let b = &app.editor.buffers[app.editor.index_of(&incoming.files[0].path).unwrap()];
+        assert_eq!(b.digits(), vec![(1, 3)]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_dirty_kept_tab_keeps_its_bookmarks() {
+        let (mut app, dir, incoming, files) = kept_tab_swap("kept-tab-dirty", SIX);
+        let a_path = incoming.files[1].path.clone();
+        let ai = app.editor.index_of(&a_path).unwrap();
+        app.editor.buffers[ai].insert("x", crate::editor::undo::TxKind::Other);
+        let text = app.editor.buffers[ai].text();
+        land(&mut app, &incoming, files);
+        let a = &app.editor.buffers[ai];
+        assert_eq!(a.text(), text);
+        assert_eq!(a.bookmarks.keys().copied().collect::<Vec<_>>(), vec![0, 2]);
+        assert_eq!(a.digits(), vec![(1, 0)]);
+        assert_eq!(a.letters(), vec![('K', 2)]);
+        // Digit 1 stays in use on A, so B's incoming digit is skipped.
+        let b = &app.editor.buffers[app.editor.index_of(&incoming.files[0].path).unwrap()];
+        assert_eq!(b.bookmarks.keys().copied().collect::<Vec<_>>(), vec![3]);
+        assert!(b.digits().is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -1177,8 +1177,18 @@ with `/tmp/tm.sh` as in "Run it", `[lsp]` `enabled = false` and `[ui]` `toolbar 
     In another shell `git -C $T checkout -q -b feature`; wait for `feature` in the status bar; toggle off line 60's
     bookmark (`C-g` `60` `Enter`, F11): `later` is now only in `main`'s stored set. Put line 70 into new group `zeta`;
     Shift+F11, on the `zeta` row `M-S-Up`: `zeta:` is before `API:` (no `later` row). Escape, `C-q`: `jq .bookmark_group_order`
-    of the session file reads `["later","zeta","API"]`. Start jetl again (on `feature`), close the notes.md tab (`C-w`: a swap keeps
-    tabs the incoming set also has open), `git -C $T checkout -q main`, wait, Shift+F11: `later:` is before `API:` again.
+    of the session file reads `["later","zeta","API"]`. Start jetl again (on `feature`),
+    `git -C $T checkout -q main`, wait, Shift+F11: `later:` is before `API:` again (the tab stays open).
+15a. Kept tab on both branches, scratch repo with `docs/notes.md` of 20 numbered lines, `[lsp] enabled = false`,
+    `autosave = "off"`. On `main`: open notes.md, F11 on lines 5 and 10, Ctrl+F11 `1` on line 5, line 10 into new group
+    `API`. In another shell `git -C $T checkout -q -b feature`, wait for `feature`; toggle both off, F11 on line 15,
+    Ctrl+F11 `1`, into new group `zeta`. `git -C $T checkout -q main` (no Ctrl+W): Shift+F11 lists line 5 with `1` and an
+    `API:` row on line 10, no `zeta:` row. `checkout feature`: only the `zeta:` row on line 15 with `1`. With two lines
+    prepended to notes.md on `feature` (committed), `checkout main`: the bookmarks sit on main's own lines 5 and 10.
+    A typed character (tab modified), `checkout feature`: Shift+F11 still shows main's rows; undo it.
+    Seen live (80x24 and 120x40, backlog run 30): each of these after the swap named in it, with the `main` rows and
+    `feature` rows as above, the prepended-lines swap's `1` gutter on main's `line 5`, and the dirty tab keeping main's
+    rows (a `File changed on disk` dialog appears first: Escape it).
 16. `/tmp/tm.sh kill-server`; no `tmux -L jetl` server and no `jetl` process is left.
 
 Ctrl+F11 then the same mnemonic on its line removes the bookmark; the same
