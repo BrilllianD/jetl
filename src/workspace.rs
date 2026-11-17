@@ -2416,6 +2416,7 @@ mod tests {
         assert_eq!(a.bookmarks.keys().copied().collect::<Vec<_>>(), vec![0, 2]);
         assert_eq!(a.digits(), vec![(1, 0)]);
         assert_eq!(a.letters(), vec![('K', 2)]);
+        assert_eq!(a.grouped(), vec![("API".to_string(), 2)]);
         // Digit 1 stays in use on A, so B's incoming digit is skipped.
         let b = &app.editor.buffers[app.editor.index_of(&incoming.files[0].path).unwrap()];
         assert_eq!(b.bookmarks.keys().copied().collect::<Vec<_>>(), vec![3]);
