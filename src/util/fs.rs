@@ -288,6 +288,7 @@ mod tests {
         dir
     }
 
+    #[cfg(unix)]
     #[test]
     fn move_aside_keeps_the_bytes_next_to_the_file() {
         let dir = aside_dir("keep");
@@ -303,6 +304,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(unix)]
     #[test]
     fn move_aside_never_replaces_an_earlier_one() {
         let dir = aside_dir("twice");
@@ -317,6 +319,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(unix)]
     #[test]
     fn which_finds_sh() {
         assert!(which("sh").is_some());

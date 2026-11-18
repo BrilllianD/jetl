@@ -675,13 +675,14 @@ impl Session {
         }
     }
 
-    /// Write atomically (temp file, then rename).
+    /// Write atomically through `util::fs::write_atomic` (a unique temp file per call, then rename).
     pub fn save(&self, sessions_dir: &Path) -> Result<()> {
         std::fs::create_dir_all(sessions_dir).with_context(|| format!("create {}", sessions_dir.display()))?;
         let file = Self::file_for(sessions_dir, &self.root);
-        let tmp = file.with_extension("json.tmp");
-        std::fs::write(&tmp, serde_json::to_vec_pretty(self)?).with_context(|| format!("write {}", tmp.display()))?;
-        std::fs::rename(&tmp, &file).with_context(|| format!("rename {}", tmp.display()))?;
+        let text = serde_json::to_string_pretty(self)?;
+        if let Some(e) = crate::util::fs::write_atomic(&file, &text).with_context(|| format!("write {}", file.display()))? {
+            tracing::debug!("session {}: permissions not copied: {e}", file.display());
+        }
         Ok(())
     }
 }
@@ -1696,13 +1697,30 @@ mod tests {
     }
 
     #[test]
+    fn a_save_never_writes_into_another_writers_temp_file() {
+        let dir = temp_dir("shared-tmp");
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = PathBuf::from("/tmp/shared-tmp/project");
+        let file = Session::file_for(&dir, &root);
+        // Another instance's half-written temp file: same path, a second link keeps its bytes visible.
+        let theirs = dir.join("theirs.partial");
+        std::fs::write(file.with_extension("json.tmp"), b"half-written").unwrap();
+        std::fs::hard_link(file.with_extension("json.tmp"), &theirs).unwrap();
+        let s = Session { root: root.clone(), run_config: Some("mine".into()), ..Default::default() };
+        s.save(&dir).unwrap();
+        assert_eq!(std::fs::read(&theirs).unwrap(), b"half-written", "the other writer's temp inode was overwritten");
+        assert_eq!(Session::load(&dir, &root), Some(s));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_failed_write_is_retried() {
         let dir = temp_dir("write-fails");
         std::fs::create_dir_all(&dir).unwrap();
         let root = PathBuf::from("/tmp/write-fails/project");
         let s = Session { root: root.clone(), ..Default::default() };
-        // A directory where the temp file goes makes the write fail.
-        std::fs::create_dir_all(Session::file_for(&dir, &root).with_extension("json.tmp")).unwrap();
+        // A directory where the session file goes makes the rename fail.
+        std::fs::create_dir_all(Session::file_for(&dir, &root)).unwrap();
         let writer = SessionWriter::default();
         assert!(writer.write(1, &s, &dir).is_err());
         assert!(writer.take_failed() && !writer.take_failed());

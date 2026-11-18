@@ -509,7 +509,7 @@ its busy id before the generation check, so the spinner never sticks.
   starts the format job for the new path behind `FileSaved`, so the
   language server already has the new document; its answer writes again
   only if it changed the text.
-- A state file that cannot be read (the session; constraints item 4) is moved aside with `util::fs::move_aside` before anything can save over it, and a Warn notice names both paths.
+- A state file that cannot be read (the session) is moved aside with `util::fs::move_aside` before anything can save over it, and a Warn notice names both paths; when the move fails, an Error notice is sent instead. The session itself is saved through `write_atomic`, so each save has its own temp file.
 - Child processes that can outlive a request (formatters, Run tasks, the
   Terminal shell, language servers) start in their own session, so they never read from or
   draw over jetl's terminal, and are killed with what they started (the
