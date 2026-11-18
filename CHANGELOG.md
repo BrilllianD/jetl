@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Delete Line with a selection that ends at the start of a line deletes only the lines before it; before, it deleted that line too (yman 511).
 - When the stash shown in the Git window's Stash tab is gone after a refresh (popped or dropped elsewhere), its file diff closes and focus returns to the stash list; before, the old stash's diff stayed open under the header of the stash that took its place, so Pop or Drop acted on a stash other than the one shown (yman 514).
 - A Git Log reload asked for while the next page was loading (after a commit, reset, checkout or fetch) is sent once that page lands, and the page is not appended to the old list; before, the reload was lost and the list mixed the old history with the new page (yman 514).
 - Send HTTP Request passes header lines to curl on stdin instead of the command line, so header values such as tokens no longer show in the process list or the debug log; a header containing a line break or another control character (a tab is fine) is refused instead of being sent (yman 518).

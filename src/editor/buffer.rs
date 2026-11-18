@@ -1144,20 +1144,13 @@ impl Buffer {
         });
     }
 
-    /// Delete the lines of every selection (or caret line); each caret
+    /// Delete the lines of every selection (a selection ending at column 0
+    /// does not include that line) or caret line; each caret
     /// lands at its column on the line that took their place.
     pub fn delete_line(&mut self) {
         let sels: Vec<Selection> = self.view.sels.iter().copied().collect();
         let primary = self.view.sels.primary_index();
-        let mut blocks: Vec<(usize, usize)> = Vec::new();
-        for s in &sels {
-            let r = s.range();
-            let (l0, l1) = self.fold_block(self.rope.char_to_line(r.start), self.rope.char_to_line(r.end));
-            match blocks.last_mut() {
-                Some(b) if l0 <= b.1 + 1 => b.1 = b.1.max(l1),
-                _ => blocks.push((l0, l1)),
-            }
-        }
+        let blocks = self.line_blocks();
         let ranges: Vec<Range<usize>> = blocks
             .iter()
             .map(|&(l0, l1)| {
@@ -2678,6 +2671,36 @@ g()
         buf.duplicate_line();
         assert_eq!(buf.text(), "a\na");
         assert_eq!(buf.cursor_line_col(), (1, 0));
+    }
+
+    #[test]
+    fn delete_line_selection_to_column_0_keeps_that_line() {
+        let mut buf = b("a\nb\nc\nd\n");
+        buf.view.set_sel(Selection::new(0, 4));
+        buf.delete_line();
+        assert_eq!(buf.text(), "c\nd\n");
+        assert_eq!(buf.cursor_line_col(), (0, 0));
+        buf.undo();
+        buf.view.set_sel(Selection::new(4, 0));
+        buf.delete_line();
+        assert_eq!(buf.text(), "c\nd\n");
+    }
+
+    #[test]
+    fn delete_line_selection_to_column_0_of_the_last_line() {
+        let mut buf = b("a\nb\nc");
+        buf.view.set_sel(Selection::new(2, 4));
+        buf.delete_line();
+        assert_eq!(buf.text(), "a\nc");
+        assert_eq!(buf.cursor_line_col(), (1, 0));
+    }
+
+    #[test]
+    fn delete_line_selection_ending_mid_line_deletes_that_line() {
+        let mut buf = b("a\nb\nc\nd\n");
+        buf.view.set_sel(Selection::new(0, 5));
+        buf.delete_line();
+        assert_eq!(buf.text(), "d\n");
     }
 
     #[test]
