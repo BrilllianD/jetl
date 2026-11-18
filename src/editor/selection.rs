@@ -4,6 +4,7 @@
 use std::ops::Range;
 
 use ropey::Rope;
+use unicode_segmentation::UnicodeSegmentation;
 
 use super::rows::{Row, Rows};
 use super::view::{char_to_row_x, col_to_char, row_x_to_char, visual_col};
@@ -344,6 +345,25 @@ impl Selections {
     }
 }
 
+/// Chars a grapheme step may look at around the caret; a longer cluster is split.
+const CLUSTER_WINDOW: usize = 1024;
+
+/// Start of the grapheme cluster that ends at `pos` (`pos > 0`), within its line.
+fn prev_cluster_start(rope: &Rope, pos: usize) -> usize {
+    let l = rope.char_to_line(pos - 1);
+    let from = rope.line_to_char(l).max(pos.saturating_sub(CLUSTER_WINDOW));
+    let text = String::from(rope.slice(from..pos));
+    text.graphemes(true).next_back().map_or(pos - 1, |g| pos - g.chars().count())
+}
+
+/// End of the grapheme cluster that starts at `pos` (`pos < len_chars`), within its line.
+fn next_cluster_end(rope: &Rope, pos: usize) -> usize {
+    let l = rope.char_to_line(pos);
+    let to = rope.line_to_char(l + 1).min(pos + CLUSTER_WINDOW);
+    let text = String::from(rope.slice(pos..to));
+    text.graphemes(true).next().map_or(pos + 1, |g| pos + g.chars().count())
+}
+
 /// Number of chars in `line` excluding its line break.
 pub fn line_len_no_eol(rope: &Rope, line: usize) -> usize {
     if line >= rope.len_lines() {
@@ -512,11 +532,7 @@ pub fn apply_motion(
             if !extend && !sel.is_empty() {
                 sel.range().start
             } else if head > 0 {
-                let mut p = head - 1;
-                if p > 0 && rope.char(p) == '\n' && rope.char(p - 1) == '\r' {
-                    p -= 1;
-                }
-                p
+                prev_cluster_start(rope, head)
             } else {
                 0
             }
@@ -530,11 +546,7 @@ pub fn apply_motion(
             if !extend && !sel.is_empty() {
                 sel.range().end
             } else if head < len {
-                let mut p = head + 1;
-                if p < len && rope.char(head) == '\r' && rope.char(p) == '\n' {
-                    p += 1;
-                }
-                p
+                next_cluster_end(rope, head)
             } else {
                 len
             }
@@ -821,5 +833,42 @@ mod tests {
         assert_eq!(sel.head, 13 + 1, "visual column 4 is after the first tab");
         apply_motion(&r, &rows(&r), &mut sel, Motion::Up, false, &mut d, 10, 4);
         assert_eq!(sel.head, 8);
+    }
+
+    fn step(text: &str, at: usize, m: Motion, extend: bool) -> Selection {
+        let r = Rope::from_str(text);
+        let mut sel = Selection::point(at);
+        apply_motion(&r, &rows(&r), &mut sel, m, extend, &mut None, 10, 4);
+        sel
+    }
+
+    #[test]
+    fn left_right_step_over_grapheme_clusters() {
+        let t = "e\u{301}x\nz";
+        assert_eq!(step(t, 0, Motion::Right, false).head, 2);
+        assert_eq!(step(t, 2, Motion::Left, false).head, 0);
+        assert_eq!(step(t, 0, Motion::Right, true), Selection::new(0, 2));
+        assert_eq!(step(t, 2, Motion::Left, true), Selection::new(2, 0));
+        let t = "x\ne\u{301}\u{302}";
+        assert_eq!(step(t, 5, Motion::Left, false).head, 2);
+        assert_eq!(step(t, 2, Motion::Right, false).head, 5);
+    }
+
+    #[test]
+    fn left_right_step_one_char_in_plain_text() {
+        let t = "ab\r\ncd\re";
+        for (from, to) in [(0, 1), (1, 2), (2, 4), (5, 6), (6, 7), (8, 8), (3, 4)] {
+            assert_eq!(step(t, from, Motion::Right, false).head, to, "right from {from}");
+        }
+        for (from, to) in [(4, 2), (2, 1), (7, 6), (0, 0), (3, 2)] {
+            assert_eq!(step(t, from, Motion::Left, false).head, to, "left from {from}");
+        }
+        let r = Rope::from_str(t);
+        let mut sel = Selection::new(0, 2);
+        apply_motion(&r, &rows(&r), &mut sel, Motion::Right, false, &mut None, 10, 4);
+        assert_eq!(sel, Selection::point(2));
+        let mut sel = Selection::new(0, 2);
+        apply_motion(&r, &rows(&r), &mut sel, Motion::Left, false, &mut None, 10, 4);
+        assert_eq!(sel, Selection::point(0));
     }
 }
