@@ -1,6 +1,6 @@
 //! Running a task: one child in its own session and process group, stdout
 //! and stderr on the same pipe (so they interleave as written), stdin
-//! closed. A reader thread splits the output into lines, strips ANSI escape
+//! closed unless the caller passes input. A reader thread splits the output into lines, strips ANSI escape
 //! codes and matches problems; [`drive`] sends the lines to the app in
 //! batches and reports the exit.
 
@@ -57,13 +57,18 @@ pub struct Spawned {
 /// so it cannot draw over the TUI or wait on a prompt) whose process group
 /// [`kill_group`] stops.
 pub fn spawn(spec: &Spec) -> std::io::Result<Spawned> {
+    spawn_with_input(spec, None)
+}
+
+/// [`spawn`], with `input` written to the child's stdin and then closed; `None` leaves stdin closed.
+pub fn spawn_with_input(spec: &Spec, input: Option<Vec<u8>>) -> std::io::Result<Spawned> {
     let name = spec.argv.first().filter(|n| !n.is_empty()).ok_or_else(|| std::io::Error::other("empty command"))?;
     let (output, writer) = std::io::pipe()?;
     let mut cmd = tokio::process::Command::new(name);
     cmd.args(&spec.argv[1..])
         .current_dir(&spec.cwd)
         .envs(spec.env.iter().map(|(k, v)| (k, v)))
-        .stdin(Stdio::null())
+        .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(writer.try_clone()?)
         .stderr(writer)
         .kill_on_drop(true);
@@ -75,10 +80,17 @@ pub fn spawn(spec: &Spec) -> std::io::Result<Spawned> {
             Ok(())
         });
     }
-    let child = cmd.spawn()?;
+    let mut child = cmd.spawn()?;
     // `cmd` holds the pipe's write ends; dropping it lets the reader see
     // the end of the output once the child and its children close theirs.
     drop(cmd);
+    if let (Some(bytes), Some(mut stdin)) = (input, child.stdin.take()) {
+        // A separate task, so a large input never blocks the reader. BrokenPipe (the child exited without reading
+        // it all) is normal; dropping `stdin` closes the pipe.
+        tokio::spawn(async move {
+            let _ = tokio::io::AsyncWriteExt::write_all(&mut stdin, &bytes).await;
+        });
+    }
     let pid = child.id().ok_or_else(|| std::io::Error::other("the process exited at once"))?;
     Ok(Spawned { pid, child, output })
 }
@@ -363,6 +375,50 @@ pub(crate) fn clean(raw: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Run `sh -c script` with `input` and collect its output lines and end.
+    #[cfg(unix)]
+    async fn run_with(script: &str, input: Option<Vec<u8>>) -> (Vec<String>, RunEnd) {
+        let spec = Spec { argv: vec!["sh".into(), "-c".into(), script.into()], cwd: std::env::temp_dir(), env: vec![] };
+        let spawned = spawn_with_input(&spec, input).unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(drive(spawned, None, Arc::new(RunGate::new(MAX_QUEUED)), 1, 1, tx, Arc::new(AtomicU32::new(0))));
+        let mut texts = Vec::new();
+        let collect = async {
+            loop {
+                match rx.recv().await.unwrap() {
+                    AppMsg::RunOutput { lines, .. } => texts.extend(lines.into_iter().map(|l| l.text)),
+                    AppMsg::RunExited { end, .. } => return end,
+                    _ => {}
+                }
+            }
+        };
+        let end = tokio::time::timeout(Duration::from_secs(10), collect).await.expect("stdin was not closed after the input");
+        (texts, end)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn spawn_leaves_stdin_closed() {
+        let (texts, _) = run_with("cat; echo end", None).await;
+        assert_eq!(texts, ["end"], "stdin must be closed for callers without input");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn drive_writes_the_input_and_closes_stdin() {
+        let (texts, end) = run_with("cat; echo end", Some(b"x\n".to_vec())).await;
+        assert_eq!(texts, ["x", "end"]);
+        assert_eq!(end, RunEnd::Code(0));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn large_input_does_not_deadlock() {
+        let (texts, _) = run_with("wc -c", Some(vec![b'x'; 4 << 20])).await;
+        assert_eq!(texts.len(), 1);
+        assert_eq!(texts[0].trim(), "4194304");
+    }
 
     #[test]
     fn lines_are_split_and_cleaned() {

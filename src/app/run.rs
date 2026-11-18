@@ -41,6 +41,8 @@ pub struct RunState {
     job: Option<Job>,
     /// What `run.rerun` starts.
     pub(crate) last: Option<RunTask>,
+    /// The bytes `last` got on stdin; Rerun sends them again.
+    pub(crate) last_input: Option<Vec<u8>>,
     /// The picker's tasks from the last load, and the loads' order.
     pub(crate) tasks: Vec<RunTask>,
     tasks_requested: u64,
@@ -141,6 +143,11 @@ impl Drop for RunState {
 impl App {
     /// Start `task` in the Run window, killing a task that still runs.
     pub(crate) fn run_task(&mut self, task: RunTask) {
+        self.run_task_with_input(task, None);
+    }
+
+    /// [`Self::run_task`], with `input` written to the task's stdin and then closed.
+    pub(crate) fn run_task_with_input(&mut self, task: RunTask, input: Option<Vec<u8>>) {
         if task.origin == Origin::LaunchJson {
             self.notify(Level::Info, format!("'{}' comes from .vscode/launch.json and can only be debugged: Run > Debug", task.name));
             return;
@@ -155,11 +162,12 @@ impl App {
         self.run_panel.start(&task.name, &shown, task.matcher_kind() == MatcherKind::Tests);
         self.show_run_window();
         self.run.last = Some(task.clone());
+        self.run.last_input = input.clone();
         let matcher_kind = task.matcher_kind();
         let spec = Spec { argv, cwd: cwd.clone(), env: task.env.into_iter().collect() };
         tracing::debug!("running {:?} in {}", spec.argv, cwd.display());
         let started = if cwd.is_dir() {
-            process::spawn(&spec).map_err(|e| format!("cannot run {}: {e}", spec.argv.first().map_or("", |s| s.as_str())))
+            process::spawn_with_input(&spec, input).map_err(|e| format!("cannot run {}: {e}", spec.argv.first().map_or("", |s| s.as_str())))
         } else {
             Err(format!("{} is not a directory", cwd.display()))
         };
@@ -199,7 +207,10 @@ impl App {
     /// `run.rerun`: the last task, or the picker when nothing ran yet.
     pub(super) fn rerun(&mut self) {
         match self.run.last.clone() {
-            Some(task) => self.run_task(task),
+            Some(task) => {
+                let input = self.run.last_input.clone();
+                self.run_task_with_input(task, input);
+            }
             None => self.open_palette(PaletteKind::RunTasks),
         }
     }
@@ -449,6 +460,7 @@ impl App {
     pub(crate) fn run_root_changed(&mut self) {
         self.run.kill();
         self.run.last = None;
+        self.run.last_input = None;
         self.run.tasks.clear();
         self.run.selected = None;
         self.run.tasks_loaded = false;
@@ -502,6 +514,22 @@ mod tests {
             assert!(std::time::Instant::now() < deadline, "no pid in {}", file.display());
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
+    }
+
+    #[tokio::test]
+    async fn run_task_with_input_feeds_stdin_and_rerun_repeats_it() {
+        let (mut app, dir) = test_app("run-input");
+        let texts = |app: &App| app.run_panel.lines.iter().map(|l| l.text.clone()).collect::<Vec<_>>();
+        app.run_task_with_input(shell("cat", "cat"), Some(b"hi\n".to_vec()));
+        until_exit(&mut app).await;
+        assert_eq!(texts(&app), ["hi"], "stdin bytes must reach the child");
+        app.perform(Action::Run(RunAction::Rerun));
+        until_exit(&mut app).await;
+        assert_eq!(texts(&app), ["hi"], "Rerun must send the same stdin");
+        app.run_task(shell("closed", "cat; echo end"));
+        until_exit(&mut app).await;
+        assert_eq!(texts(&app), ["end"], "run_task keeps stdin closed");
+        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]
