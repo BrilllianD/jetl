@@ -5,9 +5,13 @@ use std::path::{Component, Path, PathBuf};
 /// Write via a temp file in the same directory, then rename over the target.
 /// The written file keeps the original's permissions; failing to copy them
 /// does not fail the save and comes back as `Ok(Some(error))`.
+/// A symlink stays a symlink: the file it resolves to is written (a dangling
+/// link's target is created).
 pub fn write_atomic(path: &Path, text: &str) -> std::io::Result<Option<std::io::Error>> {
     use std::sync::atomic::{AtomicU64, Ordering};
     static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let target = write_target(path)?;
+    let path = target.as_path();
     let dir = path.parent().unwrap_or(Path::new("."));
     // Unique per call, so overlapping writes to one path never share a temp file.
     let tmp = dir.join(format!(
@@ -21,6 +25,34 @@ pub fn write_atomic(path: &Path, text: &str) -> std::io::Result<Option<std::io::
         let _ = std::fs::remove_file(&tmp);
     }
     res
+}
+
+/// Most links followed by hand when a link does not resolve (Linux `MAXSYMLINKS`).
+const MAX_LINK_HOPS: usize = 40;
+
+/// The file a write to `path` lands on: `path` itself unless it is a symlink,
+/// else what the link chain resolves to, which may not exist yet.
+fn write_target(path: &Path) -> std::io::Result<PathBuf> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => {}
+        _ => return Ok(path.to_path_buf()),
+    }
+    if let Ok(resolved) = std::fs::canonicalize(path) {
+        return Ok(resolved);
+    }
+    // Dangling link or a loop: follow the chain by hand.
+    let mut cur = path.to_path_buf();
+    for _ in 0..MAX_LINK_HOPS {
+        let link = std::fs::read_link(&cur)?;
+        let next = if link.is_absolute() { link } else { cur.parent().unwrap_or(Path::new(".")).join(link) };
+        match std::fs::symlink_metadata(&next) {
+            Ok(meta) if meta.file_type().is_symlink() => cur = next,
+            Ok(_) => return Ok(next),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(next),
+            Err(e) => return Err(e),
+        }
+    }
+    Err(std::io::Error::other("too many levels of symbolic links"))
 }
 
 fn write_and_rename(tmp: &Path, path: &Path, text: &str) -> std::io::Result<Option<std::io::Error>> {
@@ -110,6 +142,117 @@ mod tests {
         let left =
             std::fs::read_dir(&dir).unwrap().filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().ends_with(".jetl-tmp")).count();
         assert_eq!(left, 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    fn link_case_dir(case: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("jetl-fs-link-{case}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[cfg(unix)]
+    fn is_link(p: &Path) -> bool {
+        std::fs::symlink_metadata(p).unwrap().file_type().is_symlink()
+    }
+
+    #[cfg(unix)]
+    fn temp_files(dirs: &[&Path]) -> Vec<String> {
+        dirs.iter()
+            .flat_map(|d| std::fs::read_dir(d).unwrap())
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.ends_with(".jetl-tmp"))
+            .collect()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_atomic_through_a_link_keeps_the_link() {
+        use std::os::unix::fs::symlink;
+        let dir = link_case_dir("plain");
+        // (a) relative link.
+        std::fs::write(dir.join("t.txt"), "old").unwrap();
+        symlink("t.txt", dir.join("link.txt")).unwrap();
+        // (b) chain across directories.
+        std::fs::create_dir_all(dir.join("a")).unwrap();
+        std::fs::create_dir_all(dir.join("b")).unwrap();
+        std::fs::write(dir.join("b/t.txt"), "old").unwrap();
+        symlink("../b/l2", dir.join("a/l1")).unwrap();
+        symlink("t.txt", dir.join("b/l2")).unwrap();
+        // (c) absolute target.
+        std::fs::write(dir.join("t2.txt"), "old").unwrap();
+        symlink(dir.join("t2.txt"), dir.join("abs.txt")).unwrap();
+
+        write_atomic(&dir.join("link.txt"), "new").unwrap();
+        assert!(is_link(&dir.join("link.txt")));
+        assert_eq!(std::fs::read_link(dir.join("link.txt")).unwrap(), Path::new("t.txt"));
+        assert_eq!(std::fs::read_to_string(dir.join("t.txt")).unwrap(), "new");
+
+        write_atomic(&dir.join("a/l1"), "new").unwrap();
+        assert!(is_link(&dir.join("a/l1")));
+        assert!(is_link(&dir.join("b/l2")));
+        assert_eq!(std::fs::read_link(dir.join("a/l1")).unwrap(), Path::new("../b/l2"));
+        assert_eq!(std::fs::read_link(dir.join("b/l2")).unwrap(), Path::new("t.txt"));
+        assert_eq!(std::fs::read_to_string(dir.join("b/t.txt")).unwrap(), "new");
+
+        write_atomic(&dir.join("abs.txt"), "new").unwrap();
+        assert!(is_link(&dir.join("abs.txt")));
+        assert_eq!(std::fs::read_link(dir.join("abs.txt")).unwrap(), dir.join("t2.txt"));
+        assert_eq!(std::fs::read_to_string(dir.join("t2.txt")).unwrap(), "new");
+
+        let (a, b) = (dir.join("a"), dir.join("b"));
+        let left = temp_files(&[&dir, &a, &b]);
+        assert!(left.is_empty(), "temp file left: {left:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_atomic_through_a_dangling_link_keeps_the_link() {
+        use std::os::unix::fs::symlink;
+        let dir = link_case_dir("dangling");
+        std::fs::create_dir_all(dir.join("a")).unwrap();
+        std::fs::create_dir_all(dir.join("b")).unwrap();
+        symlink("../b/l2", dir.join("a/l1")).unwrap();
+        symlink("missing.txt", dir.join("b/l2")).unwrap();
+        write_atomic(&dir.join("a/l1"), "new").unwrap();
+        assert!(is_link(&dir.join("a/l1")));
+        assert!(is_link(&dir.join("b/l2")));
+        assert_eq!(std::fs::read_to_string(dir.join("b/missing.txt")).unwrap(), "new");
+
+        symlink("y", dir.join("x")).unwrap();
+        symlink("x", dir.join("y")).unwrap();
+        assert!(write_atomic(&dir.join("x"), "z").is_err());
+        assert!(is_link(&dir.join("x")));
+        assert!(is_link(&dir.join("y")));
+        let left = temp_files(&[&dir, &dir.join("a"), &dir.join("b")]);
+        assert!(left.is_empty(), "temp file left: {left:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_atomic_through_a_link_to_another_dir_keeps_the_link() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let dir = link_case_dir("otherdir");
+        let (ro, rw) = (dir.join("ro"), dir.join("rw"));
+        std::fs::create_dir_all(&ro).unwrap();
+        std::fs::create_dir_all(&rw).unwrap();
+        std::fs::write(rw.join("t.txt"), "old").unwrap();
+        symlink("../rw/t.txt", ro.join("link.txt")).unwrap();
+        std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o555)).unwrap();
+        if std::fs::File::create(ro.join("probe")).is_ok() {
+            std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        }
+        let res = write_atomic(&ro.join("link.txt"), "new");
+        std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o755)).unwrap();
+        res.unwrap();
+        assert!(is_link(&ro.join("link.txt")));
+        assert_eq!(std::fs::read_to_string(rw.join("t.txt")).unwrap(), "new");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

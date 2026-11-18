@@ -1311,6 +1311,21 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn edit_file_through_a_link_keeps_the_link() {
+        let dir = std::env::temp_dir().join(format!("jetl-test-edits-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("b.rs"), "fn old() {}\n").unwrap();
+        let l = dir.join("l.rs");
+        std::os::unix::fs::symlink("b.rs", &l).unwrap();
+        assert_eq!(edit_file(&l, &[te(0, 3, 0, 6, "new")]), Ok(1));
+        assert!(std::fs::symlink_metadata(&l).unwrap().file_type().is_symlink());
+        assert_eq!(std::fs::read_to_string(dir.join("b.rs")).unwrap(), "fn new() {}\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn line_breaks_follow_the_buffer() {
         assert_eq!(line_breaks("a\nb\r\nc", 4, false), ("a\nb\nc".to_string(), 4));

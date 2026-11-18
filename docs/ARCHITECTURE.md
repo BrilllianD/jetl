@@ -494,8 +494,9 @@ its busy id before the generation check, so the spinner never sticks.
 - `impl App` blocks may live outside `app/` when they belong to a feature
   (`workspace.rs`, `worktree/flow.rs`). Methods only the app uses are
   `pub(super)`.
-- Saves are synchronous and atomic (`write_atomic`: temp file, fsync,
-  rename, permissions kept). An explicit save of a file changed on disk asks
+- Saves are synchronous and atomic (`write_atomic`: temp file beside the
+  target, fsync, rename, permissions kept; a symlink is resolved first and
+  stays a link). An explicit save of a file changed on disk asks
   first (`DialogId::OverwriteExternal`); autosave skips it. The exception is
   an explicit save (`editor.save`, `editor.save_all`) with `[format]
   on_save` and a formatter for the language: the cleanup runs, the

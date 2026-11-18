@@ -514,6 +514,26 @@ mod tests {
         ed
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn save_through_a_link_keeps_the_link() {
+        let dir = TmpDir::new("link");
+        std::fs::write(dir.0.join("t.txt"), "one\n").unwrap();
+        let link = dir.0.join("link.txt");
+        std::os::unix::fs::symlink("t.txt", &link).unwrap();
+        let mut ed = open(&link, "one\n");
+        ed.buffers[0].view.set_sel(Selection::point(0));
+        ed.buffers[0].insert("x", TxKind::Typing);
+        effects(|cx| assert!(ed.save(0, cx)));
+        assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert_eq!(std::fs::read_link(&link).unwrap(), Path::new("t.txt"));
+        assert_eq!(std::fs::read_to_string(dir.0.join("t.txt")).unwrap(), "xone\n");
+        let b = &ed.buffers[0];
+        assert_eq!(b.path.as_deref(), Some(link.as_path()));
+        assert!(!b.dirty());
+        assert_eq!(b.disk_mtime, buffer::file_mtime(&link));
+    }
+
     #[test]
     fn save_writes_through_a_renamed_temp_file() {
         let dir = TmpDir::new("atomic");
