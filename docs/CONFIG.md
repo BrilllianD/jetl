@@ -810,7 +810,7 @@ string command keeps the words up to the `pytest` word, an environment prefix su
 not rerun), vitest with
 the failed files and `-t` over their names, jest with the failed files and `-t`
 over their names (a file that failed to load reruns as a whole; the other tests of those files
-show as ignored, which is jest's own reporting). A `-t` already in the command or in `args` is replaced; a string command is split on whitespace for this, so one holding quotes or a backslash keeps its `-t`. A string command that is a pipeline or a command list (it holds `|`, `;`, `&`, `<`, `>`, a backtick, `$(` or a line break anywhere, inside quotes too) is not rerun: Rerun Failed shows "Rerun Failed needs a single command; this run configuration is a shell pipeline or command list", since the test names would reach the wrong command. Not shown: per-test timing, a
+show as ignored, which is jest's own reporting). A `-t` already in the command or in `args` is replaced; a string command is split on whitespace for this, so one holding quotes or a backslash keeps its `-t`. A string command that is a pipeline or a command list (it holds `|`, `;`, `&`, `<`, `>`, `#`, a backtick, `$(` or a line break anywhere, inside quotes too) is not rerun: Rerun Failed shows "Rerun Failed needs a single command; this run configuration is a shell pipeline or command list", since the test names would reach the wrong command. Not shown: per-test timing, a
 running state per test, filters; results are not saved.
 
 Run Test at Caret (Ctrl+Shift+F10, Run > Run Test at Caret, the action

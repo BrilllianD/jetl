@@ -544,11 +544,12 @@ fn drop_jest_name_pattern_in_shell(s: &str) -> Option<String> {
 
 const NEEDS_SINGLE_COMMAND: &str = "Rerun Failed needs a single command; this run configuration is a shell pipeline or command list";
 
-/// Whether `s` holds a pipeline or command list: any of `|`, `;`, `&`, `<`, `>`, a backtick, a
+/// Whether `s` holds a pipeline or command list: any of `|`, `;`, `&`, `<`, `>`, `#`, a backtick, a
 /// line break or `$(`. A raw scan: quotes and backslashes are not interpreted, so a quoted
-/// `|` counts too. Conservative: Rerun Failed never guesses where the test names would land.
+/// `|` counts too. A `#` counts wherever it stands (`a#b`, `$#`), since only a shell parse could
+/// tell a comment from a literal. Conservative: Rerun Failed never guesses where the test names would land.
 fn is_compound_shell(s: &str) -> bool {
-    s.contains(['|', ';', '&', '<', '>', '`', '\n', '\r']) || s.contains("$(")
+    s.contains(['|', ';', '&', '<', '>', '`', '#', '\n', '\r']) || s.contains("$(")
 }
 
 /// `task` rerun for its failed tests only.
@@ -975,6 +976,16 @@ mod tests {
             "cargo test; echo done",
             "cargo test|tee log",
             "pytest|cat",
+            "cargo test # note",
+            "cargo test #",
+            "pytest # note",
+            "cargo test -- a#b",
+            "cargo test --flag=#x",
+            "cargo test -- https://x/y#f",
+            "cargo test $#",
+            "cargo test ${#v}",
+            "cargo test -- '#x'",
+            "cargo test -- \"#x\"",
         ] {
             assert_eq!(rerun_failed(&task(TaskCommand::Shell(s.into()), &[]), &lt).err().as_deref(), Some(NEEDS_SINGLE_COMMAND), "{s:?}");
         }
@@ -982,6 +993,7 @@ mod tests {
             ("plain", task(TaskCommand::Shell("cargo test".into()), &[])),
             ("env and $VAR", task(TaskCommand::Shell("RUST_LOG=debug cargo test $HOME".into()), &[])),
             ("argv with | in a word", task(argv(&["cargo", "test", "a|b"]), &["x;y"])),
+            ("argv with # in a word", task(argv(&["cargo", "test", "a#b"]), &["#x"])),
         ] {
             assert!(rerun_failed(&t, &lt).is_ok(), "{case}: single command");
         }
