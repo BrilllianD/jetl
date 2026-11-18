@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Deleting a folder in the Project tree snapshots its git-ignored files too (`.env`, local configs), after the files the tree shows; files inside ignored folders such as `target/` or `node_modules/` come last and take at most 8 times `max_file_kb` in total, so they cannot crowd out the rest (yman 506).
 - An unreadable session file (invalid JSON or UTF-8, a read error) is moved aside as `<name>.bad-<unix seconds>` with a warning and the project starts with an empty session; before, the next periodic save wrote the empty session over it. Session saves go through the atomic write with a unique temp file, so a second jetl instance on the same project no longer has its half-written temp file reused (yman 507).
 - Shelving a file renamed in the work tree but not staged stores the renamed file's content, and unshelving brings it back; before, the shelf held only the removal of the old name and the renamed file was deleted from disk (yman 505).
+- A session whose layout names a tool window this build does not know (saved by a newer jetl) loads without that window; before, the whole session failed to load and was set aside (yman 507).
 
 ## [0.13.0] - 2026-11-18
 

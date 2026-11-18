@@ -407,21 +407,23 @@ pub struct SessionView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionLayout {
     /// Tool window open on each side.
+    #[serde(default, deserialize_with = "known_tool_window")]
     pub left: Option<ToolWindowId>,
     pub left_w: u16,
+    #[serde(default, deserialize_with = "known_tool_window")]
     pub bottom: Option<ToolWindowId>,
     pub bottom_h: u16,
     pub git_tab: GitTab,
     pub show_hidden: bool,
     pub show_ignored: bool,
     /// Right-side window (none before side choice).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "known_tool_window")]
     pub right: Option<ToolWindowId>,
     /// Its width; missing keeps the current one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub right_w: Option<u16>,
     /// Windows moved off their default side, in strip order.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "known_sides")]
     pub sides: Vec<(ToolWindowId, Side)>,
     /// The Tasks window (none before it existed).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -436,13 +438,13 @@ pub struct SessionLayout {
     #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "known_tool_windows")]
     pub split: Vec<ToolWindowId>,
     /// Left Bottom window.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "known_tool_window")]
     pub left2: Option<ToolWindowId>,
     /// Bottom Right window.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "known_tool_window")]
     pub bottom2: Option<ToolWindowId>,
     /// Right Bottom window.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "known_tool_window")]
     pub right2: Option<ToolWindowId>,
     /// Rows of the Left Bottom pane; missing: half the side.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -490,6 +492,18 @@ impl SessionLayout {
 /// A list of tool window ids, without the ones this build does not know
 /// (a newer build's windows), so they do not drop the whole session.
 pub(crate) fn known_tool_windows<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<ToolWindowId>, D::Error> {
+    let raw = Vec::<serde_json::Value>::deserialize(d)?;
+    Ok(raw.into_iter().filter_map(|v| serde_json::from_value(v).ok()).collect())
+}
+
+/// A tool window slot; an id this build does not know leaves it empty.
+pub(crate) fn known_tool_window<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<ToolWindowId>, D::Error> {
+    let raw = Option::<serde_json::Value>::deserialize(d)?;
+    Ok(raw.and_then(|v| serde_json::from_value(v).ok()))
+}
+
+/// `sides` pairs, without the ones naming a tool window this build does not know.
+pub(crate) fn known_sides<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<(ToolWindowId, Side)>, D::Error> {
     let raw = Vec::<serde_json::Value>::deserialize(d)?;
     Ok(raw.into_iter().filter_map(|v| serde_json::from_value(v).ok()).collect())
 }
@@ -1343,6 +1357,25 @@ mod tests {
         let d = std::env::temp_dir().join(format!("jetl-test-session-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         d
+    }
+
+    #[test]
+    fn unknown_tool_windows_in_the_layout_are_dropped() {
+        let dir = temp_dir("unknown-windows");
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = Path::new("/tmp/p");
+        let text = r#"{"root":"/tmp/p","files":[],"run_config":"kept","layout":{"left":"Bogus","left_w":30,"bottom_h":10,"git_tab":"Commit","show_hidden":false,"show_ignored":false,"right":"Git","sides":[["Bogus","Right"],["Git","Right"]],"left2":"Bogus","order":["Bogus","Git"]}}"#;
+        std::fs::write(Session::file_for(&dir, root), text).unwrap();
+        let s = Session::load(&dir, root).expect("the session loads");
+        assert_eq!(s.run_config, Some("kept".into()));
+        let l = s.layout.expect("layout");
+        assert_eq!(l.left, None);
+        assert_eq!(l.bottom, None);
+        assert_eq!(l.right, Some(ToolWindowId::Git));
+        assert_eq!(l.sides, vec![(ToolWindowId::Git, Side::Right)]);
+        assert_eq!(l.left2, None);
+        assert_eq!(l.order, vec![ToolWindowId::Git]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
