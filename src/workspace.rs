@@ -57,6 +57,9 @@ impl Workspace {
 /// Open tabs, layout and tree state of one root.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Session {
+    /// Format version; see [`SESSION_VERSION`]. A file without it reads as 0.
+    #[serde(default)]
+    pub version: u32,
     pub root: PathBuf,
     /// Tabs in display order.
     pub files: Vec<SessionFile>,
@@ -155,6 +158,26 @@ impl BranchSet {
 }
 
 /// How often the running app saves the session when it changed.
+/// Session file format version. Bump only for a change older builds would
+/// misread; additive optional fields and new enum variants in tolerant
+/// fields need no bump.
+pub const SESSION_VERSION: u32 = 1;
+
+/// Only the format version of a session file, read before the full parse so a
+/// newer build's file is recognised even when its shape does not parse here.
+#[derive(Deserialize)]
+struct VersionProbe {
+    #[serde(default)]
+    version: u32,
+}
+
+/// Why [`Session::read`] did not return a session.
+enum Unreadable {
+    Bad(String),
+    /// The file's format version is above `SESSION_VERSION`.
+    Newer(u32),
+}
+
 pub(crate) const SESSION_SAVE_EVERY: Duration = Duration::from_secs(5);
 
 /// Orders session writes: background saves and the synchronous one on
@@ -632,22 +655,28 @@ impl Session {
         sessions_dir.join(format!("{:016x}.json", fnv1a64(root.as_os_str().as_encoded_bytes())))
     }
 
-    /// `Ok(None)`: no file, or one that belongs to another root. `Err(reason)`:
+    /// `Ok(None)`: no file, or one that belongs to another root. `Err(Bad)`:
     /// the file is unreadable (an I/O error, invalid UTF-8 or JSON).
-    fn read(sessions_dir: &Path, root: &Path) -> std::result::Result<Option<Session>, String> {
+    /// `Err(Newer)`: it was written by a newer build.
+    fn read(sessions_dir: &Path, root: &Path) -> std::result::Result<Option<Session>, Unreadable> {
         let file = Self::file_for(sessions_dir, root);
         let text = match std::fs::read_to_string(&file) {
             Ok(t) => t,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(e.to_string()),
+            Err(e) => return Err(Unreadable::Bad(e.to_string())),
         };
+        if let Ok(p) = serde_json::from_str::<VersionProbe>(&text)
+            && p.version > SESSION_VERSION
+        {
+            return Err(Unreadable::Newer(p.version));
+        }
         match serde_json::from_str::<Session>(&text) {
             Ok(s) if s.root == root => Ok(Some(s)),
             Ok(s) => {
                 tracing::warn!("session {} belongs to {}; ignoring", file.display(), s.root.display());
                 Ok(None)
             }
-            Err(e) => Err(format!("invalid JSON: {e}")),
+            Err(e) => Err(Unreadable::Bad(format!("invalid JSON: {e}"))),
         }
     }
 
@@ -657,8 +686,12 @@ impl Session {
     pub fn load(sessions_dir: &Path, root: &Path) -> Option<Session> {
         match Self::read(sessions_dir, root) {
             Ok(s) => s,
-            Err(reason) => {
+            Err(Unreadable::Bad(reason)) => {
                 tracing::warn!("session {}: {reason}; ignoring", Self::file_for(sessions_dir, root).display());
+                None
+            }
+            Err(Unreadable::Newer(found)) => {
+                tracing::warn!("session {} is from a newer jetl (format {found}); ignoring", Self::file_for(sessions_dir, root).display());
                 None
             }
         }
@@ -670,7 +703,19 @@ impl Session {
     pub(crate) fn load_or_move_aside(sessions_dir: &Path, root: &Path) -> (Option<Session>, Option<(Level, String)>) {
         match Self::read(sessions_dir, root) {
             Ok(s) => (s, None),
-            Err(reason) => {
+            Err(Unreadable::Newer(found)) => {
+                let file = Self::file_for(sessions_dir, root);
+                let notice = (
+                    Level::Warn,
+                    format!(
+                        "Session file {} is from a newer jetl (format {found}, this build reads up to {SESSION_VERSION}); left it in place and started empty, and will not save over it",
+                        file.display()
+                    ),
+                );
+                tracing::warn!("{}", notice.1);
+                (None, Some(notice))
+            }
+            Err(Unreadable::Bad(reason)) => {
                 let file = Self::file_for(sessions_dir, root);
                 let notice = match crate::util::fs::move_aside(&file) {
                     Ok(aside) => (
@@ -693,7 +738,18 @@ impl Session {
     pub fn save(&self, sessions_dir: &Path) -> Result<()> {
         std::fs::create_dir_all(sessions_dir).with_context(|| format!("create {}", sessions_dir.display()))?;
         let file = Self::file_for(sessions_dir, &self.root);
-        let text = serde_json::to_string_pretty(self)?;
+        if let Ok(old) = std::fs::read_to_string(&file)
+            && let Ok(p) = serde_json::from_str::<VersionProbe>(&old)
+            && p.version > SESSION_VERSION
+        {
+            tracing::debug!("session {} is from a newer jetl (format {}); not saving over it", file.display(), p.version);
+            return Ok(());
+        }
+        let text = if self.version == SESSION_VERSION {
+            serde_json::to_string_pretty(self)?
+        } else {
+            serde_json::to_string_pretty(&Session { version: SESSION_VERSION, ..self.clone() })?
+        };
         if let Some(e) = crate::util::fs::write_atomic(&file, &text).with_context(|| format!("write {}", file.display()))? {
             tracing::debug!("session {}: permissions not copied: {e}", file.display());
         }
@@ -960,6 +1016,7 @@ impl App {
         let closed_bookmark_groups =
             self.editor.closed_groups().into_iter().map(|(group, path, line)| SessionGroupBookmark { group, path, line }).collect();
         Session {
+            version: SESSION_VERSION,
             root,
             files,
             active,
@@ -1390,6 +1447,7 @@ mod tests {
         let dir = temp_dir("roundtrip");
         let root = PathBuf::from("/tmp/some/project");
         let s = Session {
+            version: SESSION_VERSION,
             root: root.clone(),
             files: vec![
                 SessionFile {
@@ -1662,7 +1720,7 @@ mod tests {
         let dir = temp_dir("writer");
         let root = PathBuf::from("/tmp/writer/project");
         let a = Session { root: root.clone(), run_config: Some("a".into()), ..Default::default() };
-        let b = Session { root: root.clone(), run_config: Some("b".into()), ..Default::default() };
+        let b = Session { version: SESSION_VERSION, root: root.clone(), run_config: Some("b".into()), ..Default::default() };
         let writer = SessionWriter::default();
         assert!(writer.write(2, &b, &dir).unwrap());
         assert!(!writer.write(1, &a, &dir).unwrap());
@@ -1706,7 +1764,7 @@ mod tests {
     async fn save_before_load_leaves_the_file_alone() {
         let (mut app, dir) = crate::app::tests::test_app("save-before-load");
         let root = app.workspace.root.clone();
-        let mut stored = Session { root: root.clone(), branch: Some("main".into()), ..Default::default() };
+        let mut stored = Session { version: SESSION_VERSION, root: root.clone(), branch: Some("main".into()), ..Default::default() };
         stored.branches.insert("dev".into(), set_of(&root, &["a.txt"]));
         stored.save(&app.paths.sessions_dir()).unwrap();
         app.save_session();
@@ -1739,7 +1797,7 @@ mod tests {
         let theirs = dir.join("theirs.partial");
         std::fs::write(file.with_extension("json.tmp"), b"half-written").unwrap();
         std::fs::hard_link(file.with_extension("json.tmp"), &theirs).unwrap();
-        let s = Session { root: root.clone(), run_config: Some("mine".into()), ..Default::default() };
+        let s = Session { version: SESSION_VERSION, root: root.clone(), run_config: Some("mine".into()), ..Default::default() };
         s.save(&dir).unwrap();
         assert_eq!(std::fs::read(&theirs).unwrap(), b"half-written", "the other writer's temp inode was overwritten");
         assert_eq!(Session::load(&dir, &root), Some(s));
@@ -1806,6 +1864,69 @@ mod tests {
         assert_eq!(last.level, Level::Warn);
         assert!(last.text.starts_with(&format!("Session file {} could not be read (", file.display())), "{}", last.text);
         assert!(last.text.ends_with(&format!("moved it to {} and started empty", aside.display())), "{}", last.text);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn newer_session_is_left_in_place_and_never_saved_over() {
+        use crate::app::tests::{handle_next, test_app};
+        let (mut app, dir) = test_app("session-newer");
+        handle_next(&mut app, |m| matches!(m, AppMsg::SessionLoaded { .. })).await;
+        let sessions = app.paths.sessions_dir();
+        let root = app.workspace.root.clone();
+        std::fs::create_dir_all(&sessions).unwrap();
+        let text = format!(r#"{{"version":999,"root":{},"files":[],"run_config":"newer"}}"#, serde_json::to_string(&root).unwrap());
+        let file = Session::file_for(&sessions, &root);
+        std::fs::write(&file, &text).unwrap();
+        app.restore_session();
+        handle_next(&mut app, |m| matches!(m, AppMsg::SessionLoaded { .. })).await;
+        app.save_session();
+        assert_eq!(std::fs::read_to_string(&file).ok().as_deref(), Some(text.as_str()), "a newer build's session was saved over");
+        let prefix = format!("{}.bad-", file.file_name().unwrap().to_string_lossy());
+        let aside = std::fs::read_dir(&sessions)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .any(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with(&prefix)));
+        assert!(!aside, "a newer build's session was moved aside");
+        assert_eq!(app.session().run_config, None, "not loaded as if current");
+        handle_next(&mut app, |m| matches!(m, AppMsg::Notify(..))).await;
+        let last = app.notifications.last().expect("a notification");
+        assert_eq!(last.level, Level::Warn);
+        assert!(last.text.starts_with(&format!("Session file {} is from a newer jetl (format 999", file.display())), "{}", last.text);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn newer_session_is_never_moved_aside() {
+        let dir = temp_dir("newer");
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = Path::new("/tmp/p");
+        let text = r#"{"version":999,"root":"/tmp/p","files":{"shape":"from a newer build"}}"#;
+        let file = Session::file_for(&dir, root);
+        std::fs::write(&file, text).unwrap();
+        let (s, notice) = Session::load_or_move_aside(&dir, root);
+        assert_eq!(s, None);
+        assert_eq!(std::fs::read_to_string(&file).ok().as_deref(), Some(text), "left in place");
+        let Some((Level::Warn, t)) = notice else { panic!("expected a Warn notice, got {notice:?}") };
+        assert!(t.starts_with(&format!("Session file {} is from a newer jetl (format 999", file.display())), "{t}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sessions_without_a_version_load_and_saves_write_it() {
+        let dir = temp_dir("no-version");
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = Path::new("/tmp/p");
+        let file = Session::file_for(&dir, root);
+        std::fs::write(&file, r#"{"root":"/tmp/p","files":[]}"#).unwrap();
+        let (s, notice) = Session::load_or_move_aside(&dir, root);
+        assert_eq!(notice, None);
+        assert_eq!(s.expect("loads").version, 0);
+        assert!(file.exists());
+        Session { root: "/tmp/p".into(), ..Default::default() }.save(&dir).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(v["version"], 1);
+        assert_eq!(Session::load(&dir, root).expect("loads").version, SESSION_VERSION);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
