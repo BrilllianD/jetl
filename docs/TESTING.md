@@ -897,7 +897,7 @@ Then repeat the crash with two modified files (type in notes.txt, Ctrl+N
 `b.txt`, type there) and check, one start each:
 
 - Review… (Tab Tab Enter): "Recover Unsaved Changes (1 of 2)" with the
-  whole title, Restore / Skip per file (Esc skips); only the restored file
+  whole title, Restore / Skip per file (Esc stops the review; the unanswered files come back on the next start, the answered ones do not); only the restored file
   opens modified; the dump is gone after the last one.
 - Esc on the first dialog: nothing opens, a toast says the changes are kept,
   the dump stays and the dialog comes back on the next start. Ctrl+Q quits

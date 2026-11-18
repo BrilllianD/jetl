@@ -249,6 +249,7 @@ impl App {
                 }
                 self.review_recovery(i + 1);
             }
+            (DialogId::RecoverEntry(i), DialogResult::Cancel) => self.keep_unanswered(*i),
             (DialogId::RecoverEntry(i), _) => self.review_recovery(i + 1),
             _ => {}
         }
@@ -260,6 +261,26 @@ impl App {
         match &self.recovery_offer {
             Some(o) if i < o.found.entries.len() => self.dialog = Some(review_dialog(&o.found, &self.workspace.root, i)),
             _ => self.end_recovery(false),
+        }
+    }
+
+    /// Esc in the per-entry review: entries before `i` are answered and
+    /// leave the dumps; entry `i` and the later ones stay for the next load.
+    fn keep_unanswered(&mut self, i: usize) {
+        let mut left = 0;
+        if let Some(o) = &mut self.recovery_offer {
+            let i = i.min(o.found.entries.len());
+            left = o.found.entries.len() - i;
+            crate::recovery::forget_entries(&o.found.dirs, &o.found.entries[..i]);
+            // What is left on disk must survive `end_recovery`, which removes `dirs`.
+            o.found.dirs.clear();
+        }
+        self.end_recovery(false);
+        if left > 0 {
+            self.notify(
+                Level::Info,
+                format!("Unsaved changes of {left} {} kept; they are offered again when this project opens", files(left)),
+            );
         }
     }
 
@@ -479,7 +500,7 @@ pub(crate) mod tests {
         answer(&mut app, DialogId::Recover, DialogResult::Button(2));
         assert_eq!(app.dialog.as_ref().map(|d| d.title.as_str()), Some("Recover Unsaved Changes (1 of 2)"));
         answer(&mut app, DialogId::RecoverEntry(0), DialogResult::Button(0));
-        answer(&mut app, DialogId::RecoverEntry(1), DialogResult::Cancel);
+        answer(&mut app, DialogId::RecoverEntry(1), DialogResult::Button(1));
         assert!(app.dialog.is_none());
         let names: Vec<&str> = app.editor.buffers.iter().map(|b| b.name.as_str()).collect();
         assert_eq!(names, ["a.txt"]);
@@ -498,6 +519,51 @@ pub(crate) mod tests {
         assert!(app.editor.buffers.is_empty());
         app.handle_msg(session_with(&app, &[]));
         assert_eq!(app.dialog.as_ref().map(|d| d.id.clone()), Some(DialogId::Recover), "offered again");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn escape_on_the_first_entry_keeps_the_dump() {
+        let (mut app, dir) = test_app("recovery-esc-first");
+        let dump = seed_dump(&app, 100, &[(Some("a.txt"), "a.txt", "one\n"), (Some("b.txt"), "b.txt", "two\n")]);
+        app.handle_msg(session_with(&app, &[]));
+        answer(&mut app, DialogId::Recover, DialogResult::Button(2));
+        answer(&mut app, DialogId::RecoverEntry(0), DialogResult::Cancel);
+        assert!(dump.exists());
+        assert!(app.dialog.is_none());
+        assert!(app.editor.buffers.is_empty());
+        app.offer_recovery();
+        let d = app.dialog.as_ref().expect("offered again");
+        assert_eq!(d.id, DialogId::Recover);
+        assert!(d.message.contains("  a.txt") && d.message.contains("  b.txt"), "{}", d.message);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn escape_in_review_keeps_only_the_unanswered() {
+        let (mut app, dir) = test_app("recovery-esc-review");
+        let older = seed_dump(&app, 50, &[(Some("a.txt"), "a.txt", "old\n")]);
+        let dump = seed_dump(
+            &app,
+            100,
+            &[(Some("a.txt"), "a.txt", "one\n"), (Some("b.txt"), "b.txt", "two\n"), (Some("c.txt"), "c.txt", "three\n")],
+        );
+        app.handle_msg(session_with(&app, &[]));
+        answer(&mut app, DialogId::Recover, DialogResult::Button(2));
+        answer(&mut app, DialogId::RecoverEntry(0), DialogResult::Button(0));
+        answer(&mut app, DialogId::RecoverEntry(1), DialogResult::Button(1));
+        answer(&mut app, DialogId::RecoverEntry(2), DialogResult::Cancel);
+        assert!(dump.exists());
+        assert!(!older.exists());
+        assert_eq!(buffer(&app, "a.txt").text(), "one\n");
+        let root = app.workspace.root.clone();
+        let found = crate::recovery::scan(&app.paths.recovery_dir(), &root).expect("a dump is left");
+        let labels: Vec<String> = found.entries.iter().map(|e| e.label(&root)).collect();
+        assert_eq!(labels, ["c.txt"]);
+        app.offer_recovery();
+        let d = app.dialog.as_ref().expect("offered again");
+        assert_eq!(d.id, DialogId::Recover);
+        assert!(d.message.contains("c.txt") && !d.message.contains("a.txt") && !d.message.contains("b.txt"), "{}", d.message);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

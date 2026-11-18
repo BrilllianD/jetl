@@ -144,11 +144,16 @@ pub fn write_dump(dir: &Path, snap: &RecoverySnapshot, pid: u32, time: u64) -> s
     }
     let n = buffers.len();
     let manifest = Manifest { version: VERSION, pid, root: snap.root.clone(), time, buffers };
-    let json = serde_json::to_vec_pretty(&manifest).map_err(std::io::Error::other)?;
+    write_manifest(dir, &manifest)?;
+    Ok(n)
+}
+
+/// `m` as the manifest of `dir`, through a `.tmp` and a rename.
+fn write_manifest(dir: &Path, m: &Manifest) -> std::io::Result<()> {
+    let json = serde_json::to_vec_pretty(m).map_err(std::io::Error::other)?;
     let tmp = dir.join(format!("{MANIFEST}.tmp"));
     std::fs::write(&tmp, json)?;
-    std::fs::rename(&tmp, dir.join(MANIFEST))?;
-    Ok(n)
+    std::fs::rename(&tmp, dir.join(MANIFEST))
 }
 
 /// `text` to `path` through `path.tmp` and a rename.
@@ -398,6 +403,46 @@ pub fn remove_dumps(dirs: &[PathBuf]) {
             && e.kind() != std::io::ErrorKind::NotFound
         {
             tracing::warn!("recovery: removing {}: {e}", d.display());
+        }
+    }
+}
+
+/// Drop the `done` entries from the manifests of `dirs`, in place (pids,
+/// times and so prune ages stay). An entry goes when its text file is one of
+/// `done` or its path is one of theirs (an older dump's copy of an answered
+/// file). A dump left with nothing is removed; otherwise the manifest is
+/// rewritten first and only then the dropped text files are removed. An
+/// unreadable manifest or a failed write is logged and the dump left whole:
+/// a later duplicate offer is preferred to a loss.
+pub fn forget_entries(dirs: &[PathBuf], done: &[FoundEntry]) {
+    for dir in dirs {
+        let Some(m) = read_manifest(dir) else {
+            tracing::warn!("recovery: no readable manifest in {}", dir.display());
+            continue;
+        };
+        let answered = |e: &Entry| {
+            let file = dir.join(&e.file);
+            done.iter().any(|d| d.text_file == file || (e.path.is_some() && e.path == d.path))
+        };
+        let (dropped, kept): (Vec<Entry>, Vec<Entry>) = m.buffers.iter().cloned().partition(|e| answered(e));
+        if dropped.is_empty() {
+            continue;
+        }
+        if kept.is_empty() {
+            remove_dumps(std::slice::from_ref(dir));
+            continue;
+        }
+        let kept = Manifest { buffers: kept, ..m };
+        if let Err(e) = write_manifest(dir, &kept) {
+            tracing::warn!("recovery: rewriting the manifest in {}: {e}", dir.display());
+            continue;
+        }
+        for e in &dropped {
+            if let Err(err) = std::fs::remove_file(dir.join(&e.file))
+                && err.kind() != std::io::ErrorKind::NotFound
+            {
+                tracing::warn!("recovery: removing {}: {err}", dir.join(&e.file).display());
+            }
         }
     }
 }
