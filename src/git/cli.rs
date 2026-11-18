@@ -77,6 +77,8 @@ pub(crate) fn prepare_command(cmd: &mut tokio::process::Command, root: &Path, ar
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    #[cfg(test)]
+    cmd.envs(TEST_GIT_ENV);
     // git's messages are parsed (`CONFLICT`, `has no upstream branch`,
     // `not fully merged`), so they must be the untranslated ones. Only
     // LC_MESSAGES is set: hooks, credential helpers, gpg and ssh keep the
@@ -98,6 +100,19 @@ pub(crate) fn prepare_command(cmd: &mut tokio::process::Command, root: &Path, ar
             Ok(())
         });
     }
+}
+
+/// Environment of every git child under `cargo test`: neither the developer's
+/// global config nor the system one is read.
+#[cfg(test)]
+pub(crate) const TEST_GIT_ENV: [(&str, &str); 2] = [("GIT_CONFIG_GLOBAL", "/dev/null"), ("GIT_CONFIG_NOSYSTEM", "1")];
+
+/// A `git` command for tests that spawn git themselves, with [`TEST_GIT_ENV`].
+#[cfg(test)]
+pub(crate) fn test_git() -> std::process::Command {
+    let mut cmd = std::process::Command::new("git");
+    cmd.envs(TEST_GIT_ENV);
+    cmd
 }
 
 /// Spawn a command made by [`prepare_command`], write `input`, wait with the timeout.
@@ -146,18 +161,21 @@ async fn ssh_command(root: &Path) -> Option<String> {
     let env = |k| std::env::var(k).ok().filter(|v: &String| !v.trim().is_empty());
     let (env_cmd, env_ssh) = (env("GIT_SSH_COMMAND"), env("GIT_SSH"));
     let config = if env_cmd.is_none() && env_ssh.is_none() {
-        let out = tokio::process::Command::new("git")
-            .args(["config", "--get", "core.sshCommand"])
-            .current_dir(root)
-            .stdin(Stdio::null())
-            .output()
-            .await
-            .ok()?;
+        let out = ssh_config_probe(root).output().await.ok()?;
         Some(String::from_utf8_lossy(&out.stdout).trim().to_string()).filter(|s| !s.is_empty())
     } else {
         None
     };
     batch_ssh_command(env_cmd.as_deref(), env_ssh.as_deref(), config.as_deref())
+}
+
+/// `git config --get core.sshCommand` in `root`.
+fn ssh_config_probe(root: &Path) -> tokio::process::Command {
+    let mut cmd = tokio::process::Command::new("git");
+    cmd.args(["config", "--get", "core.sshCommand"]).current_dir(root).stdin(Stdio::null());
+    #[cfg(test)]
+    cmd.envs(TEST_GIT_ENV);
+    cmd
 }
 
 fn batch_ssh_command(env_cmd: Option<&str>, env_ssh: Option<&str>, config: Option<&str>) -> Option<String> {
@@ -497,6 +515,31 @@ mod tests {
         let out = run_command(cmd, &a, None).await.unwrap();
         assert!(out.ok, "{}", out.stderr);
         assert_eq!(out.stdout_text(), "unset");
+    }
+
+    #[test]
+    fn prepare_command_hides_global_and_system_config() {
+        let mut cmd = tokio::process::Command::new("git");
+        prepare_command(&mut cmd, &std::env::temp_dir(), &args(&["status"]), false);
+        let envs: Vec<_> = cmd.as_std().get_envs().collect();
+        assert!(envs.contains(&(OsStr::new("GIT_CONFIG_GLOBAL"), Some(OsStr::new("/dev/null")))), "{envs:?}");
+        assert!(envs.contains(&(OsStr::new("GIT_CONFIG_NOSYSTEM"), Some(OsStr::new("1")))), "{envs:?}");
+    }
+
+    #[test]
+    fn ssh_probe_hides_global_and_system_config() {
+        let cmd = ssh_config_probe(&std::env::temp_dir());
+        let envs: Vec<_> = cmd.as_std().get_envs().collect();
+        assert!(envs.contains(&(OsStr::new("GIT_CONFIG_GLOBAL"), Some(OsStr::new("/dev/null")))), "{envs:?}");
+        assert!(envs.contains(&(OsStr::new("GIT_CONFIG_NOSYSTEM"), Some(OsStr::new("1")))), "{envs:?}");
+    }
+
+    #[test]
+    fn test_git_hides_global_and_system_config() {
+        let cmd = test_git();
+        let envs: Vec<_> = cmd.get_envs().collect();
+        assert!(envs.contains(&(OsStr::new("GIT_CONFIG_GLOBAL"), Some(OsStr::new("/dev/null")))), "{envs:?}");
+        assert!(envs.contains(&(OsStr::new("GIT_CONFIG_NOSYSTEM"), Some(OsStr::new("1")))), "{envs:?}");
     }
 
     #[tokio::test]
