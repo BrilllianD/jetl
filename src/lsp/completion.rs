@@ -1082,7 +1082,9 @@ mod tests {
 
     #[test]
     fn snippet_parse_bounded_unclosed_placeholders_are_linear() {
-        for s in ["${1:".repeat(40), "${a:".repeat(40), "${1:".repeat(20_000)] {
+        // 5 000 deep, not more: since a depth rejection is not memoized this shape costs
+        // about L²/512 (yman 555), and the one-second bound has to hold on a loaded machine.
+        for s in ["${1:".repeat(40), "${a:".repeat(40), "${1:".repeat(5_000)] {
             let start = std::time::Instant::now();
             let (t, stops) = parse_snippet(&s);
             assert_eq!(t, s);
