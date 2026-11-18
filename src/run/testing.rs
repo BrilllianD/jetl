@@ -557,12 +557,12 @@ pub fn rerun_failed(task: &RunTask, run: &TestRun) -> Result<RunTask, String> {
     if failed.is_empty() {
         return Err("No failed tests".into());
     }
-    let runner = Runner::detect(task).ok_or("Rerun Failed needs a cargo test, pytest, vitest or jest command")?;
     if let TaskCommand::Shell(s) = &task.command
         && is_compound_shell(s)
     {
         return Err(NEEDS_SINGLE_COMMAND.into());
     }
+    let runner = Runner::detect(task).ok_or("Rerun Failed needs a cargo test, pytest, vitest or jest command")?;
     let unique = |items: Vec<String>| {
         let mut seen: Vec<String> = Vec::new();
         for s in items {
@@ -972,6 +972,9 @@ mod tests {
             "cargo test\r",
             "cargo test -- 'a|b'",
             r"cargo test \;",
+            "cargo test; echo done",
+            "cargo test|tee log",
+            "pytest|cat",
         ] {
             assert_eq!(rerun_failed(&task(TaskCommand::Shell(s.into()), &[]), &lt).err().as_deref(), Some(NEEDS_SINGLE_COMMAND), "{s:?}");
         }
