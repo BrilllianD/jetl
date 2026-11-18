@@ -5,7 +5,7 @@ use crate::editor::{Mnemonic, group_name};
 use crate::event::Level;
 use crate::files::ops::{FsOp, check_name};
 use crate::git::model::BranchOp;
-use crate::git::{BranchInfo, GitOp, GitRequest};
+use crate::git::{BranchInfo, GitRequest};
 use crate::ui::dialog::{BreakpointField, Dialog, DialogId, DialogKind, DialogResult, PathHint};
 use crate::ui::focus::PanelId;
 
@@ -318,7 +318,7 @@ impl App {
                 if name.is_empty() || name.starts_with('-') || name.contains(char::is_whitespace) {
                     self.notify(Level::Warn, format!("Invalid branch name {name:?}"));
                 } else {
-                    self.git.run_cli(GitOp::NewBranch(name.clone()), vec!["switch".into(), "-c".into(), name]);
+                    self.git_request(GitRequest::NewBranchFromHead(name));
                 }
             }
             (DialogId::LogFilterKind, DialogResult::Choice(i)) => self.log_filter_kind(i),

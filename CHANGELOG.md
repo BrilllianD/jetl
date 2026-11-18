@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Answering the New Branch dialog is refused when a merge, rebase or other operation started while the dialog was open, as opening it already is; before, the branch was switched to in the middle of the operation (yman 513).
 - Interactively Rebase from Here works when the opened folder is a subdirectory of the repository; before, it failed with "could not find repository" (yman 513).
 - Rerun Failed refuses a string command that holds `#`, like a pipeline or a command list; before, a `#` comment in a pytest command dropped the failed test names and the whole suite ran again (yman 556).
 - An unwrapped line made of letters with several combining marks is drawn to the right edge of the editor; before, its drawing stopped short once the visible part held more characters than the width plus 256 (yman 511).

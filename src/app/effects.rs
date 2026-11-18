@@ -211,6 +211,9 @@ impl App {
             GitRequest::NewBranchAt { name, rev } => {
                 self.git.run_cli(GitOp::NewBranch(name.clone()), vec!["switch".into(), "-c".into(), name, rev]);
             }
+            GitRequest::NewBranchFromHead(name) => {
+                self.git.run_cli(GitOp::NewBranch(name.clone()), vec!["switch".into(), "-c".into(), name]);
+            }
             GitRequest::BranchOp { branch, op } => {
                 if op.refused_mid_operation()
                     && let Some(ip) = self.in_progress().filter(|ip| ip.kind.blocks_switching())

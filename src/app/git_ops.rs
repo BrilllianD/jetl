@@ -687,6 +687,35 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[tokio::test]
+    async fn new_branch_answer_refused_when_an_operation_started_meanwhile() {
+        let (mut app, dir) = test_app("new-branch-mid-op");
+        init_repo(&app, &[("a.txt", "a\n")]);
+        let root = app.workspace.root.clone();
+        let head = git_out(&root, &["rev-parse", "HEAD"]);
+        feed_status(&mut app, 1);
+        std::fs::write(root.join(".git/MERGE_HEAD"), format!("{head}\n")).unwrap();
+        feed_status(&mut app, 2);
+        app.finish_dialog(DialogId::NewBranchName, DialogResult::Text("feature".into()));
+        assert_eq!(app.notifications.last().unwrap().level, Level::Warn);
+        assert_eq!(last_note(&app), "A merge is in progress: finish or abort it first");
+        assert!(app.git.busy.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn new_branch_answer_creates_the_branch() {
+        let (mut app, dir) = test_app("new-branch-answer");
+        init_repo(&app, &[("a.txt", "a\n")]);
+        let root = app.workspace.root.clone();
+        feed_status(&mut app, 1);
+        app.finish_dialog(DialogId::NewBranchName, DialogResult::Text(" feature ".into()));
+        handle_next(&mut app, op_done).await;
+        assert_eq!(git_out(&root, &["branch", "--show-current"]), "feature");
+        assert_eq!(last_note(&app), "Created and switched to feature");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Fills the Log tab from real git (newest first).
     fn load_log(app: &mut App) {
         let root = app.workspace.root.clone();

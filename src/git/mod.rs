@@ -332,6 +332,8 @@ pub enum GitRequest {
         name: String,
         rev: String,
     },
+    /// `git switch -c <name>` from HEAD (the New Branch dialog's answer, name already checked).
+    NewBranchFromHead(String),
     /// The branches popup's operations for this branch.
     BranchOps(BranchInfo),
     /// Run one of the branches popup's operations (`App::branch_op`).
@@ -427,6 +429,7 @@ impl GitRequest {
                         | GitRequest::CherryPick(_)
                         | GitRequest::Revert(_)
                         | GitRequest::NewBranchAt { .. }
+                        | GitRequest::NewBranchFromHead(_)
                         | GitRequest::NewBranch
                         | GitRequest::Merge(_)
                         | GitRequest::Rebase(_)
@@ -1200,6 +1203,7 @@ mod tests {
             GitRequest::CherryPick("x".into()),
             GitRequest::Revert("x".into()),
             GitRequest::NewBranchAt { name: "n".into(), rev: "x".into() },
+            GitRequest::NewBranchFromHead("n".into()),
             GitRequest::NewBranch,
             GitRequest::Merge("b".into()),
             GitRequest::Rebase("b".into()),
