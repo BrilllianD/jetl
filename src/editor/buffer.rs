@@ -1719,14 +1719,14 @@ impl Buffer {
     /// Swap the selected lines (or the caret line) of every caret with the
     /// line above or below; the selections move with them. No-op when any
     /// of them is at the document edge; the empty line after a final line
-    /// break does not count as a line.
+    /// break does not count as a line. Each line keeps its own line break;
+    /// the last line of a file without a final break stays without one.
     pub fn move_lines(&mut self, up: bool) {
         let blocks = self.line_blocks();
         let last = self.last_line();
         if blocks.iter().any(|&(l0, l1)| (up && l0 == 0) || (!up && l1 >= last)) {
             return;
         }
-        let eol = self.line_ending.as_str();
         let mut changes = Vec::with_capacity(blocks.len());
         let mut kept = Vec::new();
         // How far each block's text moves, including the length change of
@@ -1739,18 +1739,14 @@ impl Buffer {
             let nb_lines = if up { l0 - first } else { end - l1 };
             let range = line_range(&self.rope, first).start..line_range(&self.rope, end).end;
             let old = self.rope.slice(range.clone()).to_string();
-            let mut lines: Vec<String> = (first..=end).map(|l| self.line_text(l)).collect();
-            let neighbour_len: usize =
-                if up { &lines[..nb_lines] } else { &lines[lines.len() - nb_lines..] }.iter().map(|l| l.chars().count()).sum();
+            let mut lines = self.lines_with_breaks(first, end);
             if up {
                 lines.rotate_left(nb_lines);
             } else {
                 lines.rotate_right(nb_lines);
             }
-            let mut new = lines.join(eol);
-            if old.ends_with('\n') {
-                new.push_str(eol);
-            }
+            keep_last_unbroken(&mut lines);
+            let new: String = lines.iter().flat_map(|(t, e)| [t.as_str(), e.as_str()]).collect();
             if !self.view.folds.is_empty() && !self.read_only {
                 // Folds in the span: the block's go by the neighbour's size,
                 // the neighbour's by the block's.
@@ -1768,8 +1764,9 @@ impl Buffer {
                 let span = Fold { start: range.start, end: range.end };
                 self.view.folds.expand_within(span, &self.rope);
             }
-            let shift = (neighbour_len + nb_lines * eol.chars().count()) as isize;
-            moves.push(delta + if up { -shift } else { shift });
+            let before: usize = lines[..if up { 0 } else { nb_lines }].iter().map(|(t, e)| t.chars().count() + e.chars().count()).sum();
+            let shift = (range.start + before) as isize - self.rope.line_to_char(l0) as isize;
+            moves.push(delta + shift);
             delta += new.chars().count() as isize - old.chars().count() as isize;
             changes.push(Change::replace(range.start, old, new));
         }
@@ -1876,6 +1873,19 @@ impl Buffer {
         self.rope.slice(s..s + n).to_string()
     }
 
+    /// Lines `l0..=l1` as (text, break) pairs; the break is `"\n"`, `"\r\n"`,
+    /// `"\r"` or `""` for a last line without one.
+    fn lines_with_breaks(&self, l0: usize, l1: usize) -> Vec<(String, String)> {
+        (l0..=l1)
+            .map(|l| {
+                let text = self.line_text(l);
+                let start = self.rope.line_to_char(l) + text.chars().count();
+                let brk = self.rope.slice(start..line_range(&self.rope, l).end).to_string();
+                (text, brk)
+            })
+            .collect()
+    }
+
     pub fn len_lines(&self) -> usize {
         self.rope.len_lines()
     }
@@ -1927,6 +1937,16 @@ impl Buffer {
     fn is_markdown(&self) -> bool {
         let ext = self.path.as_deref().and_then(|p| p.extension()).and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase());
         self.language().is_some_and(|d| d.name == "markdown") || matches!(ext.as_deref(), Some("md" | "markdown"))
+    }
+}
+
+/// After a reorder: a pair without a break that is not last takes the last
+/// pair's break, so a file without a final break stays without one.
+fn keep_last_unbroken(lines: &mut [(String, String)]) {
+    let Some(last) = lines.len().checked_sub(1) else { return };
+    if let Some(i) = lines[..last].iter().position(|(_, e)| e.is_empty()) {
+        let brk = std::mem::take(&mut lines[last].1);
+        lines[i].1 = brk;
     }
 }
 
@@ -2916,6 +2936,39 @@ g()
         buf.move_lines(true);
         assert_eq!(buf.text(), "a\nb\nx\ny\n");
         assert_eq!(buf.view.sel().range(), 0..4);
+    }
+
+    #[test]
+    fn move_line_keeps_breaks_up_in_mixed_eol() {
+        let mut buf = b("a\nb\r\nc\n");
+        buf.goto_line(1, 1);
+        buf.move_lines(true);
+        assert_eq!(buf.text(), "b\r\na\nc\n");
+        assert_eq!(buf.cursor_line_col(), (0, 1));
+        buf.move_lines(false);
+        assert_eq!(buf.text(), "a\nb\r\nc\n");
+        assert_eq!(buf.cursor_line_col(), (1, 1));
+    }
+
+    #[test]
+    fn move_line_keeps_breaks_of_the_last_line() {
+        let mut buf = b("a\r\nb\nc");
+        buf.goto_line(2, 1);
+        buf.move_lines(true);
+        assert_eq!(buf.text(), "a\r\nc\nb");
+        assert_eq!(buf.cursor_line_col(), (1, 1));
+        buf.move_lines(false);
+        assert_eq!(buf.text(), "a\r\nb\nc");
+        assert_eq!(buf.cursor_line_col(), (2, 1));
+    }
+
+    #[test]
+    fn move_line_keeps_breaks_at_column_0() {
+        let mut buf = b("a\nb\r\nc\n");
+        buf.goto_line(1, 0);
+        buf.move_lines(true);
+        assert_eq!(buf.cursor_line_col(), (0, 0));
+        assert_eq!(buf.text(), "b\r\na\nc\n");
     }
 
     #[test]
