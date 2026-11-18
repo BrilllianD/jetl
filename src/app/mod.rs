@@ -4192,6 +4192,43 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn unreadable_commit_message_history_is_moved_aside() {
+        let (mut app, dir) = test_app("messages-aside");
+        init_repo(&app, &[("a.txt", "a\n")]);
+        feed_status(&mut app, 1);
+        let commit = |app: &mut App, message: &str| {
+            app.git_request(crate::git::GitRequest::Commit { message: message.into(), push: false, amend: true });
+        };
+        commit(&mut app, "first");
+        handle_next(&mut app, git_op_done).await;
+        let hist = app.git.messages_dir.clone();
+        let file = std::fs::read_dir(&hist)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| p.extension().is_some_and(|e| e == "json"))
+            .expect("the history file");
+        std::fs::write(&file, "{not json").unwrap();
+        commit(&mut app, "second");
+        handle_next(&mut app, |m| matches!(m, AppMsg::Notify(..)) || git_op_done(m)).await;
+        let prefix = format!("{}.bad-", file.file_name().unwrap().to_string_lossy());
+        let aside = std::fs::read_dir(&hist)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| p.file_name().unwrap().to_string_lossy().starts_with(&prefix))
+            .expect("the unreadable commit message history was moved aside");
+        assert_eq!(std::fs::read(&aside).unwrap(), b"{not json");
+        let (level, text) = app.notifications.last().map(|n| (n.level, n.text.clone())).expect("a notification");
+        assert_eq!(level, Level::Warn);
+        assert!(text.starts_with(&format!("Commit message history {} could not be read (", file.display())), "{text}");
+        assert!(text.ends_with(&format!("moved it to {} and started empty", aside.display())), "{text}");
+        handle_next(&mut app, git_op_done).await;
+        assert_eq!(crate::git::messages::load(&hist, &app.workspace.root), ["second"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
     async fn stash_push_pop_and_drop_round_trip() {
         use crate::actions::GitAction;
         let (mut app, dir) = test_app("stash");
