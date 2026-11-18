@@ -384,6 +384,8 @@ pub enum AppMsg {
         seq: u64,
         report: crate::doctor::Report,
     },
+    /// A notice from a background task (an unreadable state file moved aside); shown like App::notify.
+    Notify(Level, String),
 }
 
 pub use crate::lsp::LspMsg;

@@ -68,6 +68,30 @@ fn write_and_rename(tmp: &Path, path: &Path, text: &str) -> std::io::Result<Opti
     Ok(perm_err)
 }
 
+/// Rename `path` to `<name>.bad-<unix seconds>` (then `-1`, `-2`, ... when taken) in
+/// its directory and return the new path. Rename only: the bytes are never copied.
+pub fn move_aside(path: &Path) -> std::io::Result<PathBuf> {
+    let name = path
+        .file_name()
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "path has no file name"))?
+        .to_string_lossy()
+        .into_owned();
+    let dir = match path.parent() {
+        Some(d) if !d.as_os_str().is_empty() => d,
+        _ => Path::new("."),
+    };
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
+    let mut candidate = dir.join(format!("{name}.bad-{stamp}"));
+    let mut n = 0u32;
+    // A dangling link counts as taken.
+    while std::fs::symlink_metadata(&candidate).is_ok() {
+        n += 1;
+        candidate = dir.join(format!("{name}.bad-{stamp}-{n}"));
+    }
+    std::fs::rename(path, &candidate)?;
+    Ok(candidate)
+}
+
 /// `p` without `.` components and with `..` applied, so a file reached as
 /// `./src/a.rs` opens the same tab as `src/a.rs`.
 pub fn normalize(p: &Path) -> PathBuf {
@@ -257,6 +281,42 @@ mod tests {
     }
 
     #[cfg(unix)]
+    fn aside_dir(case: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("jetl-fs-aside-{}-{case}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn move_aside_keeps_the_bytes_next_to_the_file() {
+        let dir = aside_dir("keep");
+        let file = dir.join("x.json");
+        std::fs::write(&file, "old").unwrap();
+        let aside = move_aside(&file).unwrap();
+        assert!(!file.exists(), "nothing is left at the old path");
+        assert_eq!(aside.parent().unwrap(), dir);
+        let name = aside.file_name().unwrap().to_str().unwrap();
+        let stamp = name.strip_prefix("x.json.bad-").expect("name pattern");
+        assert!(stamp.parse::<u64>().is_ok(), "stamp {stamp}");
+        assert_eq!(std::fs::read_to_string(&aside).unwrap(), "old");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn move_aside_never_replaces_an_earlier_one() {
+        let dir = aside_dir("twice");
+        let file = dir.join("x.json");
+        std::fs::write(&file, "1").unwrap();
+        let first = move_aside(&file).unwrap();
+        std::fs::write(&file, "2").unwrap();
+        let second = move_aside(&file).unwrap();
+        assert_ne!(first, second);
+        assert_eq!(std::fs::read_to_string(&first).unwrap(), "1");
+        assert_eq!(std::fs::read_to_string(&second).unwrap(), "2");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn which_finds_sh() {
         assert!(which("sh").is_some());

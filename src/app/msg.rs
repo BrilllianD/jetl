@@ -48,6 +48,7 @@ impl App {
                     tracing::debug!("dropping stale worktree list");
                 }
             }
+            AppMsg::Notify(level, text) => self.notify(level, text),
             AppMsg::SessionLoaded { generation, session, files } => self.session_loaded(generation, *session, files),
             AppMsg::BranchSetLoaded { generation, seq, set, files } => self.branch_set_loaded(generation, seq, set, files),
             AppMsg::TreeLoaded { generation, seq, dirs } => {
@@ -653,6 +654,16 @@ mod tests {
             output: output.into(),
             renames: Vec::new(),
         }));
+    }
+
+    #[tokio::test]
+    async fn notify_message_reaches_the_log() {
+        let (mut app, dir) = test_app("notify-msg");
+        app.handle_msg(AppMsg::Notify(Level::Warn, "x".into()));
+        let last = app.notifications.last().expect("a notification");
+        assert_eq!(last.level, Level::Warn);
+        assert_eq!(last.text, "x");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]
