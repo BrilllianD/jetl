@@ -1741,6 +1741,14 @@ impl Buffer {
             let range = line_range(&self.rope, first).start..line_range(&self.rope, end).end;
             let old = self.rope.slice(range.clone()).to_string();
             let mut lines = self.lines_with_breaks(first, end);
+            // The empty line after the final break becomes a real line: it
+            // takes the break of the line before it.
+            if let [.., (_, prev), (t, e)] = lines.as_mut_slice()
+                && t.is_empty()
+                && e.is_empty()
+            {
+                *e = prev.clone();
+            }
             if up {
                 lines.rotate_left(nb_lines);
             } else {
@@ -2973,6 +2981,48 @@ g()
     }
 
     #[test]
+    fn move_line_up_from_the_empty_line_after_the_final_break() {
+        let mut buf = b("a\nb\n");
+        buf.goto_line(2, 0);
+        buf.move_lines(true);
+        assert_eq!(buf.text(), "a\n\nb\n");
+        assert_eq!(buf.cursor_line_col(), (1, 0));
+    }
+
+    #[test]
+    fn move_line_down_stops_above_the_empty_line_after_the_final_break() {
+        let mut buf = b("a\nb\n");
+        buf.goto_line(1, 0);
+        buf.move_lines(false);
+        assert_eq!(buf.text(), "a\nb\n");
+    }
+
+    #[test]
+    fn move_line_up_from_the_empty_last_line_keeps_crlf() {
+        let mut buf = b("a\r\nb\r\n");
+        buf.goto_line(2, 0);
+        buf.move_lines(true);
+        assert_eq!(buf.text(), "a\r\n\r\nb\r\n");
+    }
+
+    #[test]
+    fn move_line_up_with_two_carets_keeps_each_break() {
+        let mut buf = b("a\nb\r\nc\nd\r\n");
+        buf.view.sels = Selections::new(vec![Selection::point(2), Selection::point(7)], 0);
+        buf.move_lines(true);
+        assert_eq!(buf.text(), "b\r\na\nd\r\nc\n");
+        assert_eq!(buf.view.sels.iter().map(|s| buf.rope.char_to_line(s.head)).collect::<Vec<_>>(), vec![0, 2]);
+    }
+
+    #[test]
+    fn delete_line_with_two_selections_one_ending_at_column_0() {
+        let mut buf = b("a\nb\nc\nd\ne\n");
+        buf.view.sels = Selections::new(vec![Selection::new(0, 2), Selection::new(4, 8)], 0);
+        buf.delete_line();
+        assert_eq!(buf.text(), "b\ne\n");
+    }
+
+    #[test]
     fn join_lines_caret_and_selection() {
         let mut buf = b("let a = foo(  \n    bar);\n\n  x\n");
         buf.goto_line(0, 3);
@@ -3071,6 +3121,14 @@ g()
         let mut buf = b("c\nb\r\na\n");
         buf.reorder_lines(LineOrder::Sort);
         assert_eq!(buf.text(), "a\nb\r\nc\n");
+    }
+
+    #[test]
+    fn reorder_select_all_with_a_final_break_keeps_it() {
+        let mut buf = b("b\na\n");
+        buf.view.set_sel(Selection::new(0, 4));
+        buf.reorder_lines(LineOrder::Sort);
+        assert_eq!(buf.text(), "a\nb\n");
     }
 
     #[test]
