@@ -392,7 +392,7 @@ fn split_tap(rest: &str) -> (String, Option<&str>) {
     let mut cut = None;
     while i < b.len() {
         if b[i] == b'\\' {
-            i += 2;
+            i += 1 + rest[i + 1..].chars().next().map_or(0, char::len_utf8);
         } else if rest[i..].starts_with(" # ") {
             cut = Some(i);
             break;
@@ -787,6 +787,15 @@ mod tests {
         ]);
         assert_eq!(run.cases()[0].name, "has # hash");
         assert_eq!(run.cases()[1].status, TestStatus::Ignored);
+    }
+
+    #[test]
+    fn tap_name_with_a_backslash_before_a_multibyte_char() {
+        let mut run = TestRun::default();
+        run.feed(&[RunLine::plain(r"ok 1 - a\é b # SKIP")]);
+        assert_eq!(run.cases().len(), 1, "one case");
+        assert_eq!(run.cases()[0].name, r"a\é b", "only \\# and \\\\ unescape; the backslash stays");
+        assert_eq!(run.cases()[0].status, TestStatus::Ignored, "the SKIP directive still splits");
     }
 
     #[test]
