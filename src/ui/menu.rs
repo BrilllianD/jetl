@@ -463,6 +463,47 @@ mod tests {
     }
 
     #[test]
+    fn context_menus_fit_tiny_screens() {
+        let inside = |r: Rect, outer: Rect| {
+            r.width == 0
+                || r.height == 0
+                || (r.x >= outer.x && r.y >= outer.y && r.right() <= outer.right() && r.bottom() <= outer.bottom())
+        };
+        let key = |c| KeyEvent::new(c, KeyModifiers::NONE);
+        let long = || {
+            let items = (0..30).map(|i| MenuItem::new(format!("Row {i}"), Action::App(AppAction::About))).collect();
+            ContextMenu::new(items, 0, 0)
+        };
+        let mut bad = Vec::new();
+        for w in 1..=60u16 {
+            for h in 1..=20u16 {
+                let area = Rect::new(0, 0, w, h);
+                let anchors = [(0, 0), (w - 1, h - 1), (w, h), (w + 5, h + 5), (0, h + 5), (w + 5, 0)];
+                for (x, y) in anchors {
+                    let mut menus = [menu(), menu().shifted(), nested(), long()];
+                    menus[2].handle_key(key(KeyCode::Down));
+                    menus[2].handle_key(key(KeyCode::Right));
+                    for (n, m) in menus.iter_mut().enumerate() {
+                        m.move_to(x, y);
+                        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(w, h)).unwrap();
+                            term.draw(|f| m.render(f, area, &Theme::default())).unwrap();
+                        }));
+                        if r.is_err() {
+                            bad.push(format!("{w}x{h} anchor ({x},{y}) menu {n}: panic"));
+                            continue;
+                        }
+                        if let Some(r) = m.rects().into_iter().find(|r| !inside(*r, area)) {
+                            bad.push(format!("{w}x{h} anchor ({x},{y}) menu {n}: outside {r:?}"));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(bad.is_empty(), "{} bad sizes, first: {:?}", bad.len(), &bad[..bad.len().min(12)]);
+    }
+
+    #[test]
     fn mouse_runs_rows_and_closes_outside() {
         let mut m = menu();
         m.rect = Rect::new(10, 6, 12, 5);

@@ -3152,4 +3152,36 @@ mod tests {
         let want = PaletteResult::Accept(Accept::OpenFile(PathBuf::from("/w").join(&picked)));
         assert_eq!(p.handle_action(&PaletteAction::Accept), Some(want));
     }
+
+    #[test]
+    fn palettes_fit_tiny_screens() {
+        let theme = Theme::default();
+        let inside = |r: Rect, outer: Rect| {
+            r.width == 0
+                || r.height == 0
+                || (r.x >= outer.x && r.y >= outer.y && r.right() <= outer.right() && r.bottom() <= outer.bottom())
+        };
+        let mut bad = Vec::new();
+        for w in 1..=60u16 {
+            for h in 1..=30u16 {
+                let area = Rect::new(0, 0, w, h);
+                for (n, files) in [fixture(), Vec::new()].into_iter().enumerate() {
+                    let mut p = Palette::new(PaletteKind::Files, PathBuf::from("/w"));
+                    p.set_files(Arc::new(files), false);
+                    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(w, h)).unwrap();
+                        term.draw(|f| p.render(f, area, &theme)).unwrap();
+                    }));
+                    if r.is_err() {
+                        bad.push(format!("{w}x{h} palette {n}: panic"));
+                        continue;
+                    }
+                    if !inside(p.rect(), area) {
+                        bad.push(format!("{w}x{h} palette {n}: outside {:?}", p.rect()));
+                    }
+                }
+            }
+        }
+        assert!(bad.is_empty(), "{} bad sizes, first: {:?}", bad.len(), &bad[..bad.len().min(12)]);
+    }
 }

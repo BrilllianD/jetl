@@ -5976,3 +5976,35 @@ async fn macro_recording_status_bar() {
     let marks = [Mark::style_on('R', "rec", rec, "●REC")];
     assert_snapshot!("macro_recording_status_bar", snapshot(&term, &marks, None));
 }
+
+#[tokio::test]
+async fn tool_strip_fits_tiny_screens() {
+    let mut fx = stable_app("tiny-strip");
+    let mut bad = Vec::new();
+    for toolbar in [false, true] {
+        fx.app.config.ui.toolbar = toolbar;
+        for w in 1..=60u16 {
+            for h in 1..=14u16 {
+                drain(&mut fx.app);
+                let area = Rect::new(0, 0, w, h);
+                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+                    term.draw(|f| crate::ui::render(&mut fx.app, f)).unwrap();
+                }));
+                if r.is_err() {
+                    bad.push(format!("{w}x{h} toolbar {toolbar}: panic"));
+                    continue;
+                }
+                let out = fx.app.layout.strip_hits.iter().find(|(_, r)| {
+                    r.width > 0
+                        && r.height > 0
+                        && !(r.x >= area.x && r.y >= area.y && r.right() <= area.right() && r.bottom() <= area.bottom())
+                });
+                if let Some((b, r)) = out {
+                    bad.push(format!("{w}x{h} toolbar {toolbar}: strip {b:?} outside {r:?}"));
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{} bad sizes, first: {:?}", bad.len(), &bad[..bad.len().min(12)]);
+}
