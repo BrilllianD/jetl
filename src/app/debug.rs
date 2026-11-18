@@ -2818,13 +2818,20 @@ impl App {
 
     /// A read `debug_open_view` started. Unless it is the newest goal and the program is still paused, it is dropped whole,
     /// a failure included: no tab, no goto, no focus, no toast.
-    pub(super) fn debug_file_loaded(&mut self, ticket: u64, path: PathBuf, result: std::io::Result<Vec<u8>>, focus: bool) {
+    pub(super) fn debug_file_loaded(
+        &mut self,
+        ticket: u64,
+        path: PathBuf,
+        mtime: Option<std::time::SystemTime>,
+        result: std::io::Result<Vec<u8>>,
+        focus: bool,
+    ) {
         let goal = self.debug.view.filter(|(t, _)| *t == ticket && self.debug.suspended());
         let Some((_, line)) = goal else {
             return tracing::debug!("dropping the late read of {}", path.display());
         };
         self.debug.view = None;
-        self.file_loaded(path, result, focus, Some(GotoTarget::Char { line, col: 0 }));
+        self.file_loaded(path, mtime, result, focus, Some(GotoTarget::Char { line, col: 0 }));
         self.debug_sync_inline_values();
     }
 
@@ -7431,7 +7438,14 @@ pub(crate) mod tests {
         let AppMsg::FileLoaded { view, .. } = held else { panic!("a file read") };
         let toasts = texts(&app).len();
         let generation = app.workspace.generation;
-        app.handle_msg(AppMsg::FileLoaded { generation, path: b.clone(), result: Err(std::io::Error::other("gone")), focus: false, view });
+        app.handle_msg(AppMsg::FileLoaded {
+            generation,
+            path: b.clone(),
+            mtime: None,
+            result: Err(std::io::Error::other("gone")),
+            focus: false,
+            view,
+        });
         assert_eq!(texts(&app).len(), toasts, "{:?}", texts(&app));
         assert_eq!(app.editor.index_of(&b), None, "no tab");
         let _ = std::fs::remove_dir_all(&dir);

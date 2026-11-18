@@ -22,16 +22,16 @@ impl App {
         match msg {
             AppMsg::ExitSignal { hangup } => self.exit_on_signal(hangup),
             AppMsg::ConfigChanged { files } => self.config_changed(files),
-            AppMsg::FileLoaded { generation, path, result, focus, view } => {
+            AppMsg::FileLoaded { generation, path, mtime, result, focus, view } => {
                 if generation != self.workspace.generation {
                     // Its queued revert, if any, already went with the root switch
                     // (`App::pending_reverts_dropped`); a `pending_revert` entry for the
                     // same path now belongs to the new root and is left alone.
                     tracing::debug!("dropping stale load of {}", path.display());
                 } else if let Some(ticket) = view {
-                    self.debug_file_loaded(ticket, path, result, focus);
+                    self.debug_file_loaded(ticket, path, mtime, result, focus);
                 } else {
-                    self.file_loaded(path, result, focus, None);
+                    self.file_loaded(path, mtime, result, focus, None);
                 }
             }
             AppMsg::Git(m) => self.on_git_msg(m),
@@ -93,7 +93,9 @@ impl App {
             AppMsg::LspWatcherStarted { generation, dirs, result } if generation == self.workspace.generation => {
                 self.lsp_watcher_started(dirs, result)
             }
-            AppMsg::DiskText { generation, path, result } if generation == self.workspace.generation => self.disk_text(path, result),
+            AppMsg::DiskText { generation, path, mtime, result } if generation == self.workspace.generation => {
+                self.disk_text(path, mtime, result)
+            }
             AppMsg::FsChanged { .. }
             | AppMsg::WatcherStarted { .. }
             | AppMsg::LspWatched { .. }
@@ -541,13 +543,21 @@ impl App {
     pub(super) fn read_file(&self, path: PathBuf, focus: bool, view: Option<u64>) {
         let (tx, generation) = (self.bus_tx.clone(), self.workspace.generation);
         tokio::task::spawn_blocking(move || {
+            let mtime = crate::editor::buffer::file_mtime(&path);
             let result = std::fs::read(&path);
-            let _ = tx.send(AppMsg::FileLoaded { generation, path, result, focus, view });
+            let _ = tx.send(AppMsg::FileLoaded { generation, path, mtime, result, focus, view });
         });
     }
 
     /// `target` is where the debugger wants the caret, and `None` takes `pending_goto`.
-    pub(super) fn file_loaded(&mut self, path: PathBuf, result: std::io::Result<Vec<u8>>, focus: bool, target: Option<GotoTarget>) {
+    pub(super) fn file_loaded(
+        &mut self,
+        path: PathBuf,
+        mtime: Option<std::time::SystemTime>,
+        result: std::io::Result<Vec<u8>>,
+        focus: bool,
+        target: Option<GotoTarget>,
+    ) {
         let generation = self.workspace.generation;
         let template = self.pending_template.take_if(|p| p.path == path && p.generation == generation).map(|p| p.body);
         let bytes = match result {
@@ -565,7 +575,12 @@ impl App {
         let Some((text, lossy)) = self.decode_file(&path, bytes) else {
             return self.pending_revert_failed(&path);
         };
-        self.editor.open_text(path.clone(), &text, lossy, &self.theme);
+        let fresh = self.editor.index_of(&path).is_none();
+        let i = self.editor.open_text(path.clone(), &text, lossy, &self.theme);
+        if fresh {
+            // The stamp of the read, not of the file now: a write since then must stay visible to `changed_on_disk`.
+            self.editor.buffers[i].disk_mtime = mtime;
+        }
         if let Some(body) = template {
             self.template_apply(&body);
         }

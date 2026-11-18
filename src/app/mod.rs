@@ -2132,12 +2132,20 @@ pub(crate) mod tests {
         let old = app.workspace.generation;
         // The root switches while the read is in flight.
         app.workspace.generation += 1;
-        app.handle_msg(AppMsg::FileLoaded { generation: old, path: path.clone(), result: Ok(b"old".to_vec()), focus: true, view: None });
+        app.handle_msg(AppMsg::FileLoaded {
+            generation: old,
+            path: path.clone(),
+            mtime: crate::editor::buffer::file_mtime(&path),
+            result: Ok(b"old".to_vec()),
+            focus: true,
+            view: None,
+        });
         assert!(app.editor.buffers.is_empty());
         let current = app.workspace.generation;
         app.handle_msg(AppMsg::FileLoaded {
             generation: current,
             path: path.clone(),
+            mtime: crate::editor::buffer::file_mtime(&path),
             result: Ok(b"new".to_vec()),
             focus: true,
             view: None,
@@ -2168,7 +2176,14 @@ pub(crate) mod tests {
         let (mut app, dir) = test_app("blob-seq");
         let path = app.workspace.root.join("a.txt");
         let g = app.workspace.generation;
-        app.handle_msg(AppMsg::FileLoaded { generation: g, path: path.clone(), result: Ok(b"x".to_vec()), focus: true, view: None });
+        app.handle_msg(AppMsg::FileLoaded {
+            generation: g,
+            path: path.clone(),
+            mtime: crate::editor::buffer::file_mtime(&path),
+            result: Ok(b"x".to_vec()),
+            focus: true,
+            view: None,
+        });
         let blob = |seq: u64, text: &str| {
             AppMsg::Git(GitMsg::Blob {
                 generation: g,
@@ -2189,8 +2204,14 @@ pub(crate) mod tests {
         let (mut app, dir) = test_app("close-dirty");
         let root = app.workspace.root.clone();
         let g = app.workspace.generation;
-        let load =
-            |name: &str| AppMsg::FileLoaded { generation: g, path: root.join(name), result: Ok(b"text".to_vec()), focus: true, view: None };
+        let load = |name: &str| AppMsg::FileLoaded {
+            generation: g,
+            path: root.join(name),
+            mtime: crate::editor::buffer::file_mtime(&root.join(name)),
+            result: Ok(b"text".to_vec()),
+            focus: true,
+            view: None,
+        };
         app.handle_msg(load("a.txt"));
         app.handle_msg(load("b.txt"));
         app.perform(Action::Editor(EditorAction::InsertText("dirty ".into())));
@@ -2259,7 +2280,14 @@ pub(crate) mod tests {
         let root = app.workspace.root.clone();
         let g = app.workspace.generation;
         for name in ["a.txt", "b.txt", "c.txt"] {
-            app.handle_msg(AppMsg::FileLoaded { generation: g, path: root.join(name), result: Ok(b"x".to_vec()), focus: true, view: None });
+            app.handle_msg(AppMsg::FileLoaded {
+                generation: g,
+                path: root.join(name),
+                mtime: crate::editor::buffer::file_mtime(&root.join(name)),
+                result: Ok(b"x".to_vec()),
+                focus: true,
+                view: None,
+            });
             app.perform(Action::Editor(EditorAction::InsertText("y".into())));
         }
         let (tree, status) = (app.project.refresh_requests(), app.git.status_requests());
@@ -2292,6 +2320,7 @@ pub(crate) mod tests {
         app.handle_msg(AppMsg::FileLoaded {
             generation,
             path: path.clone(),
+            mtime: crate::editor::buffer::file_mtime(&path),
             result: Ok(text.as_bytes().to_vec()),
             focus: true,
             view: None,
@@ -2649,10 +2678,57 @@ pub(crate) mod tests {
         app.handle_msg(AppMsg::FsChanged { generation: g, changes: changed() });
         assert!(app.dialog.is_none(), "asked once");
         // a.txt is clean: read off the main thread, then swapped in.
-        app.handle_msg(AppMsg::DiskText { generation: g, path: a.clone(), result: Ok(b"theirs a\n".to_vec()) });
+        app.handle_msg(AppMsg::DiskText {
+            generation: g,
+            path: a.clone(),
+            mtime: crate::editor::buffer::file_mtime(&a),
+            result: Ok(b"theirs a\n".to_vec()),
+        });
         assert_eq!(app.editor.buffers[0].text(), "theirs a\n");
         assert!(!app.editor.buffers[0].dirty());
         assert_eq!(app.editor.buffers[1].text(), "mine b\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn set_mtime(path: &std::path::Path, t: std::time::SystemTime) {
+        std::fs::File::options().write(true).open(path).unwrap().set_modified(t).unwrap();
+    }
+
+    #[tokio::test]
+    async fn disk_read_stamp_disk_text_older_than_the_file_is_read_again() {
+        let (mut app, dir) = test_app("disk-read-stamp-text");
+        let g = app.workspace.generation;
+        let a = load(&mut app, "a.txt", "A\n");
+        let read_at = crate::editor::buffer::file_mtime(&a);
+        std::fs::write(&a, "B\n").unwrap();
+        set_mtime(&a, read_at.unwrap() + Duration::from_secs(5));
+        app.handle_msg(AppMsg::DiskText { generation: g, path: a.clone(), mtime: read_at, result: Ok(b"A\n".to_vec()) });
+        assert!(app.editor.buffers[0].changed_on_disk(), "a read older than the file passed for in sync");
+        handle_next(&mut app, |m| matches!(m, AppMsg::DiskText { .. })).await;
+        assert_eq!(app.editor.buffers[0].text(), "B\n");
+        assert!(!app.editor.buffers[0].changed_on_disk());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn disk_read_stamp_file_loaded_keeps_the_read_stamp() {
+        let (mut app, dir) = test_app("disk-read-stamp-open");
+        let g = app.workspace.generation;
+        let a = app.workspace.root.join("a.txt");
+        std::fs::write(&a, "A\n").unwrap();
+        let read_at = crate::editor::buffer::file_mtime(&a);
+        std::fs::write(&a, "B\n").unwrap();
+        set_mtime(&a, read_at.unwrap() + Duration::from_secs(5));
+        app.handle_msg(AppMsg::FileLoaded {
+            generation: g,
+            path: a.clone(),
+            mtime: read_at,
+            result: Ok(b"A\n".to_vec()),
+            focus: true,
+            view: None,
+        });
+        assert!(app.editor.buffers[0].changed_on_disk(), "a read older than the file passed for in sync");
+        assert_eq!(app.editor.on_disk_change(&a), crate::editor::DiskChange::Reload);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2864,7 +2940,14 @@ pub(crate) mod tests {
         let g = app.workspace.generation;
         let b_path = root.join("src/b.rs");
         let bytes = std::fs::read(&b_path).unwrap();
-        app.handle_msg(AppMsg::FileLoaded { generation: g, path: b_path.clone(), result: Ok(bytes), focus: true, view: None });
+        app.handle_msg(AppMsg::FileLoaded {
+            generation: g,
+            path: b_path.clone(),
+            mtime: crate::editor::buffer::file_mtime(&b_path),
+            result: Ok(bytes),
+            focus: true,
+            view: None,
+        });
         assert_eq!(app.editor.active_path(), Some(b_path.as_path()));
         assert_eq!(app.editor.status_position().as_deref(), Some("Ln 1, Col 5"));
         app.editor.force_close(app.editor.index_of(&b_path).unwrap());
@@ -3169,7 +3252,7 @@ pub(crate) mod tests {
         handle_next(&mut app, fs_op_done).await;
         assert!(app.pending_template.is_some());
         app.workspace.generation += 1;
-        app.file_loaded(root.join("a.rs"), Ok(Vec::new()), true, None);
+        app.file_loaded(root.join("a.rs"), crate::editor::buffer::file_mtime(&root.join("a.rs")), Ok(Vec::new()), true, None);
         assert_eq!(app.editor.active_buffer().unwrap().text(), "", "opened as on disk");
         assert!(!app.editor.snippet_active());
         let _ = std::fs::remove_dir_all(&dir);

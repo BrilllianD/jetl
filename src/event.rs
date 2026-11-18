@@ -34,6 +34,8 @@ pub enum AppMsg {
     FileLoaded {
         generation: u64,
         path: PathBuf,
+        /// Modification time taken just before the read; `None` when it could not be read.
+        mtime: Option<std::time::SystemTime>,
         result: std::io::Result<Vec<u8>>,
         focus: bool,
         /// A read for the debugger: the ticket of `DebugState::view` when it began. `None` for every other open.
@@ -95,6 +97,8 @@ pub enum AppMsg {
     DiskText {
         generation: u64,
         path: PathBuf,
+        /// Modification time taken just before the read; `None` when it could not be read.
+        mtime: Option<std::time::SystemTime>,
         result: std::io::Result<Vec<u8>>,
     },
     /// A rename preview built (`App::rename_preview_start`); dropped when the root or the Find seq moved on.

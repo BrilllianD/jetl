@@ -82,12 +82,20 @@ impl App {
     fn read_changed(&mut self, path: PathBuf) {
         let (generation, tx) = (self.workspace.generation, self.bus_tx.clone());
         tokio::task::spawn_blocking(move || {
+            let mtime = crate::editor::buffer::file_mtime(&path);
             let result = std::fs::read(&path);
-            let _ = tx.send(AppMsg::DiskText { generation, path, result });
+            let _ = tx.send(AppMsg::DiskText { generation, path, mtime, result });
         });
     }
 
-    pub(super) fn disk_text(&mut self, path: PathBuf, result: std::io::Result<Vec<u8>>) {
+    pub(super) fn disk_text(&mut self, path: PathBuf, mtime: Option<std::time::SystemTime>, result: std::io::Result<Vec<u8>>) {
+        if mtime != crate::editor::buffer::file_mtime(&path) {
+            // The file changed after this read began: its text is not the file's. Read it again.
+            if self.editor.index_of(&path).is_some() {
+                self.read_changed(path);
+            }
+            return;
+        }
         let text = match result.map(String::from_utf8) {
             Ok(Ok(text)) => text,
             Ok(Err(_)) => return tracing::debug!("{} is no longer UTF-8; not reloaded", path.display()),
