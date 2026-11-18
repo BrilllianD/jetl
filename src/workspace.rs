@@ -618,27 +618,59 @@ impl Session {
         sessions_dir.join(format!("{:016x}.json", fnv1a64(root.as_os_str().as_encoded_bytes())))
     }
 
-    /// The saved session of `root`. A missing file is silent; unreadable or
-    /// invalid JSON is logged and ignored.
-    pub fn load(sessions_dir: &Path, root: &Path) -> Option<Session> {
+    /// `Ok(None)`: no file, or one that belongs to another root. `Err(reason)`:
+    /// the file is unreadable (an I/O error, invalid UTF-8 or JSON).
+    fn read(sessions_dir: &Path, root: &Path) -> std::result::Result<Option<Session>, String> {
         let file = Self::file_for(sessions_dir, root);
         let text = match std::fs::read_to_string(&file) {
             Ok(t) => t,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
-            Err(e) => {
-                tracing::warn!("session {}: {e}; ignoring", file.display());
-                return None;
-            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e.to_string()),
         };
         match serde_json::from_str::<Session>(&text) {
-            Ok(s) if s.root == root => Some(s),
+            Ok(s) if s.root == root => Ok(Some(s)),
             Ok(s) => {
                 tracing::warn!("session {} belongs to {}; ignoring", file.display(), s.root.display());
+                Ok(None)
+            }
+            Err(e) => Err(format!("invalid JSON: {e}")),
+        }
+    }
+
+    /// The saved session of `root`. A missing file is silent; unreadable or
+    /// invalid JSON is logged and ignored. Never moves anything; the restore
+    /// path uses [`Session::load_or_move_aside`].
+    pub fn load(sessions_dir: &Path, root: &Path) -> Option<Session> {
+        match Self::read(sessions_dir, root) {
+            Ok(s) => s,
+            Err(reason) => {
+                tracing::warn!("session {}: {reason}; ignoring", Self::file_for(sessions_dir, root).display());
                 None
             }
-            Err(e) => {
-                tracing::warn!("session {}: invalid JSON ({e}); ignoring", file.display());
-                None
+        }
+    }
+
+    /// Like [`Session::load`], but an unreadable file is renamed aside
+    /// (`util::fs::move_aside`) before anything can save over it. The second
+    /// value is the notice for the user.
+    pub(crate) fn load_or_move_aside(sessions_dir: &Path, root: &Path) -> (Option<Session>, Option<(Level, String)>) {
+        match Self::read(sessions_dir, root) {
+            Ok(s) => (s, None),
+            Err(reason) => {
+                let file = Self::file_for(sessions_dir, root);
+                let notice = match crate::util::fs::move_aside(&file) {
+                    Ok(aside) => (
+                        Level::Warn,
+                        format!(
+                            "Session file {} could not be read ({reason}); moved it to {} and started empty",
+                            file.display(),
+                            aside.display()
+                        ),
+                    ),
+                    Err(e) => (Level::Error, format!("Session file {} could not be read ({reason}) or moved aside ({e})", file.display())),
+                };
+                tracing::warn!("{}", notice.1);
+                (None, Some(notice))
             }
         }
     }
@@ -1066,13 +1098,17 @@ impl App {
             (self.paths.sessions_dir(), self.workspace.root.clone(), self.workspace.generation, self.bus_tx.clone());
         tokio::task::spawn_blocking(move || {
             let names = crate::git::repo::branch_names(&root);
-            let mut session = Session::load(&dir, &root).unwrap_or_else(|| Session { root, ..Default::default() });
+            let (loaded, notice) = Session::load_or_move_aside(&dir, &root);
+            let mut session = loaded.unwrap_or_else(|| Session { root, ..Default::default() });
             // The branch may have changed since the session was saved.
             if let Some((current, local)) = names {
                 session.follow_branch(current, local.as_deref());
             }
             let files = session.files.iter().map(|f| std::fs::read(&f.path)).collect();
             let _ = tx.send(AppMsg::SessionLoaded { generation, session: Box::new(session), files });
+            if let Some((level, text)) = notice {
+                let _ = tx.send(AppMsg::Notify(level, text));
+            }
         });
     }
 
@@ -1684,6 +1720,41 @@ mod tests {
         let other = Session { root: PathBuf::from("/tmp/q"), ..Default::default() };
         std::fs::write(Session::file_for(&dir, root), serde_json::to_string(&other).unwrap()).unwrap();
         assert_eq!(Session::load(&dir, root), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn unreadable_session_is_moved_aside() {
+        use crate::app::tests::{handle_next, test_app};
+        let (mut app, dir) = test_app("session-aside");
+        // `App::new` started a restore of its own.
+        handle_next(&mut app, |m| matches!(m, AppMsg::SessionLoaded { .. })).await;
+        let sessions = app.paths.sessions_dir();
+        let root = app.workspace.root.clone();
+        std::fs::create_dir_all(&sessions).unwrap();
+        let file = Session::file_for(&sessions, &root);
+        std::fs::write(&file, "{not json").unwrap();
+        app.restore_session();
+        handle_next(&mut app, |m| matches!(m, AppMsg::SessionLoaded { .. })).await;
+        app.session_tick(Instant::now() + SESSION_SAVE_EVERY * 2);
+        for _ in 0..500 {
+            if Session::load(&sessions, &root).is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let prefix = format!("{}.bad-", file.file_name().unwrap().to_string_lossy());
+        let aside = std::fs::read_dir(&sessions)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .find(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with(&prefix)))
+            .expect("the unreadable session was moved aside");
+        assert_eq!(std::fs::read(&aside).unwrap(), b"{not json");
+        handle_next(&mut app, |m| matches!(m, AppMsg::Notify(..))).await;
+        let last = app.notifications.last().expect("a notification");
+        assert_eq!(last.level, Level::Warn);
+        assert!(last.text.starts_with(&format!("Session file {} could not be read (", file.display())), "{}", last.text);
+        assert!(last.text.ends_with(&format!("moved it to {} and started empty", aside.display())), "{}", last.text);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
