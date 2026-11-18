@@ -146,10 +146,16 @@ pub fn encode_mouse(
 
 /// Pasted text: line breaks become CR, as a terminal sends Enter, and the
 /// text is wrapped in bracketed paste markers when the program enabled
-/// them (with any end marker inside removed, so the paste cannot end early).
+/// them, with every ESC and 8-bit CSI removed from the text so no end marker
+/// can form inside it.
 pub fn encode_paste(text: &str, bracketed: bool) -> Vec<u8> {
     let text = text.replace("\r\n", "\r").replace('\n', "\r");
-    if bracketed { format!("\x1b[200~{}\x1b[201~", text.replace("\x1b[201~", "")).into_bytes() } else { text.into_bytes() }
+    if bracketed {
+        let body = text.chars().filter(|&c| c != '\u{1b}' && c != '\u{9b}').collect::<String>();
+        format!("\x1b[200~{body}\x1b[201~").into_bytes()
+    } else {
+        text.into_bytes()
+    }
 }
 
 #[cfg(test)]
@@ -241,6 +247,15 @@ mod tests {
     fn paste_uses_cr_and_brackets_when_asked() {
         assert_eq!(encode_paste("a\nb\r\nc", false), b"a\rb\rc");
         assert_eq!(encode_paste("ls\n", true), b"\x1b[200~ls\r\x1b[201~");
-        assert_eq!(encode_paste("x\x1b[201~y", true), b"\x1b[200~xy\x1b[201~");
+        assert_eq!(encode_paste("x\x1b[201~y", true), b"\x1b[200~x[201~y\x1b[201~");
+    }
+
+    #[test]
+    fn paste_bracketed_strips_escapes() {
+        let out = encode_paste("\x1b[20\x1b[201~1~rm -rf x\n", true);
+        assert_eq!(out.windows(6).filter(|w| *w == b"\x1b[201~").count(), 1, "end marker inside the paste");
+        assert_eq!(out, b"\x1b[200~[20[201~1~rm -rf x\r\x1b[201~");
+        assert_eq!(encode_paste("a\u{9b}201~b", true), b"\x1b[200~a201~b\x1b[201~");
+        assert_eq!(encode_paste("a\x1bb\n", false), b"a\x1bb\r");
     }
 }

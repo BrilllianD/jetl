@@ -28,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Replace and Replace All on a read-only tab (Find results, a preview, a patch or diff) say `Replace needs a writable editor` and change nothing; before, Replace All reported `Replaced N occurrences` although no text changed (yman 512).
 - A context menu left open while the terminal shrinks below its anchor is drawn inside the smaller window; before, jetl panicked (`index outside of buffer`) on the next frame, and a menu anchored past the right edge was drawn off-screen (yman 510).
 - A snippet with many unclosed placeholders (`${1:` repeated, from a language server's completion or a snippet file) no longer freezes jetl: each unclosed placeholder is rejected once, and a `${` nested 64 deep is inserted as plain text (yman 510).
+- Pasting into the Terminal tool window while the program has bracketed paste on removes escape characters (ESC and the 8-bit CSI) from the pasted text, so text that rebuilds the end marker, such as `\x1b[20\x1b[201~1~`, can no longer end the paste early and run the rest as typed commands; before, only whole end markers were removed (yman 518).
 
 ## [0.13.0] - 2026-11-18
 
