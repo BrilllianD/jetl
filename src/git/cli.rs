@@ -507,7 +507,7 @@ mod tests {
 
     #[tokio::test]
     async fn sequence_editor_is_never_inherited() {
-        let mut cmd = tokio::process::Command::new("git");
+        let mut cmd = tokio::process::Command::from(test_git());
         cmd.env("GIT_SEQUENCE_EDITOR", "false");
         let a = args(&["-c", "alias.se=!printf '%s' \"${GIT_SEQUENCE_EDITOR-unset}\"", "se"]);
         prepare_command(&mut cmd, &std::env::temp_dir(), &a, false);
@@ -627,13 +627,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let run = |a: &[&str]| {
-            let out = std::process::Command::new("git")
-                .arg("-C")
-                .arg(&dir)
-                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
-                .args(a)
-                .output()
-                .unwrap();
+            let out = test_git().arg("-C").arg(&dir).args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(a).output().unwrap();
             assert!(out.status.success(), "git {a:?}: {}", String::from_utf8_lossy(&out.stderr));
         };
         run(&["init", "-q"]);
@@ -658,13 +652,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let run = |a: &[&str]| {
-            let out = std::process::Command::new("git")
-                .arg("-C")
-                .arg(&dir)
-                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
-                .args(a)
-                .output()
-                .unwrap();
+            let out = test_git().arg("-C").arg(&dir).args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(a).output().unwrap();
             assert!(out.status.success(), "git {a:?}: {}", String::from_utf8_lossy(&out.stderr));
             String::from_utf8_lossy(&out.stdout).trim().to_string()
         };
@@ -696,13 +684,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let run = |a: &[&str]| {
-            let out = std::process::Command::new("git")
-                .arg("-C")
-                .arg(&dir)
-                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
-                .args(a)
-                .output()
-                .unwrap();
+            let out = test_git().arg("-C").arg(&dir).args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(a).output().unwrap();
             assert!(out.status.success(), "git {a:?}: {}", String::from_utf8_lossy(&out.stderr));
         };
         run(&["init", "-q"]);
@@ -725,13 +707,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let run = |a: &[&str]| {
-            let out = std::process::Command::new("git")
-                .arg("-C")
-                .arg(&dir)
-                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
-                .args(a)
-                .output()
-                .unwrap();
+            let out = test_git().arg("-C").arg(&dir).args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(a).output().unwrap();
             assert!(out.status.success(), "git {a:?}: {}", String::from_utf8_lossy(&out.stderr));
             String::from_utf8_lossy(&out.stdout).trim().to_string()
         };
@@ -762,13 +738,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("dir")).unwrap();
         let run = |a: &[&str]| {
-            let out = std::process::Command::new("git")
-                .arg("-C")
-                .arg(&dir)
-                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
-                .args(a)
-                .output()
-                .unwrap();
+            let out = test_git().arg("-C").arg(&dir).args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(a).output().unwrap();
             assert!(out.status.success(), "git {a:?}: {}", String::from_utf8_lossy(&out.stderr));
             String::from_utf8_lossy(&out.stdout).trim().to_string()
         };

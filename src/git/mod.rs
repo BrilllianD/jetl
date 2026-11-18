@@ -933,7 +933,7 @@ mod tests {
 
     /// Run git in `dir`, asserting success; returns trimmed stdout.
     fn git(dir: &Path, args: &[&str]) -> String {
-        let out = std::process::Command::new("git").args(args).current_dir(dir).output().unwrap();
+        let out = crate::git::cli::test_git().args(args).current_dir(dir).output().unwrap();
         assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
         String::from_utf8_lossy(&out.stdout).trim().to_string()
     }
@@ -1122,7 +1122,7 @@ mod tests {
         git(&r.dir, &["push", "-q", "origin", "HEAD:refs/heads/gone"]);
         git(&r.dir, &["fetch", "-q", "origin"]);
         let tracking = |dir: &Path| {
-            std::process::Command::new("git")
+            crate::git::cli::test_git()
                 .args(["rev-parse", "--verify", "-q", "refs/remotes/origin/gone"])
                 .current_dir(dir)
                 .output()

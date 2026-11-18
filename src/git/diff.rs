@@ -436,7 +436,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("jetl-lines-patch-{case}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("f.txt"), if reverse { new } else { old }).unwrap();
-        let mut cmd = std::process::Command::new("git");
+        let mut cmd = crate::git::cli::test_git();
         cmd.args(["apply", "--whitespace=nowarn"]);
         if reverse {
             cmd.arg("--reverse");
@@ -467,14 +467,14 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("jetl-lines-cached-{case}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let git = |args: &[&str]| -> std::process::Output {
-            let out = std::process::Command::new("git").args(args).current_dir(&dir).output().unwrap();
+            let out = crate::git::cli::test_git().args(args).current_dir(&dir).output().unwrap();
             assert!(out.status.success(), "git {args:?} failed: {}", String::from_utf8_lossy(&out.stderr));
             out
         };
         git(&["init", "-q"]);
         std::fs::write(dir.join("f.txt"), new).unwrap();
         git(&["add", "f.txt"]);
-        let mut child = std::process::Command::new("git")
+        let mut child = crate::git::cli::test_git()
             .args(["apply", "--cached", "--reverse", "--whitespace=nowarn", "-"])
             .current_dir(&dir)
             .stdin(std::process::Stdio::piped())

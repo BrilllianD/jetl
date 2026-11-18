@@ -1280,7 +1280,7 @@ pub(crate) mod tests {
     /// Run the git command line in `dir`; `ok` false allows a failure
     /// (a merge stopping on conflicts).
     pub(crate) fn git_cli(dir: &Path, args: &[&str], ok: bool) {
-        let out = std::process::Command::new("git").args(args).current_dir(dir).output().unwrap();
+        let out = crate::git::cli::test_git().args(args).current_dir(dir).output().unwrap();
         assert!(!ok || out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
     }
 

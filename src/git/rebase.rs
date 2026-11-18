@@ -292,7 +292,7 @@ mod tests {
     }
 
     fn git(dir: &Path, a: &[&str]) -> String {
-        let out = std::process::Command::new("git").arg("-C").arg(dir).args(a).output().unwrap();
+        let out = cli::test_git().arg("-C").arg(dir).args(a).output().unwrap();
         assert!(out.status.success(), "git {a:?}: {}", String::from_utf8_lossy(&out.stderr));
         String::from_utf8_lossy(&out.stdout).trim().to_string()
     }
@@ -415,7 +415,7 @@ mod tests {
         plan.entries[2].new_message = Some("Two again\n\n#7 stays\n".into());
         plan.entries[3].action = Drop;
         let args = prepare(&r.dir, &plan).await.unwrap();
-        let mut cmd = tokio::process::Command::new("git");
+        let mut cmd = tokio::process::Command::from(cli::test_git());
         cmd.env("GIT_SEQUENCE_EDITOR", "sed -i s/^pick/drop/");
         cli::prepare_command(&mut cmd, &r.dir, &args, false);
         let out = cli::run_command(cmd, &args, None).await.unwrap();
