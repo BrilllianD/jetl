@@ -167,6 +167,8 @@ pub struct GitPanel {
     log_loaded: bool,
     /// The filter of the log request in flight.
     log_loading: Option<LogFilter>,
+    /// A reload asked for while a request of the same filter was in flight; sent when it lands.
+    log_reload: bool,
     log_filter: LogFilter,
     /// `[git] log_all`, for the branch label.
     log_all: bool,
@@ -259,6 +261,7 @@ impl GitPanel {
             log_anchor: 0,
             log_loaded: false,
             log_loading: None,
+            log_reload: false,
             log_filter: LogFilter::default(),
             log_all: false,
             log_end: false,

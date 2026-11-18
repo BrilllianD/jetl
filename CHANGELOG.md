@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A Git Log reload asked for while the next page was loading (after a commit, reset, checkout or fetch) is sent once that page lands, and the page is not appended to the old list; before, the reload was lost and the list mixed the old history with the new page (yman 514).
 - Send HTTP Request passes header lines to curl on stdin instead of the command line, so header values such as tokens no longer show in the process list or the debug log; a header containing a line break or another control character (a tab is fine) is refused instead of being sent (yman 518).
 - Send HTTP Request passes the URL to curl after `--url`, so a URL that begins with `-` (for example after `{{var}}` substitution) is no longer read as a curl option (yman 518).
 - Esc in the per-file recovery review (Review…) no longer deletes the crash dumps: the files not yet answered are offered again at the next start, the ones already restored or skipped are not; before, Esc acted as Skip for the rest and every dump was deleted (yman 508).

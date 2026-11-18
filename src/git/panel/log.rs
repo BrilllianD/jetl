@@ -54,6 +54,13 @@ impl GitPanel {
             return;
         }
         self.log_loading = None;
+        if std::mem::take(&mut self.log_reload) {
+            self.request_log(cx);
+            if skip > 0 {
+                // A page of the history the reload replaces.
+                return;
+            }
+        }
         let rows = match result {
             Ok(r) => r,
             Err(e) => {
@@ -173,11 +180,14 @@ impl GitPanel {
         }
     }
 
-    /// Load the first log page, or reload it after a change.
+    /// Load the first log page, or reload it after a change. A call while a
+    /// request of the same filter is in flight is held until it lands.
     pub fn request_log(&mut self, cx: &mut Ctx) {
         if self.log_loading.as_ref() == Some(&self.log_filter) {
+            self.log_reload = true;
             return;
         }
+        self.log_reload = false;
         self.log_loading = Some(self.log_filter.clone());
         cx.effects.push(Effect::Git(GitRequest::LoadLog { skip: 0, filter: self.log_filter.clone() }));
     }
@@ -1129,7 +1139,8 @@ mod tests {
     use crate::event::{Effect, Level};
     use crate::git::GitRequest;
     use crate::git::model::{
-        BranchInfo, BranchOp, CommitDetails, CommitFile, DiffKey, InProgress, InProgressKind, LogCommit, LogFileOp, LogRow, StatusSnapshot,
+        BranchInfo, BranchOp, CommitDetails, CommitFile, DiffKey, InProgress, InProgressKind, LogCommit, LogFileOp, LogFilter, LogRow,
+        StatusSnapshot,
     };
     use crate::git::panel::{Area, GitPanel, GitTab};
     use crate::workspace::Workspace;
@@ -1458,6 +1469,64 @@ mod tests {
             refs: String::new(),
             subject: format!("subject {sha}"),
         }
+    }
+
+    fn shas(p: &GitPanel) -> Vec<&str> {
+        p.log.iter().map(|r| r.commit.sha.as_str()).collect()
+    }
+
+    fn has_load(fx: &[Effect], want: usize) -> bool {
+        fx.iter().any(|e| matches!(e, Effect::Git(GitRequest::LoadLog { skip, .. }) if *skip == want))
+    }
+
+    /// A Log tab with two commits loaded and a next page of one row in flight.
+    fn log_with_page_in_flight() -> GitPanel {
+        let mut p = GitPanel::new();
+        p.tab = GitTab::Log;
+        p.log_page = 2;
+        let f = LogFilter::default();
+        with_cx(|cx| p.request_log(cx));
+        with_cx(|cx| p.set_log(0, &f, Ok(vec![commit("c1", Some("c2")), commit("c2", None)]), cx));
+        p.log_list.select(1);
+        let fx = with_cx(|cx| p.maybe_page_log(cx));
+        assert!(has_load(&fx, 2), "{fx:?}");
+        p
+    }
+
+    #[test]
+    fn log_reload_asked_while_a_page_loads_is_held_and_sent() {
+        let mut p = log_with_page_in_flight();
+        let f = LogFilter::default();
+        let fx = with_cx(|cx| p.request_log(cx));
+        assert!(fx.is_empty(), "{fx:?}");
+        let fx = with_cx(|cx| p.set_log(2, &f, Ok(vec![commit("c3", None)]), cx));
+        assert_eq!(shas(&p), ["c1", "c2"]);
+        assert!(has_load(&fx, 0), "{fx:?}");
+        assert!(p.log_loading());
+        let rows = vec![commit("n", Some("c1")), commit("c1", Some("c2")), commit("c2", None)];
+        with_cx(|cx| p.set_log(0, &f, Ok(rows), cx));
+        assert_eq!(shas(&p), ["n", "c1", "c2"]);
+        assert!(!p.log_loading());
+    }
+
+    #[test]
+    fn log_next_page_appends_when_skip_matches() {
+        let mut p = log_with_page_in_flight();
+        let f = LogFilter::default();
+        let fx = with_cx(|cx| p.set_log(2, &f, Ok(vec![commit("c3", None)]), cx));
+        assert_eq!(shas(&p), ["c1", "c2", "c3"]);
+        assert!(!p.log_loading());
+        assert!(p.log_end);
+        assert!(!fx.iter().any(|e| matches!(e, Effect::Git(GitRequest::LoadLog { .. }))), "{fx:?}");
+    }
+
+    #[test]
+    fn log_page_out_of_order_is_dropped() {
+        let mut p = log_with_page_in_flight();
+        let f = LogFilter::default();
+        with_cx(|cx| p.set_log(5, &f, Ok(vec![commit("x", None)]), cx));
+        assert_eq!(shas(&p), ["c1", "c2"]);
+        assert!(!p.log_end);
     }
 
     #[test]
