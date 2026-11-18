@@ -1685,6 +1685,7 @@ impl Buffer {
     /// is the block (up to `last_line()`, so the final line break stays). A
     /// block already in order changes nothing; with no change there is no undo
     /// step. One undo step otherwise; the selections stay where they are.
+    /// Each line keeps its own line break.
     pub fn reorder_lines(&mut self, order: LineOrder) {
         let mut blocks: Vec<(usize, usize)> = Vec::new();
         for s in self.view.sels.iter().filter(|s| !s.is_empty()) {
@@ -1697,17 +1698,17 @@ impl Buffer {
         if blocks.is_empty() {
             blocks.push((0, self.last_line()));
         }
-        let eol = self.line_ending.as_str();
         let mut changes = Vec::new();
         for &(l0, l1) in blocks.iter().rev().filter(|b| b.1 > b.0) {
-            let mut lines: Vec<String> = (l0..=l1).map(|l| self.line_text(l)).collect();
+            let mut lines = self.lines_with_breaks(l0, l1);
             match order {
-                LineOrder::Sort => lines.sort(),
+                LineOrder::Sort => lines.sort_by(|a, b| a.0.cmp(&b.0)),
                 LineOrder::Reverse => lines.reverse(),
             }
-            let new = lines.join(eol);
+            keep_last_unbroken(&mut lines);
+            let new: String = lines.iter().flat_map(|(t, e)| [t.as_str(), e.as_str()]).collect();
             let start = line_range(&self.rope, l0).start;
-            let end = self.rope.line_to_char(l1) + line_len_no_eol(&self.rope, l1);
+            let end = line_range(&self.rope, l1).end;
             let old = self.rope.slice(start..end).to_string();
             if new != old {
                 changes.push(Change::replace(start, old, new));
@@ -3056,6 +3057,36 @@ g()
         assert_eq!(buf.line_ending, LineEnding::CrLf);
         buf.reorder_lines(LineOrder::Sort);
         assert_eq!(buf.text(), "a\r\nb\r\n");
+    }
+
+    #[test]
+    fn reorder_keeps_breaks_reverse_whole_text() {
+        let mut buf = b("b\r\na\n");
+        buf.reorder_lines(LineOrder::Reverse);
+        assert_eq!(buf.text(), "a\nb\r\n");
+    }
+
+    #[test]
+    fn reorder_keeps_breaks_sort_whole_text() {
+        let mut buf = b("c\nb\r\na\n");
+        buf.reorder_lines(LineOrder::Sort);
+        assert_eq!(buf.text(), "a\nb\r\nc\n");
+    }
+
+    #[test]
+    fn reorder_keeps_breaks_without_final_break() {
+        let mut buf = b("c\nb\r\na");
+        buf.reorder_lines(LineOrder::Sort);
+        assert_eq!(buf.text(), "a\nb\r\nc");
+    }
+
+    #[test]
+    fn reorder_keeps_breaks_in_a_selected_block() {
+        let mut buf = b("b\na\r\nz\n");
+        buf.view.set_sel(Selection::new(0, 5));
+        buf.reorder_lines(LineOrder::Reverse);
+        assert_eq!(buf.text(), "a\r\nb\nz\n");
+        assert_eq!(buf.view.sel(), Selection::new(0, 5));
     }
 
     #[test]

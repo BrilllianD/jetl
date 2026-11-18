@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Sort Lines and Reverse Lines keep each line's own line break in a file with mixed line endings; before, every reordered line took the file's main line ending (yman 511).
 - Move Line Up and Down keep each line's own line break in a file with mixed line endings, and the caret stays on the moved line; before, every moved line took the file's main line ending and the caret could land on the wrong line or at the end of the file (yman 511).
 - Delete Line with a selection that ends at the start of a line deletes only the lines before it; before, it deleted that line too (yman 511).
 - When the stash shown in the Git window's Stash tab is gone after a refresh (popped or dropped elsewhere), its file diff closes and focus returns to the stash list; before, the old stash's diff stayed open under the header of the stash that took its place, so Pop or Drop acted on a stash other than the one shown (yman 514).
