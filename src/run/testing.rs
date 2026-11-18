@@ -392,8 +392,8 @@ fn split_tap(rest: &str) -> (String, Option<&str>) {
     let mut cut = None;
     while i < b.len() {
         if b[i] == b'\\' {
-            i += 1 + rest[i + 1..].chars().next().map_or(0, char::len_utf8);
-        } else if rest[i..].starts_with(" # ") {
+            i += 2;
+        } else if b[i..].starts_with(b" # ") {
             cut = Some(i);
             break;
         } else {
@@ -826,6 +826,22 @@ mod tests {
         assert_eq!(run.cases().len(), 1, "one case");
         assert_eq!(run.cases()[0].name, r"a\é b", "only \\# and \\\\ unescape; the backslash stays");
         assert_eq!(run.cases()[0].status, TestStatus::Ignored, "the SKIP directive still splits");
+    }
+
+    #[test]
+    fn tap_name_with_plain_multibyte_chars() {
+        // One run per line: lines 1 and 2 share a name, so one run would merge them.
+        for (line, name, status) in [
+            ("ok 1 - aé b", "aé b", TestStatus::Passed),
+            ("ok 2 - aé b # SKIP", "aé b", TestStatus::Ignored),
+            ("not ok 3 - тест 日本 🙂 # TODO later", "тест 日本 🙂", TestStatus::Ignored),
+            ("ok 4 - é", "é", TestStatus::Passed),
+        ] {
+            let mut run = TestRun::default();
+            run.feed(&[RunLine::plain(line)]);
+            assert_eq!(run.cases().len(), 1, "{line}");
+            assert_eq!((run.cases()[0].name.as_str(), run.cases()[0].status), (name, status), "{line}");
+        }
     }
 
     #[test]
