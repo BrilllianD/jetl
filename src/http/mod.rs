@@ -280,7 +280,8 @@ pub fn curl_argv(req: &HttpRequest, body_file: Option<&Path>) -> Vec<String> {
 /// The header lines for curl's `-H @-`, which reads them from stdin: one `Name: value` line
 /// per header (`Name;` for an empty value, curl's form for sending an empty header), each
 /// ending in `\n`. `None` without headers. A name or value holding a CR or LF is refused:
-/// it would end the line early and smuggle in a header the request never named.
+/// it would end the line early and smuggle in a header the request never named. Any other
+/// control character except a tab is refused too.
 pub fn header_text(req: &HttpRequest) -> Result<Option<Vec<u8>>, String> {
     if req.headers.is_empty() {
         return Ok(None);
@@ -289,6 +290,9 @@ pub fn header_text(req: &HttpRequest) -> Result<Option<Vec<u8>>, String> {
     for (n, v) in &req.headers {
         if n.contains(['\r', '\n']) || v.contains(['\r', '\n']) {
             return Err(format!("Header {n} contains a line break"));
+        }
+        if [n, v].iter().any(|t| t.chars().any(|c| c.is_control() && c != '\t')) {
+            return Err(format!("Header {n} contains a control character"));
         }
         if v.is_empty() {
             out.push_str(&format!("{n};\n"));
@@ -595,5 +599,21 @@ mod tests {
             r.headers = vec![("A".into(), v.into())];
             assert_eq!(header_text(&r), Err("Header A contains a line break".to_string()), "value {v:?}");
         }
+    }
+
+    #[test]
+    fn header_text_refuses_a_control_character() {
+        let want = "Header A contains a control character".to_string();
+        for v in ["a\0b", "a\u{1}b", "a\u{7f}b"] {
+            let mut r = req("GET", "http://x/y");
+            r.headers = vec![("A".into(), v.into())];
+            assert_eq!(header_text(&r), Err(want.clone()), "value {v:?}");
+        }
+        let mut r = req("GET", "http://x/y");
+        r.headers = vec![("A\0".into(), "1".into())];
+        assert_eq!(header_text(&r), Err("Header A\0 contains a control character".to_string()));
+        let mut r = req("GET", "http://x/y");
+        r.headers = vec![("A".into(), "a\tb".into())];
+        assert_eq!(header_text(&r), Ok(Some(b"A: a\tb\n".to_vec())));
     }
 }

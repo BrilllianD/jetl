@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Send HTTP Request passes header lines to curl on stdin instead of the command line, so header values such as tokens no longer show in the process list or the debug log; a header containing a line break is refused instead of being sent (yman 518).
+- Send HTTP Request passes header lines to curl on stdin instead of the command line, so header values such as tokens no longer show in the process list or the debug log; a header containing a line break or another control character (a tab is fine) is refused instead of being sent (yman 518).
 - Send HTTP Request passes the URL to curl after `--url`, so a URL that begins with `-` (for example after `{{var}}` substitution) is no longer read as a curl option (yman 518).
 - Esc in the per-file recovery review (Review…) no longer deletes the crash dumps: the files not yet answered are offered again at the next start, the ones already restored or skipped are not; before, Esc acted as Skip for the rest and every dump was deleted (yman 508).
 - A file open on both branches takes the incoming branch's bookmarks (lines, numbers, letters and groups) when the branch changes, with the incoming text loaded first; before, the tab kept the outgoing branch's bookmarks. A tab with unsaved edits keeps its own (yman 495).

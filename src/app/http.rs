@@ -294,10 +294,13 @@ mod tests {
         until_exit(&mut app).await;
         let again = rx.recv_timeout(Duration::from_secs(5)).unwrap();
         assert!(again.ends_with("{\"a\": 1}"), "{again}");
+        assert!(again.contains("\r\nX-Token: abc\r\n"), "{again}");
         goto_line(&mut app, 1);
         send(&mut app);
         until_exit(&mut app).await;
-        rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let first = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(first.starts_with("GET /first "), "{first}");
+        assert!(!first.contains("X-Token"), "{first}");
         assert!(!body.exists());
         assert!(app.http_body.is_none());
         let _ = std::fs::remove_dir_all(&dir);
