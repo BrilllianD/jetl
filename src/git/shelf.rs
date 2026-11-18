@@ -404,12 +404,29 @@ async fn toplevel(root: &Path) -> Result<PathBuf, String> {
 }
 
 /// The patch of whole files against HEAD: tracked ones together, untracked ones each.
+/// A tracked path that is not in the index but is on disk is the new side of a
+/// work-tree rename: `git diff HEAD` does not show it, so it is diffed like an untracked file.
 async fn files_patch(top: &Path, list: &[ShelveFile]) -> Result<Vec<u8>, String> {
     if !run(top, &cli::args(&["rev-parse", "--verify", "-q", "HEAD"]), None).await?.ok {
         return Err("Cannot shelve before the first commit".into());
     }
     let mut patch = Vec::new();
-    let tracked: Vec<String> = list.iter().filter(|f| !f.untracked).flat_map(|f| f.paths.iter().cloned()).collect();
+    let mut tracked: Vec<String> = list.iter().filter(|f| !f.untracked).flat_map(|f| f.paths.iter().cloned()).collect();
+    let mut added: Vec<String> = Vec::new();
+    if !tracked.is_empty() {
+        let mut ls = cli::args(&["ls-files", "-z", "--cached", "--"]);
+        ls.extend(tracked.iter().map(|p| format!(":(literal){p}")));
+        let out = run(top, &ls, None).await?;
+        if !out.ok {
+            return Err(out.combined());
+        }
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        let indexed: std::collections::HashSet<&str> = text.split('\0').filter(|p| !p.is_empty()).collect();
+        let (new_side, rest): (Vec<String>, Vec<String>) =
+            tracked.into_iter().partition(|p| !indexed.contains(p.as_str()) && top.join(p).symlink_metadata().is_ok());
+        added = new_side;
+        tracked = rest;
+    }
     if !tracked.is_empty() {
         let out = run(top, &cli::shelf_diff_args(&tracked), None).await?;
         if !out.ok {
@@ -417,8 +434,9 @@ async fn files_patch(top: &Path, list: &[ShelveFile]) -> Result<Vec<u8>, String>
         }
         patch.extend(out.stdout);
     }
-    for f in list.iter().filter(|f| f.untracked) {
-        let out = run(top, &cli::untracked_diff_args(&f.rel), None).await?;
+    let untracked = list.iter().filter(|f| f.untracked).map(|f| f.rel.as_str());
+    for rel in added.iter().map(String::as_str).chain(untracked) {
+        let out = run(top, &cli::untracked_diff_args(rel), None).await?;
         // `--no-index` exits 1 when the files differ.
         if out.stdout.is_empty() && !out.ok {
             return Err(out.combined());
@@ -883,5 +901,78 @@ mod tests {
         assert_eq!(std::fs::read(repo.join("plain.txt")).unwrap(), b"one\ntwo\n");
         assert_eq!(patch_numbers(&dir), Vec::<u64>::new());
         assert_eq!(listed(&dir), vec![]);
+    }
+
+    async fn rename_round_trip(name: &str, staged: bool, edit: bool) {
+        use crate::git::model::{FileStatus, Section};
+        let (t, repo) = textconv_repo(name);
+        let dir = t.0.join("shelf");
+        let original: String = (1..=10).map(|i| format!("line {i}\n")).collect();
+        std::fs::write(repo.join("a.txt"), &original).unwrap();
+        git_in(&repo, &["add", "a.txt"]);
+        git_in(&repo, &["commit", "-qm", "a"]);
+        std::fs::rename(repo.join("a.txt"), repo.join("b.txt")).unwrap();
+        if edit {
+            std::fs::write(repo.join("b.txt"), original.replace("line 5\n", "line 5 edited\n")).unwrap();
+        }
+        if staged {
+            git_in(&repo, &["add", "-A", "a.txt", "b.txt"]);
+        }
+        let expected = std::fs::read(repo.join("b.txt")).unwrap();
+        let snap = crate::git::repo::status(&repo).unwrap();
+        let section = if staged { Section::Staged } else { Section::Unstaged };
+        let mine: Vec<_> = snap.entries.iter().filter(|e| e.rel == "b.txt").collect();
+        assert!(
+            mine.len() == 1
+                && mine[0].status == FileStatus::Renamed
+                && mine[0].old_rel.as_deref() == Some("a.txt")
+                && mine[0].section == section,
+            "premise: {:?}",
+            snap.entries
+        );
+        let mut list: Vec<ShelveFile> = Vec::new();
+        for e in &snap.entries {
+            let untracked = e.section == Section::Untracked;
+            match list.iter_mut().find(|f| f.rel == e.rel) {
+                Some(f) => {
+                    for p in e.paths() {
+                        if !f.paths.contains(&p) {
+                            f.paths.push(p);
+                        }
+                    }
+                }
+                None => list.push(ShelveFile { rel: e.rel.clone(), paths: e.paths(), untracked }),
+            }
+        }
+        let (ok, msg) = shelve(repo.clone(), dir.clone(), "mv".into(), ShelveWhat::Files(list), 1).await;
+        assert!(ok, "{msg}");
+        assert_eq!(std::fs::read_to_string(repo.join("a.txt")).unwrap(), original);
+        assert!(!repo.join("b.txt").exists());
+        let files = listed(&dir)[0].files.clone();
+        assert!(files.contains(&"b.txt".to_string()), "{files:?}");
+        if !staged {
+            let stored = String::from_utf8_lossy(&std::fs::read(dir.join("1.patch")).unwrap()).into_owned();
+            assert!(stored.contains("+line 3"), "{stored}");
+        }
+        let (ok, msg) = unshelve(repo.clone(), dir.clone(), 1, "mv".into(), None).await;
+        assert!(ok, "{msg}");
+        assert_eq!(std::fs::read(repo.join("b.txt")).unwrap(), expected);
+        assert!(!repo.join("a.txt").exists());
+    }
+
+    #[tokio::test]
+    async fn rename_unstaged_shelves_and_unshelves_the_new_file() {
+        rename_round_trip("rename-unstaged", false, false).await;
+    }
+
+    #[tokio::test]
+    async fn rename_unstaged_with_an_edit_keeps_the_edit() {
+        rename_round_trip("rename-unstaged-edit", false, true).await;
+    }
+
+    #[tokio::test]
+    async fn rename_staged_round_trips() {
+        rename_round_trip("rename-staged", true, false).await;
+        rename_round_trip("rename-staged-edit", true, true).await;
     }
 }
