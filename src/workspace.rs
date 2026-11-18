@@ -157,7 +157,6 @@ impl BranchSet {
     }
 }
 
-/// How often the running app saves the session when it changed.
 /// Session file format version. Bump only for a change older builds would
 /// misread; additive optional fields and new enum variants in tolerant
 /// fields need no bump.
@@ -178,6 +177,7 @@ enum Unreadable {
     Newer(u32),
 }
 
+/// How often the running app saves the session when it changed.
 pub(crate) const SESSION_SAVE_EVERY: Duration = Duration::from_secs(5);
 
 /// Orders session writes: background saves and the synchronous one on
