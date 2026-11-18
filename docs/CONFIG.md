@@ -741,6 +741,7 @@ gdb loads the program only when the session starts, after it has been told the b
 Things to know about arguments and test runs: with `command = ["sh", "-c",
 script]` the first of `args` becomes `$0` of the script, not `$1`. A compound
 string such as `cd web && cargo test` passes `args` to its last command only.
+Rerun Failed refuses such a string (see Tests view below).
 Rerun Failed adds its words to `args`, after yours: cargo flags such as
 `--release` go before a `--`, libtest flags after it. And `cargo test` stops
 at the first failing test binary, so the tree lacks the later ones; add
@@ -806,7 +807,7 @@ Failed (the toolbar button, Run > Rerun Failed Tests, the action
 test -- --exact <test names>`, pytest with the failed node ids, vitest with
 the failed files and `-t` over their names, jest with the failed files and `-t`
 over their names (a file that failed to load reruns as a whole; the other tests of those files
-show as ignored, which is jest's own reporting). A `-t` already in the command or in `args` is replaced; a string command is split on whitespace for this, so one holding quotes, a backslash, a line break or a shell operator (`;`, `&`, `|`, `<`, `>`, a backtick, `$(`) keeps its `-t`. Not shown: per-test timing, a
+show as ignored, which is jest's own reporting). A `-t` already in the command or in `args` is replaced; a string command is split on whitespace for this, so one holding quotes or a backslash keeps its `-t`. A string command that is a pipeline or a command list (it holds `|`, `;`, `&`, `<`, `>`, a backtick, `$(` or a line break anywhere, inside quotes too) is not rerun: Rerun Failed shows "Rerun Failed needs a single command; this run configuration is a shell pipeline or command list", since the test names would reach the wrong command. Not shown: per-test timing, a
 running state per test, filters; results are not saved.
 
 Run Test at Caret (Ctrl+Shift+F10, Run > Run Test at Caret, the action

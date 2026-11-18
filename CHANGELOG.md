@@ -29,6 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A context menu left open while the terminal shrinks below its anchor is drawn inside the smaller window; before, jetl panicked (`index outside of buffer`) on the next frame, and a menu anchored past the right edge was drawn off-screen (yman 510).
 - A snippet with many unclosed placeholders (`${1:` repeated, from a language server's completion or a snippet file) no longer freezes jetl: each unclosed placeholder is rejected once, and a `${` nested 64 deep is inserted as plain text (yman 510).
 - A TAP test name with a backslash before a non-ASCII character (vitest's `tap-flat` output, such as `a\é b`) is read as written; before, the Run window's test parser panicked on it (yman 510).
+- Rerun Failed on a run configuration whose string command is a pipeline or a command list (`cargo test 2>&1 | tee log`, `cd web && cargo test`) says it needs a single command and runs nothing; before, the failed test names went to the last command, such as `tee` (yman 517).
 - Pasting into the Terminal tool window while the program has bracketed paste on removes escape characters (ESC and the 8-bit CSI) from the pasted text, so text that rebuilds the end marker, such as `\x1b[20\x1b[201~1~`, can no longer end the paste early and run the rest as typed commands; before, only whole end markers were removed (yman 518).
 
 ## [0.13.0] - 2026-11-18

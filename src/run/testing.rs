@@ -542,6 +542,15 @@ fn drop_jest_name_pattern_in_shell(s: &str) -> Option<String> {
     Some(words.join(" "))
 }
 
+const NEEDS_SINGLE_COMMAND: &str = "Rerun Failed needs a single command; this run configuration is a shell pipeline or command list";
+
+/// Whether `s` holds a pipeline or command list: any of `|`, `;`, `&`, `<`, `>`, a backtick, a
+/// line break or `$(`. A raw scan: quotes and backslashes are not interpreted, so a quoted
+/// `|` counts too. Conservative: Rerun Failed never guesses where the test names would land.
+fn is_compound_shell(s: &str) -> bool {
+    s.contains(['|', ';', '&', '<', '>', '`', '\n', '\r']) || s.contains("$(")
+}
+
 /// `task` rerun for its failed tests only.
 pub fn rerun_failed(task: &RunTask, run: &TestRun) -> Result<RunTask, String> {
     let failed: Vec<&TestCase> = run.failed().collect();
@@ -549,6 +558,11 @@ pub fn rerun_failed(task: &RunTask, run: &TestRun) -> Result<RunTask, String> {
         return Err("No failed tests".into());
     }
     let runner = Runner::detect(task).ok_or("Rerun Failed needs a cargo test, pytest, vitest or jest command")?;
+    if let TaskCommand::Shell(s) = &task.command
+        && is_compound_shell(s)
+    {
+        return Err(NEEDS_SINGLE_COMMAND.into());
+    }
     let unique = |items: Vec<String>| {
         let mut seen: Vec<String> = Vec::new();
         for s in items {
@@ -610,8 +624,8 @@ pub fn rerun_failed(task: &RunTask, run: &TestRun) -> Result<RunTask, String> {
             e
         }
     };
-    // A string command runs as `<string> "$@"`, so the words go after the
-    // user's args for both kinds of command.
+    // A string command here is a single command and runs as `<string> "$@"`, so the words
+    // go after the user's args for both kinds of command.
     out.args.extend(extra);
     Ok(out)
 }
@@ -877,15 +891,14 @@ mod tests {
             ("npx jest -t", "npx jest"),
             // Quoted: a whitespace split cannot tell where the pattern ends, so the `-t` stays.
             ("npx jest -t 'math adds'", "npx jest -t 'math adds'"),
-            // The `-t` belongs to docker, before the `jest` word.
-            ("docker run -t img && npx jest", "docker run -t img && npx jest"),
-            // A separator glued to the pattern would be dropped with it and change the command.
-            ("npx jest -t foo; echo hi", "npx jest -t foo; echo hi"),
-            ("npx jest -t foo|cat", "npx jest -t foo|cat"),
         ] {
             let r = rerun_failed(&task(TaskCommand::Shell(from.into()), &[]), &jest).unwrap();
             assert_eq!(r.command, TaskCommand::Shell(to.into()), "{from}");
             assert_eq!(r.args, jest_args, "{from}");
+        }
+        // Compound strings are refused before any rewrite.
+        for s in ["docker run -t img && npx jest", "npx jest -t foo; echo hi", "npx jest -t foo|cat"] {
+            assert_eq!(rerun_failed(&task(TaskCommand::Shell(s.into()), &[]), &jest).err().as_deref(), Some(NEEDS_SINGLE_COMMAND), "{s}");
         }
         // A caret-run `-t` is replaced, not repeated: two `-t` make jest join the patterns.
         let r = rerun_failed(&task(argv(&["npx", "jest", "src/math.test.js", "-t", "^math adds$", "--verbose"]), &[]), &jest).unwrap();
@@ -907,6 +920,35 @@ mod tests {
             rerun_failed(&task(argv(&["make", "test"]), &[]), &lt).unwrap_err(),
             "Rerun Failed needs a cargo test, pytest, vitest or jest command"
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rerun_failed_refuses_compound_shell_strings() {
+        let root = project("rerun-compound");
+        let lt = parse(&root, LIBTEST);
+        for s in [
+            "cargo test 2>&1 | tee log",
+            "cargo test ; echo done",
+            "cd web && cargo test",
+            "cargo test > out",
+            "cargo test < in",
+            "cargo test `echo x`",
+            "cargo test $(echo x)",
+            "cargo test\necho x",
+            "cargo test\r",
+            "cargo test -- 'a|b'",
+            r"cargo test \;",
+        ] {
+            assert_eq!(rerun_failed(&task(TaskCommand::Shell(s.into()), &[]), &lt).err().as_deref(), Some(NEEDS_SINGLE_COMMAND), "{s:?}");
+        }
+        for (case, t) in [
+            ("plain", task(TaskCommand::Shell("cargo test".into()), &[])),
+            ("env and $VAR", task(TaskCommand::Shell("RUST_LOG=debug cargo test $HOME".into()), &[])),
+            ("argv with | in a word", task(argv(&["cargo", "test", "a|b"]), &["x;y"])),
+        ] {
+            assert!(rerun_failed(&t, &lt).is_ok(), "{case}: single command");
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 
