@@ -39,10 +39,13 @@ impl GitPanel {
             }
         }
         self.stash_list.set_len(self.stashes.len());
-        let again = prev.and_then(|oid| self.stashes.iter().position(|s| s.oid == oid));
+        let again = prev.as_ref().and_then(|oid| self.stashes.iter().position(|s| &s.oid == oid));
         self.stash_list.select(again.unwrap_or(self.stash_list.selected));
-        if self.selected_stash().is_none() {
+        let now = self.selected_stash().map(|s| s.oid.clone());
+        if now.is_none() {
             self.stash_details = None;
+        }
+        if now.is_none() || now != prev {
             self.stash_diff.clear();
             if matches!(self.area, Area::StashFiles | Area::StashDiff) {
                 self.area = Area::Stashes;
@@ -272,5 +275,68 @@ impl GitPanel {
             };
             put(buf, &mut x, fy, r.right(), &path, base);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use crate::app::Ctx;
+    use crate::config::Config;
+    use crate::config::theme::Theme;
+    use crate::event::Effect;
+    use crate::git::GitRequest;
+    use crate::git::model::{CommitDetails, CommitFile, StashEntry};
+    use crate::git::panel::{Area, GitPanel, GitTab};
+    use crate::workspace::Workspace;
+
+    fn with_cx<T>(f: impl FnOnce(&mut Ctx) -> T) -> Vec<Effect> {
+        let config = Config::default();
+        let theme = Theme::default();
+        let workspace = Workspace::new(PathBuf::from("/tmp/root"));
+        let (bus, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut cx = Ctx { effects: Vec::new(), config: &config, theme: &theme, workspace: &workspace, bus };
+        let _ = f(&mut cx);
+        cx.effects
+    }
+
+    fn entry(index: usize, oid: &str) -> StashEntry {
+        StashEntry { index, message: format!("m{index}"), oid: oid.into() }
+    }
+
+    /// Two stashes, the first selected, one of its files open in the diff.
+    fn open_diff() -> GitPanel {
+        let mut p = GitPanel::new();
+        p.tab = GitTab::Stash;
+        with_cx(|cx| p.set_stashes(Ok(vec![entry(0, "s0"), entry(1, "s1")]), cx));
+        p.set_stash_details(Ok(CommitDetails {
+            sha: "s0".into(),
+            body: String::new(),
+            files: vec![CommitFile { status: 'M', path: "a.txt".into(), old: None }],
+        }));
+        p.area = Area::StashFiles;
+        with_cx(|cx| p.open_stash_file(cx));
+        assert!(p.stash_diff.key.is_some());
+        assert_eq!(p.area, Area::StashDiff);
+        p
+    }
+
+    #[test]
+    fn stash_diff_closes_when_its_stash_is_gone() {
+        let mut p = open_diff();
+        let fx = with_cx(|cx| p.set_stashes(Ok(vec![entry(0, "s1")]), cx));
+        assert!(p.stash_diff.key.is_none());
+        assert_eq!(p.area, Area::Stashes);
+        assert!(fx.iter().any(|e| matches!(e, Effect::Git(GitRequest::LoadCommit(oid)) if oid == "s1")));
+    }
+
+    #[test]
+    fn stash_diff_stays_when_the_list_keeps_its_stash() {
+        let mut p = open_diff();
+        with_cx(|cx| p.set_stashes(Ok(vec![entry(0, "s0"), entry(1, "s1")]), cx));
+        assert!(p.stash_diff.key.is_some());
+        assert_eq!(p.area, Area::StashDiff);
+        assert_eq!(p.stash_details.as_ref().map(|d| d.sha.as_str()), Some("s0"));
     }
 }
