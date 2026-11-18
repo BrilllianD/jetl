@@ -365,6 +365,14 @@ mod tests {
     }
 
     #[test]
+    fn regex_caret_anchors_a_line_in_files() {
+        let re = build_pattern("^b", true, false, false).unwrap();
+        let hits = search_text(Path::new("f"), b"a\nb\n", &re, 10);
+        let pos: Vec<_> = hits.iter().map(|h| (h.line, h.col)).collect();
+        assert_eq!(pos, [(1, 0)], "^ anchors each line in Find in Files");
+    }
+
+    #[test]
     fn regex_match_at_the_newline_of_a_crlf_pair() {
         let re = build_pattern("\\n", true, true, false).unwrap();
         let hits = search_text(Path::new("f"), b"a\r\nb\r\n", &re, 10);

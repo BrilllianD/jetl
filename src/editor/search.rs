@@ -70,13 +70,14 @@ impl Default for SearchState {
 
 /// The regex for a query typed in a find field: literal unless `regex`,
 /// case-insensitive unless `case_sensitive`, `whole_word` adds word
-/// boundaries. Shared by the find bar and find in files.
+/// boundaries. `^`/`$` match at line boundaries (`\n`, `\r\n`, lone `\r`).
+/// Shared by the find bar and find in files.
 pub fn build_pattern(query: &str, regex: bool, case_sensitive: bool, whole_word: bool) -> Result<Regex, String> {
     let mut pat = if regex { query.to_string() } else { regex::escape(query) };
     if whole_word {
         pat = format!(r"\b(?:{pat})\b");
     }
-    let flags = if case_sensitive { "" } else { "(?i)" };
+    let flags = if case_sensitive { "(?mR)" } else { "(?imR)" };
     Regex::new(&format!("{flags}{pat}")).map_err(|e| e.to_string())
 }
 
@@ -490,6 +491,17 @@ mod tests {
         s.query.set_text("a1");
         s.update(&Rope::from_str(text), 1);
         assert_eq!(s.replacement_at(text, 0..2), "x$1");
+    }
+
+    #[test]
+    fn regex_caret_anchors_a_line() {
+        let mut s = SearchState::new("^b", false);
+        s.regex = true;
+        s.update(&Rope::from_str("a\nb\n"), 1);
+        assert_eq!(s.matches, vec![2..3], "^ anchors each line, not the whole text");
+        s.query.set_text("b$");
+        s.update(&Rope::from_str("a\r\nb\r\n"), 2);
+        assert_eq!(s.matches, vec![3..4], "$ anchors before \\r\\n");
     }
 
     #[test]
