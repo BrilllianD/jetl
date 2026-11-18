@@ -243,16 +243,20 @@ impl ContextMenu {
     pub fn render(&mut self, frame: &mut Frame, area: Rect, theme: &Theme) {
         let (w, h) = self.size(area);
         // Open down-right of the pointer, flipping when it would not fit
-        // (shifting left when the flip would not fit either).
+        // (shifting left when the flip would not fit either). The result is
+        // clamped into `area`, so a menu whose anchor fell outside after a
+        // resize stays visible.
         let shifted = area.right().saturating_sub(w).max(area.x);
-        let x = if self.x + w <= area.right() {
+        let x = if self.x.saturating_add(w) <= area.right() {
             self.x
         } else if !self.shift && self.x >= area.x + w {
             self.x - w
         } else {
             shifted
         };
-        let y = if self.y + 1 + h <= area.bottom() { self.y + 1 } else { self.y.saturating_sub(h).max(area.y) };
+        let y = if self.y.saturating_add(1).saturating_add(h) <= area.bottom() { self.y + 1 } else { self.y.saturating_sub(h).max(area.y) };
+        let x = x.min(area.right().saturating_sub(w)).max(area.x);
+        let y = y.min(area.bottom().saturating_sub(h)).max(area.y);
         self.rect = Rect::new(x, y, w, h);
         self.draw(frame, area, theme);
     }
@@ -438,6 +442,24 @@ mod tests {
         );
         m.handle_mouse(&at(MouseEventKind::Moved, m.rect.x + 2, m.rect.y + 1));
         assert_eq!(m.selected, 30 - rows);
+    }
+
+    #[test]
+    fn menu_anchored_outside_a_shrunk_area_stays_inside() {
+        // Opened at row 20, drawn after the terminal shrank to 40x10.
+        let mut m = menu();
+        m.move_to(10, 20);
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(40, 10)).unwrap();
+        term.draw(|f| m.render(f, f.area(), &Theme::default())).unwrap();
+        assert_eq!(m.rect, Rect::new(10, 5, 8, 5));
+        let buf = term.backend().buffer();
+        let row: String = (12..15).map(|x| buf[(x, 6)].symbol()).collect();
+        assert_eq!(row, "Off");
+        // Anchored past the right edge.
+        m.move_to(50, 3);
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(40, 10)).unwrap();
+        term.draw(|f| m.render(f, f.area(), &Theme::default())).unwrap();
+        assert_eq!(m.rect, Rect::new(32, 4, 8, 5));
     }
 
     #[test]
