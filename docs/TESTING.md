@@ -21,8 +21,8 @@ send its result yourself. Git tests make the root a repository with
 the app runs (git2 or the `git` CLI) report back on the bus, which
 `handle_next(&mut app, want)` waits for. Under `cfg(test)` every git child of
 the production runner (`prepare_command`) gets `TEST_GIT_ENV`
-(`GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`), so no test reads
-the developer's git config; a test that spawns git itself uses
+(`GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`), so those children
+do not read the developer's git config (git2 still does); a test that spawns git itself uses
 `crate::git::cli::test_git()` instead of `Command::new("git")`, and a test
 repository that needs an identity sets it in its local config (as
 `TempRepo::new` does). Terminal window tests run
