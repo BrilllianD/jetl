@@ -206,7 +206,8 @@ pub(crate) fn hits_at(path: &Path, text: &str, ranges: impl IntoIterator<Item = 
         let line_end = text[line_start..].find(['\n', '\r']).map_or(text.len(), |i| line_start + i);
         let line_text = &text[line_start..line_end];
         let col = text[line_start..r.start].chars().count();
-        let len = text[r.start..r.end.min(line_end)].chars().count().max(1);
+        let end = r.end.min(line_end).max(r.start);
+        let len = text[r.start..end].chars().count().max(1);
         let (preview, preview_col) = preview(line_text, col);
         hits.push(Hit {
             path: path.to_path_buf(),
@@ -361,6 +362,14 @@ mod tests {
         let hits = search_text(Path::new("f"), b"x\rfoo\rfoo\r\nfoo", &re, 10);
         let pos: Vec<_> = hits.iter().map(|h| (h.line, h.col, h.preview.as_str())).collect();
         assert_eq!(pos, [(1, 0, "foo"), (2, 0, "foo"), (3, 0, "foo")]);
+    }
+
+    #[test]
+    fn regex_match_at_the_newline_of_a_crlf_pair() {
+        let re = build_pattern("\\n", true, true, false).unwrap();
+        let hits = search_text(Path::new("f"), b"a\r\nb\r\n", &re, 10);
+        let pos: Vec<_> = hits.iter().map(|h| (h.line, h.col, h.len, h.preview.as_str())).collect();
+        assert_eq!(pos, [(0, 2, 1, "a"), (1, 2, 1, "b")], "a match on the \\n of a CRLF pair is a hit on the line it ends");
     }
 
     #[test]
