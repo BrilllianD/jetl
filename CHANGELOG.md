@@ -19,7 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Shelving a file renamed in the work tree but not staged stores the renamed file's content, and unshelving brings it back; before, the shelf held only the removal of the old name and the renamed file was deleted from disk (yman 505).
 - A session whose layout names a tool window this build does not know (saved by a newer jetl) loads without that window; before, the whole session failed to load and was set aside (yman 507).
 - Sessions carry a format `version`. A session saved by a newer jetl is left in place and never saved over: the project starts with an empty session and a warning, and the newer build finds its session intact. Session files without a version (every build so far) load as before (yman 507).
-- An unreadable recent projects file (invalid JSON or UTF-8, a read error such as permission denied) is moved aside as `<name>.bad-<unix seconds>` with a warning, and the list starts again from the current project; before, the startup recording wrote over it (yman 507).
+- An unreadable recent projects file (invalid JSON or UTF-8, a read error such as permission denied) is moved aside as `<name>.bad-<unix seconds>` with a warning, and the list starts again from the current project; before, the startup recording wrote over it; saves use a unique temp file, so two jetl instances no longer tear the file (yman 507).
 
 ## [0.13.0] - 2026-11-18
 

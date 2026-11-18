@@ -2566,15 +2566,28 @@ pub(crate) mod tests {
         assert_eq!(app.recent_projects, [root.clone(), c.clone()]);
         assert_eq!(app.palette.as_ref().map(|p| p.rows_selected().0), Some(1));
 
-        // A failed write warns and lists the file as it is.
-        std::fs::create_dir_all(file.with_extension("json.tmp")).unwrap();
-        shift_delete(&mut app);
-        assert_eq!(app.palette.as_ref().map(|p| p.rows_selected().0), Some(0));
-        handle_next(&mut app, recent).await;
-        let n = app.notifications.last().expect("a warning");
-        assert!(n.level == Level::Warn && n.text.contains("recent projects"), "{}", n.text);
-        assert_eq!(on_disk(), [root.clone(), c.clone()]);
-        assert_eq!(app.palette.as_ref().map(|p| p.rows_selected().0), Some(1));
+        // A failed write warns and lists the file as it is. A read-only state directory makes the
+        // temp file fail; as root the mode is ignored, so the block is skipped.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let state = file.parent().unwrap().to_path_buf();
+            std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o555)).unwrap();
+            let probe = state.join("probe");
+            if std::fs::File::create(&probe).is_ok() {
+                let _ = std::fs::remove_file(&probe);
+            } else {
+                shift_delete(&mut app);
+                assert_eq!(app.palette.as_ref().map(|p| p.rows_selected().0), Some(0));
+                handle_next(&mut app, recent).await;
+                std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o755)).unwrap();
+                let n = app.notifications.last().expect("a warning");
+                assert!(n.level == Level::Warn && n.text.contains("recent projects"), "{}", n.text);
+                assert_eq!(on_disk(), [root.clone(), c.clone()]);
+                assert_eq!(app.palette.as_ref().map(|p| p.rows_selected().0), Some(1));
+            }
+            std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
 
         // Other sources still delete forward in the query.
         app.open_palette(PaletteKind::Actions);

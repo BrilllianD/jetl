@@ -62,14 +62,16 @@ pub fn load(file: &Path) -> Vec<RecentProject> {
     })
 }
 
-/// Write atomically (temp file, then rename).
+/// Write atomically through `util::fs::write_atomic`: a unique temp file,
+/// fsync, rename, so two jetl instances never share a temp file.
 pub fn save(file: &Path, list: &[RecentProject]) -> Result<()> {
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
     }
-    let tmp = file.with_extension("json.tmp");
-    std::fs::write(&tmp, serde_json::to_vec_pretty(list)?).with_context(|| format!("write {}", tmp.display()))?;
-    std::fs::rename(&tmp, file).with_context(|| format!("rename {}", tmp.display()))?;
+    let text = serde_json::to_string_pretty(list)?;
+    if let Some(e) = crate::util::fs::write_atomic(file, &text).with_context(|| format!("write {}", file.display()))? {
+        tracing::debug!("recent projects {}: permissions not copied: {e}", file.display());
+    }
     Ok(())
 }
 
@@ -220,11 +222,24 @@ mod tests {
         assert!(roots.is_empty() && saved.is_ok());
         assert!(!dir.join("none.json").exists());
         // A failed write keeps the file and lists it as it is.
-        std::fs::create_dir_all(file.with_extension("json.tmp")).unwrap();
-        let (_, roots, saved) = forget(&file, &a);
-        assert!(saved.is_err());
-        assert_eq!(roots, [c.clone(), a.clone()]);
-        assert_eq!(load(&file).len(), 2);
+        // A read-only state directory makes the temp file fail (skipped as root, which ignores the mode).
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let state = file.parent().unwrap();
+            std::fs::set_permissions(state, std::fs::Permissions::from_mode(0o555)).unwrap();
+            let probe = state.join("probe");
+            if std::fs::File::create(&probe).is_ok() {
+                let _ = std::fs::remove_file(&probe);
+            } else {
+                let (_, roots, saved) = forget(&file, &a);
+                std::fs::set_permissions(state, std::fs::Permissions::from_mode(0o755)).unwrap();
+                assert!(saved.is_err());
+                assert_eq!(roots, [c.clone(), a.clone()]);
+                assert_eq!(load(&file).len(), 2);
+            }
+            std::fs::set_permissions(state, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -264,6 +279,23 @@ mod tests {
         let aside = aside.expect("the unreadable recent projects file was moved aside");
         assert_eq!(std::fs::read(&aside).unwrap(), original);
         assert_eq!(load(&file).into_iter().map(|p| p.root).collect::<Vec<_>>(), std::slice::from_ref(&a));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_save_never_writes_into_another_writers_temp_file() {
+        let dir = std::env::temp_dir().join(format!("jetl-test-recent-shared-tmp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let file = dir.join("state/recent_projects.json");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        // Another instance's half-written temp file: same path, a second link keeps its bytes visible.
+        let theirs = dir.join("theirs.partial");
+        std::fs::write(file.with_extension("json.tmp"), b"half-written").unwrap();
+        std::fs::hard_link(file.with_extension("json.tmp"), &theirs).unwrap();
+        let list = vec![RecentProject { root: PathBuf::from("/a"), last_opened: 1 }];
+        save(&file, &list).unwrap();
+        assert_eq!(std::fs::read(&theirs).unwrap(), b"half-written", "the other writer's temp inode was overwritten");
+        assert_eq!(load(&file), list);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
