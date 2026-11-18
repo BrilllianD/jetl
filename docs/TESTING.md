@@ -19,8 +19,9 @@ nothing reads the bus in tests, so work the app spawns only matters when you
 send its result yourself. Git tests make the root a repository with
 `init_repo(&app, files)` and feed its status with `feed_status`; operations
 the app runs (git2 or the `git` CLI) report back on the bus, which
-`handle_next(&mut app, want)` waits for. Under `cfg(test)` the production runner (`prepare_command`) and every git
-child a test spawns itself get `TEST_GIT_ENV` (`GIT_CONFIG_GLOBAL=/dev/null`,
+`handle_next(&mut app, want)` waits for. Under `cfg(test)` the production
+runner (`prepare_command`) and every git child a test spawns itself get
+`TEST_GIT_ENV` (`GIT_CONFIG_GLOBAL=/dev/null`,
 `GIT_CONFIG_NOSYSTEM=1`), so those children do not read the developer's git
 config; a test spawns git only through `crate::git::cli::test_git()`, never
 `Command::new("git")` (the only remaining `Command::new("git")` lines are in
