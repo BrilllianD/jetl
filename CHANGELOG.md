@@ -21,7 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Sessions carry a format `version`. A session saved by a newer jetl is left in place and never saved over: the project starts with an empty session and a warning, and the newer build finds its session intact. Session files without a version (every build so far) load as before (yman 507).
 - An unreadable recent projects file (invalid JSON or UTF-8, a read error such as permission denied) is moved aside as `<name>.bad-<unix seconds>` with a warning, and the list starts again from the current project; before, the startup recording wrote over it; saves use a unique temp file, so two jetl instances no longer tear the file (yman 507).
 - An unreadable commit message history (invalid JSON or UTF-8, a read error) is moved aside as `<name>.bad-<unix seconds>` with a warning on the next commit, which starts a new history; before, the commit wrote over it (yman 507).
-- A tab with no unsaved edits no longer passes for in sync with a file that changed again while jetl was reading it: a reload whose read is older than the file reads it again, and a newly opened tab keeps the time of its own read, so the newer text is reloaded or a save asks first instead of overwriting it (yman 509).
+- A tab with no unsaved edits no longer passes for in sync with a file that changed again while jetl was reading it: a reload whose read is older than the file reads it again, and a newly opened tab keeps the time of its own read (or of its open when the read gave none), so the newer text is reloaded or a save asks first instead of overwriting it (yman 509).
 
 ## [0.13.0] - 2026-11-18
 

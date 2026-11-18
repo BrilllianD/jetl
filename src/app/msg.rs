@@ -577,8 +577,9 @@ impl App {
         };
         let fresh = self.editor.index_of(&path).is_none();
         let i = self.editor.open_text(path.clone(), &text, lossy, &self.theme);
-        if fresh {
+        if fresh && mtime.is_some() {
             // The stamp of the read, not of the file now: a write since then must stay visible to `changed_on_disk`.
+            // No stamp (the file could not be stamped) leaves the one `open_text` took.
             self.editor.buffers[i].disk_mtime = mtime;
         }
         if let Some(body) = template {

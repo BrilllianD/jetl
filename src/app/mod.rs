@@ -2739,6 +2739,52 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn disk_read_stamp_file_loaded_without_a_stamp_keeps_the_one_taken_at_open() {
+        let (mut app, dir) = test_app("disk-read-stamp-none");
+        let g = app.workspace.generation;
+        let a = app.workspace.root.join("a.txt");
+        std::fs::write(&a, "A\n").unwrap();
+        app.handle_msg(AppMsg::FileLoaded {
+            generation: g,
+            path: a.clone(),
+            mtime: None,
+            result: Ok(b"A\n".to_vec()),
+            focus: true,
+            view: None,
+        });
+        assert!(!app.editor.buffers[0].changed_on_disk());
+        std::fs::write(&a, "B\n").unwrap();
+        set_mtime(&a, crate::editor::buffer::file_mtime(&a).unwrap() + Duration::from_secs(5));
+        assert!(app.editor.buffers[0].changed_on_disk(), "a read without a stamp turned the check off");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn disk_read_stamp_save_after_an_edit_asks_when_the_file_is_newer_than_the_read() {
+        let (mut app, dir) = test_app("disk-read-stamp-save");
+        let g = app.workspace.generation;
+        let a = app.workspace.root.join("a.txt");
+        std::fs::write(&a, "A\n").unwrap();
+        let read_at = crate::editor::buffer::file_mtime(&a);
+        std::fs::write(&a, "B\n").unwrap();
+        set_mtime(&a, read_at.unwrap() + Duration::from_secs(5));
+        app.handle_msg(AppMsg::FileLoaded {
+            generation: g,
+            path: a.clone(),
+            mtime: read_at,
+            result: Ok(b"A\n".to_vec()),
+            focus: true,
+            view: None,
+        });
+        type_text(&mut app, "1");
+        app.perform(Action::Editor(EditorAction::Save));
+        let d = app.dialog.take().expect("a save over a newer file asks");
+        assert_eq!(d.id, DialogId::OverwriteExternal(app.editor.buffers[0].id));
+        assert_eq!(std::fs::read_to_string(&a).unwrap(), "B\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
     async fn outside_change_never_replaces_an_open_dialog() {
         use crate::files::watch::Changes;
         let (mut app, dir) = test_app("outside-change-dialog");

@@ -89,6 +89,7 @@ impl App {
     }
 
     pub(super) fn disk_text(&mut self, path: PathBuf, mtime: Option<std::time::SystemTime>, result: std::io::Result<Vec<u8>>) {
+        // Coarse mtimes: two writes inside one timestamp tick are not told apart.
         if mtime != crate::editor::buffer::file_mtime(&path) {
             // The file changed after this read began: its text is not the file's. Read it again.
             if self.editor.index_of(&path).is_some() {
