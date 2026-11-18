@@ -470,8 +470,8 @@ mod tests {
         let (mut app, dir) = test_app("tasks-real");
         let _cleanup = Cleanup(dir);
         let root = app.workspace.root.clone();
-        let run = |cmd: &str, args: &[&str]| {
-            let out = std::process::Command::new(cmd)
+        let run = |mut cmd: std::process::Command, args: &[&str]| {
+            let out = cmd
                 .args(args)
                 .current_dir(&root)
                 .env_remove("GIT_DIR")
@@ -479,16 +479,16 @@ mod tests {
                 .env_remove("GIT_INDEX_FILE")
                 .output()
                 .unwrap();
-            assert!(out.status.success(), "{cmd} {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+            assert!(out.status.success(), "{:?} {args:?}: {}", cmd.get_program(), String::from_utf8_lossy(&out.stderr));
         };
-        run("git", &["init", "-q"]);
+        run(crate::git::cli::test_git(), &["init", "-q"]);
         crate::git::repo::tests::isolate(&root);
-        run("git", &["config", "user.name", "t"]);
-        run("git", &["config", "user.email", "t@t"]);
-        run(PROGRAM, &["init", "--offline"]);
-        run(PROGRAM, &["add", "A"]);
-        run(PROGRAM, &["add", "B"]);
-        run(PROGRAM, &["done", "2"]);
+        run(crate::git::cli::test_git(), &["config", "user.name", "t"]);
+        run(crate::git::cli::test_git(), &["config", "user.email", "t@t"]);
+        run(std::process::Command::new(PROGRAM), &["init", "--offline"]);
+        run(std::process::Command::new(PROGRAM), &["add", "A"]);
+        run(std::process::Command::new(PROGRAM), &["add", "B"]);
+        run(std::process::Command::new(PROGRAM), &["done", "2"]);
         app.toggle_tool_window(ToolWindowId::Tasks);
         draw(&mut app, 100, 30);
         handle_next(&mut app, |m| matches!(m, crate::event::AppMsg::Yman(YmanMsg::Snapshot { .. }))).await;
@@ -518,8 +518,8 @@ mod tests {
         let (mut app, dir) = test_app("tasks-linked");
         let _cleanup = Cleanup(dir.clone());
         let root = app.workspace.root.clone();
-        let run = |cmd: &str, args: &[&str]| {
-            let out = std::process::Command::new(cmd)
+        let run = |mut cmd: std::process::Command, args: &[&str]| {
+            let out = cmd
                 .args(args)
                 .current_dir(&root)
                 .env_remove("GIT_DIR")
@@ -527,18 +527,18 @@ mod tests {
                 .env_remove("GIT_INDEX_FILE")
                 .output()
                 .unwrap();
-            assert!(out.status.success(), "{cmd} {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+            assert!(out.status.success(), "{:?} {args:?}: {}", cmd.get_program(), String::from_utf8_lossy(&out.stderr));
         };
-        run("git", &["init", "-q"]);
+        run(crate::git::cli::test_git(), &["init", "-q"]);
         crate::git::repo::tests::isolate(&root);
-        run("git", &["config", "user.name", "t"]);
-        run("git", &["config", "user.email", "t@t"]);
-        run("git", &["commit", "-q", "--allow-empty", "-m", "init"]);
-        run(PROGRAM, &["init", "--offline"]);
-        run(PROGRAM, &["add", "A"]);
+        run(crate::git::cli::test_git(), &["config", "user.name", "t"]);
+        run(crate::git::cli::test_git(), &["config", "user.email", "t@t"]);
+        run(crate::git::cli::test_git(), &["commit", "-q", "--allow-empty", "-m", "init"]);
+        run(std::process::Command::new(PROGRAM), &["init", "--offline"]);
+        run(std::process::Command::new(PROGRAM), &["add", "A"]);
         // Outside the app root, or the main repo would see it as untracked.
         let wt = std::fs::canonicalize(&dir).unwrap().join("wt");
-        run("git", &["worktree", "add", "-q", &wt.to_string_lossy()]);
+        run(crate::git::cli::test_git(), &["worktree", "add", "-q", &wt.to_string_lossy()]);
         // Before the fix `yman ls` in the linked worktree exits 1 with
         // ".yman is not initialized" and the window says there is no tracker.
         // The app root is the linked worktree, so `workspace.root` and

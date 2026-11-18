@@ -480,14 +480,13 @@ mod tests {
     }
 
     /// A command that cannot reach any repository but the one in `dir`.
-    fn isolated(program: &str, dir: &Path) -> std::process::Command {
-        let mut c = std::process::Command::new(program);
+    fn isolated(mut c: std::process::Command, dir: &Path) -> std::process::Command {
         c.current_dir(dir).env_remove("GIT_DIR").env_remove("GIT_WORK_TREE").env_remove("GIT_INDEX_FILE");
         c
     }
 
     fn git(dir: &Path, args: &[&str]) {
-        let ok = isolated("git", dir).args(args).status().unwrap().success();
+        let ok = isolated(crate::git::cli::test_git(), dir).args(args).status().unwrap().success();
         assert!(ok, "git {args:?}");
     }
 
@@ -568,7 +567,7 @@ mod tests {
         crate::git::repo::tests::isolate(&dir);
         git(&dir, &["config", "user.name", "t"]);
         git(&dir, &["config", "user.email", "t@t"]);
-        let out = isolated(PROGRAM, &dir).args(["init", "--offline"]).output().unwrap();
+        let out = isolated(std::process::Command::new(PROGRAM), &dir).args(["init", "--offline"]).output().unwrap();
         assert!(out.status.success(), "yman init: {}", String::from_utf8_lossy(&out.stderr));
         guard
     }
@@ -582,7 +581,7 @@ mod tests {
         }
         let guard = temp_tracker("mut").await;
         let dir = guard.0.clone();
-        let out = isolated(PROGRAM, &dir).args(["add", "First", "-t", "alpha"]).output().unwrap();
+        let out = isolated(std::process::Command::new(PROGRAM), &dir).args(["add", "First", "-t", "alpha"]).output().unwrap();
         assert!(out.status.success(), "yman add: {}", String::from_utf8_lossy(&out.stderr));
         let p = OsStr::new(PROGRAM);
         let id = load_snapshot(p, &dir).await.unwrap().tasks[0].id.clone();
@@ -664,7 +663,7 @@ mod tests {
         git(&dir, &["config", "user.email", "t@t"]);
         assert_eq!(cli::json::<Vec<TaskRow>>(p, &dir, &list_args()).await.unwrap_err(), YmanError::NotInitialized);
         let yman = |args: &[&str]| {
-            let out = isolated(PROGRAM, &dir).args(args).output().unwrap();
+            let out = isolated(std::process::Command::new(PROGRAM), &dir).args(args).output().unwrap();
             assert!(out.status.success(), "yman {args:?}: {}", String::from_utf8_lossy(&out.stderr));
         };
         yman(&["init", "--offline"]);
@@ -709,7 +708,7 @@ mod tests {
         git(&work, &["config", "user.email", "t@t"]);
         git(&work, &["remote", "add", "origin", remote.to_str().unwrap()]);
         for args in [&["init"][..], &["add", "First"][..]] {
-            let out = isolated(PROGRAM, &work).args(args).output().unwrap();
+            let out = isolated(std::process::Command::new(PROGRAM), &work).args(args).output().unwrap();
             assert!(out.status.success(), "yman {args:?}: {}", String::from_utf8_lossy(&out.stderr));
         }
         let p = OsStr::new(PROGRAM);
@@ -732,7 +731,7 @@ mod tests {
         crate::git::repo::tests::isolate(&solo);
         git(&solo, &["config", "user.name", "t"]);
         git(&solo, &["config", "user.email", "t@t"]);
-        let out = isolated(PROGRAM, &solo).args(["init", "--offline"]).output().unwrap();
+        let out = isolated(std::process::Command::new(PROGRAM), &solo).args(["init", "--offline"]).output().unwrap();
         assert!(out.status.success(), "yman init: {}", String::from_utf8_lossy(&out.stderr));
         let (tx, mut rx) = unbounded_channel();
         let mut s = YmanService::new(solo.clone(), 1, tx);

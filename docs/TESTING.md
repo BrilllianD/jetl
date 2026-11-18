@@ -19,13 +19,15 @@ nothing reads the bus in tests, so work the app spawns only matters when you
 send its result yourself. Git tests make the root a repository with
 `init_repo(&app, files)` and feed its status with `feed_status`; operations
 the app runs (git2 or the `git` CLI) report back on the bus, which
-`handle_next(&mut app, want)` waits for. Under `cfg(test)` every git child of
-the production runner (`prepare_command`) gets `TEST_GIT_ENV`
-(`GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`), so those children
-do not read the developer's git config (git2 still does); a test that spawns git itself uses
-`crate::git::cli::test_git()` instead of `Command::new("git")`, and a test
-repository that needs an identity sets it in its local config (as
-`TempRepo::new` does). Terminal window tests run
+`handle_next(&mut app, want)` waits for. Under `cfg(test)` the production runner (`prepare_command`) and every git
+child a test spawns itself get `TEST_GIT_ENV` (`GIT_CONFIG_GLOBAL=/dev/null`,
+`GIT_CONFIG_NOSYSTEM=1`), so those children do not read the developer's git
+config; a test spawns git only through `crate::git::cli::test_git()`, never
+`Command::new("git")` (the only remaining `Command::new("git")` lines are in
+`src/git/cli.rs`); a test repository that needs an identity sets it in its
+local config (as `TempRepo::new` and `init_repo` do); git2 still reads the
+developer's global config, and so do the git children of the `yman` binary
+that the tracker tests run. Terminal window tests run
 `/bin/sh` with a cleared environment (`App::terminal_spec` under
 `cfg(test)`), never your shell or its startup files. Tests that check a
 killed child process (Run tasks, the shell, formatters) wait with

@@ -751,8 +751,8 @@ mod tests {
         let (mut app, dir) = test_app("yman-reload");
         let _cleanup = Cleanup(dir);
         let root = app.workspace.root.clone();
-        let run = |cmd: &str, args: &[&str]| {
-            let out = std::process::Command::new(cmd)
+        let run = |mut cmd: std::process::Command, args: &[&str]| {
+            let out = cmd
                 .args(args)
                 .current_dir(&root)
                 .env_remove("GIT_DIR")
@@ -760,13 +760,13 @@ mod tests {
                 .env_remove("GIT_INDEX_FILE")
                 .output()
                 .unwrap();
-            assert!(out.status.success(), "{cmd} {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+            assert!(out.status.success(), "{:?} {args:?}: {}", cmd.get_program(), String::from_utf8_lossy(&out.stderr));
         };
-        run("git", &["init", "-q"]);
+        run(crate::git::cli::test_git(), &["init", "-q"]);
         crate::git::repo::tests::isolate(&root);
-        run("git", &["config", "user.name", "t"]);
-        run("git", &["config", "user.email", "t@t"]);
-        run("yman", &["init", "--offline"]);
+        run(crate::git::cli::test_git(), &["config", "user.name", "t"]);
+        run(crate::git::cli::test_git(), &["config", "user.email", "t@t"]);
+        run(std::process::Command::new("yman"), &["init", "--offline"]);
         let is_snapshot = |m: &AppMsg| matches!(m, AppMsg::Yman(YmanMsg::Snapshot { .. }));
         let count = |app: &App| match &app.yman.state {
             TrackerState::Ready(s) => s.tasks.len(),
@@ -775,11 +775,11 @@ mod tests {
         app.yman.want();
         crate::app::tests::handle_next(&mut app, is_snapshot).await;
         assert_eq!(count(&app), 0);
-        run("yman", &["add", "Second"]);
+        run(std::process::Command::new("yman"), &["add", "Second"]);
         app.fs_changed(crate::files::watch::Changes { git: true, ..Default::default() });
         crate::app::tests::handle_next(&mut app, is_snapshot).await;
         assert_eq!(count(&app), 1);
-        run("yman", &["add", "Third"]);
+        run(std::process::Command::new("yman"), &["add", "Third"]);
         app.handle_term_event(crossterm::event::Event::FocusGained);
         crate::app::tests::handle_next(&mut app, is_snapshot).await;
         assert_eq!(count(&app), 2);
