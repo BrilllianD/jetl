@@ -404,7 +404,7 @@ async fn toplevel(root: &Path) -> Result<PathBuf, String> {
 }
 
 /// The patch of whole files against HEAD: tracked ones together, untracked ones each.
-/// A tracked path that is not in the index but is on disk is the new side of a
+/// A tracked path that is absent from the index and HEAD but on disk is the new side of a
 /// work-tree rename: `git diff HEAD` does not show it, so it is diffed like an untracked file.
 async fn files_patch(top: &Path, list: &[ShelveFile]) -> Result<Vec<u8>, String> {
     if !run(top, &cli::args(&["rev-parse", "--verify", "-q", "HEAD"]), None).await?.ok {
@@ -422,8 +422,18 @@ async fn files_patch(top: &Path, list: &[ShelveFile]) -> Result<Vec<u8>, String>
         }
         let text = String::from_utf8_lossy(&out.stdout).into_owned();
         let indexed: std::collections::HashSet<&str> = text.split('\0').filter(|p| !p.is_empty()).collect();
-        let (new_side, rest): (Vec<String>, Vec<String>) =
-            tracked.into_iter().partition(|p| !indexed.contains(p.as_str()) && top.join(p).symlink_metadata().is_ok());
+        // Still in HEAD: a staged deletion whose file stays on disk, not a rename's new side.
+        let mut tree = cli::args(&["ls-tree", "-r", "-z", "--name-only", "HEAD", "--"]);
+        tree.extend(tracked.iter().map(|p| format!(":(literal){p}")));
+        let out = run(top, &tree, None).await?;
+        if !out.ok {
+            return Err(out.combined());
+        }
+        let text2 = String::from_utf8_lossy(&out.stdout).into_owned();
+        let in_head: std::collections::HashSet<&str> = text2.split('\0').filter(|p| !p.is_empty()).collect();
+        let (new_side, rest): (Vec<String>, Vec<String>) = tracked
+            .into_iter()
+            .partition(|p| !indexed.contains(p.as_str()) && !in_head.contains(p.as_str()) && top.join(p).symlink_metadata().is_ok());
         added = new_side;
         tracked = rest;
     }
@@ -974,5 +984,66 @@ mod tests {
     async fn rename_staged_round_trips() {
         rename_round_trip("rename-staged", true, false).await;
         rename_round_trip("rename-staged-edit", true, true).await;
+    }
+
+    /// The shelve list the Commit tab builds from a status scan (commit.rs `shelve_selected`).
+    fn shelve_list(snap: &crate::git::model::StatusSnapshot) -> Vec<ShelveFile> {
+        use crate::git::model::Section;
+        let mut list: Vec<ShelveFile> = Vec::new();
+        for e in &snap.entries {
+            let untracked = e.section == Section::Untracked;
+            match list.iter_mut().find(|f| f.rel == e.rel) {
+                Some(f) => {
+                    for p in e.paths() {
+                        if !f.paths.contains(&p) {
+                            f.paths.push(p);
+                        }
+                    }
+                }
+                None => list.push(ShelveFile { rel: e.rel.clone(), paths: e.paths(), untracked }),
+            }
+        }
+        list
+    }
+
+    /// `git rm --cached x` with `x` still on disk lists `x` as Staged Deleted and Untracked.
+    /// It is not a rename: the shelf refuses (the patch does not undo from the work tree) and
+    /// changes nothing, so the user's file and the staged deletion both survive.
+    #[tokio::test]
+    async fn staged_deletion_of_a_file_still_on_disk_changes_nothing() {
+        let (t, repo) = textconv_repo("rm-cached");
+        let dir = t.0.join("shelf");
+        git_in(&repo, &["rm", "-q", "--cached", "plain.txt"]);
+        let snap = crate::git::repo::status(&repo).unwrap();
+        let list = shelve_list(&snap);
+        assert!(list.len() == 1 && list[0].rel == "plain.txt" && !list[0].untracked, "premise: {:?}", snap.entries);
+        let (ok, msg) = shelve(repo.clone(), dir.clone(), "rm".into(), ShelveWhat::Files(list), 1).await;
+        assert!(!ok, "{msg}");
+        assert_eq!(std::fs::read(repo.join("plain.txt")).unwrap(), b"one\n");
+        let cached = crate::git::cli::test_git().args(["ls-files", "--cached", "plain.txt"]).current_dir(&repo).output().unwrap();
+        assert!(cached.stdout.is_empty(), "the index deletion is gone");
+        assert!(listed(&dir).is_empty());
+    }
+
+    #[tokio::test]
+    async fn rename_in_a_folder_with_a_space_and_non_ascii_round_trips() {
+        let (t, repo) = textconv_repo("rename-odd");
+        let dir = t.0.join("shelf");
+        let sub = repo.join("dir \u{e9}t\u{e9}");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(sub.join("a b.txt"), "x\ny\nz\n").unwrap();
+        git_in(&repo, &["add", "."]);
+        git_in(&repo, &["commit", "-qm", "odd"]);
+        std::fs::rename(sub.join("a b.txt"), sub.join("c \u{fc}.txt")).unwrap();
+        let snap = crate::git::repo::status(&repo).unwrap();
+        let list = shelve_list(&snap);
+        let (ok, msg) = shelve(repo.clone(), dir.clone(), "mv".into(), ShelveWhat::Files(list), 1).await;
+        assert!(ok, "{msg}");
+        assert_eq!(std::fs::read_to_string(sub.join("a b.txt")).unwrap(), "x\ny\nz\n");
+        assert!(!sub.join("c \u{fc}.txt").exists());
+        let (ok, msg) = unshelve(repo.clone(), dir.clone(), 1, "mv".into(), None).await;
+        assert!(ok, "{msg}");
+        assert_eq!(std::fs::read_to_string(sub.join("c \u{fc}.txt")).unwrap(), "x\ny\nz\n");
+        assert!(!sub.join("a b.txt").exists());
     }
 }
