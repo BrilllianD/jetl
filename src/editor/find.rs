@@ -143,6 +143,10 @@ impl Editor {
     /// selection is not a match, only move to the next match.
     pub(super) fn replace_one(&mut self, cx: &mut Ctx) {
         let Some(b) = self.active_buffer_mut() else { return };
+        if b.read_only {
+            cx.notify(Level::Info, "Replace needs a writable editor");
+            return;
+        }
         let r = b.view.sel().range();
         let Some(s) = b.view.search.as_mut() else { return };
         s.update(&b.rope, b.version);
@@ -173,6 +177,10 @@ impl Editor {
     /// Replace every match in one transaction, so one undo reverts it.
     pub(super) fn replace_all(&mut self, cx: &mut Ctx) {
         let Some(b) = self.active_buffer_mut() else { return };
+        if b.read_only {
+            cx.notify(Level::Info, "Replace needs a writable editor");
+            return;
+        }
         let Some(s) = b.view.search.as_mut() else { return };
         s.update(&b.rope, b.version);
         if s.matches.is_empty() {

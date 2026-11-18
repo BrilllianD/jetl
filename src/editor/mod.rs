@@ -3251,6 +3251,29 @@ mod tests {
     }
 
     #[test]
+    fn replace_on_a_read_only_tab_says_so() {
+        let mut ed = editor_with("a.txt", "foo foo");
+        let notes = with_cx(|cx| {
+            ed.handle_action(&EditorAction::Replace, cx);
+            let b = ed.active_buffer_mut().unwrap();
+            let s = b.view.search.as_mut().unwrap();
+            s.query.set_text("foo");
+            s.replace.set_text("bar");
+            ed.active_buffer_mut().unwrap().read_only = true;
+            ed.handle_action(&EditorAction::ReplaceAll, cx);
+            ed.handle_action(&EditorAction::ReplaceOne, cx);
+            let b = ed.active_buffer_mut().unwrap();
+            assert_eq!(b.text(), "foo foo");
+        });
+        assert!(!notes.iter().any(|n| n.starts_with("Replaced")), "no Replaced toast on a read-only tab: {notes:?}");
+        assert_eq!(
+            notes.iter().filter(|n| n.as_str() == "Replace needs a writable editor").count(),
+            2,
+            "both Replace and Replace All say why: {notes:?}"
+        );
+    }
+
+    #[test]
     fn replace_one_with_regex_groups_moves_to_next() {
         let mut ed = editor_with("a.txt", "a1 a2 b3");
         with_cx(|cx| {

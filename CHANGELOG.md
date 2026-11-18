@@ -25,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Saving a file that was opened with invalid UTF-8 (shown with replacement characters) asks first, Save as UTF-8 or Cancel, and writes nothing until confirmed; before, Ctrl+S, Save All and saving on close or quit replaced its invalid bytes without asking. Save All asks about the first such file and leaves the others unsaved with a warning; autosave still skips these files (yman 509).
 - A Find in Files regex that matches the `\n` of a Windows line end (`\r\n`) returns its hits; before, the search worker panicked and the Find window stayed on Searching… (yman 510).
 - Regex `^` and `$` in the find bar and in Find in Files match at the start and end of every line (`\n`, `\r\n` or a lone `\r`), and `.` no longer matches a `\r`; before, `^` and `$` matched only at the start and end of the whole file (yman 512).
+- Replace and Replace All on a read-only tab (Find results, a preview, a patch or diff) say `Replace needs a writable editor` and change nothing; before, Replace All reported `Replaced N occurrences` although no text changed (yman 512).
 
 ## [0.13.0] - 2026-11-18
 
