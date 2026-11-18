@@ -34,6 +34,22 @@ fn spawn_argv(task: &RunTask) -> (Vec<String>, String) {
     (argv, task.display())
 }
 
+/// The bytes a run got on stdin. They may hold secrets (request headers), so `Debug` prints the length only.
+#[derive(Clone, Default)]
+pub(crate) struct StdinBytes(Vec<u8>);
+
+impl std::fmt::Debug for StdinBytes {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "StdinBytes({} bytes)", self.0.len())
+    }
+}
+
+impl From<Vec<u8>> for StdinBytes {
+    fn from(bytes: Vec<u8>) -> Self {
+        Self(bytes)
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct RunState {
     /// Runs started so far; output of any but the current one is dropped.
@@ -42,7 +58,7 @@ pub struct RunState {
     /// What `run.rerun` starts.
     pub(crate) last: Option<RunTask>,
     /// The bytes `last` got on stdin; Rerun sends them again.
-    pub(crate) last_input: Option<Vec<u8>>,
+    last_input: Option<StdinBytes>,
     /// The picker's tasks from the last load, and the loads' order.
     pub(crate) tasks: Vec<RunTask>,
     tasks_requested: u64,
@@ -162,7 +178,7 @@ impl App {
         self.run_panel.start(&task.name, &shown, task.matcher_kind() == MatcherKind::Tests);
         self.show_run_window();
         self.run.last = Some(task.clone());
-        self.run.last_input = input.clone();
+        self.run.last_input = input.clone().map(StdinBytes::from);
         let matcher_kind = task.matcher_kind();
         let spec = Spec { argv, cwd: cwd.clone(), env: task.env.into_iter().collect() };
         tracing::debug!("running {:?} in {}", spec.argv, cwd.display());
@@ -208,7 +224,7 @@ impl App {
     pub(super) fn rerun(&mut self) {
         match self.run.last.clone() {
             Some(task) => {
-                let input = self.run.last_input.clone();
+                let input = self.run.last_input.clone().map(|b| b.0);
                 self.run_task_with_input(task, input);
             }
             None => self.open_palette(PaletteKind::RunTasks),
@@ -514,6 +530,17 @@ mod tests {
             assert!(std::time::Instant::now() < deadline, "no pid in {}", file.display());
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
+    }
+
+    #[test]
+    #[allow(clippy::field_reassign_with_default)] // RunState has a Drop impl: struct update syntax cannot move out of it
+    fn run_state_debug_never_prints_the_input() {
+        let input = b"Authorization: Bearer s3cr3t".to_vec();
+        let mut run = RunState::default();
+        run.last_input = Some(input.into());
+        let shown = format!("{run:?}");
+        assert!(!shown.contains("s3cr3t"), "the stored input leaked as text: {shown}");
+        assert!(!shown.contains("115, 51, 99"), "the stored input leaked as a byte list: {shown}");
     }
 
     #[tokio::test]

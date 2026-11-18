@@ -86,9 +86,20 @@ pub fn spawn_with_input(spec: &Spec, input: Option<Vec<u8>>) -> std::io::Result<
     drop(cmd);
     if let (Some(bytes), Some(mut stdin)) = (input, child.stdin.take()) {
         // A separate task, so a large input never blocks the reader. BrokenPipe (the child exited without reading
-        // it all) is normal; dropping `stdin` closes the pipe.
+        // it all) is normal; dropping `stdin` closes the pipe. Any other error is logged: kind and program only,
+        // never the bytes.
+        let program = name.clone();
         tokio::spawn(async move {
-            let _ = tokio::io::AsyncWriteExt::write_all(&mut stdin, &bytes).await;
+            use tokio::io::AsyncWriteExt;
+            let result = match stdin.write_all(&bytes).await {
+                Ok(()) => stdin.flush().await,
+                Err(e) => Err(e),
+            };
+            if let Err(e) = result
+                && e.kind() != std::io::ErrorKind::BrokenPipe
+            {
+                tracing::warn!("writing stdin of {program} failed: {:?}", e.kind());
+            }
         });
     }
     let pid = child.id().ok_or_else(|| std::io::Error::other("the process exited at once"))?;
@@ -418,6 +429,32 @@ mod tests {
         let (texts, _) = run_with("wc -c", Some(vec![b'x'; 4 << 20])).await;
         assert_eq!(texts.len(), 1);
         assert_eq!(texts[0].trim(), "4194304");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_child_that_never_reads_exits_cleanly() {
+        let spec = Spec { argv: vec!["true".into()], cwd: std::env::temp_dir(), env: vec![] };
+        let spawned = spawn_with_input(&spec, Some(vec![b'x'; 4 << 20])).unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(drive(spawned, None, Arc::new(RunGate::new(MAX_QUEUED)), 1, 1, tx, Arc::new(AtomicU32::new(0))));
+        let collect = async {
+            loop {
+                if let AppMsg::RunExited { end, .. } = rx.recv().await.unwrap() {
+                    return end;
+                }
+            }
+        };
+        let end = tokio::time::timeout(Duration::from_secs(10), collect).await.expect("the run did not end");
+        assert_eq!(end, RunEnd::Code(0));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_child_that_writes_before_reading_does_not_deadlock() {
+        // The splitter strips the NULs, so the output length cannot be asserted; the exit status proves no deadlock.
+        let (_, end) = run_with("head -c 1048576 /dev/zero; cat >/dev/null", Some(vec![b'x'; 1 << 20])).await;
+        assert_eq!(end, RunEnd::Code(0));
     }
 
     #[test]
