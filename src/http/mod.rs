@@ -269,8 +269,32 @@ pub fn curl_argv(req: &HttpRequest, body_file: Option<&Path>) -> Vec<String> {
         argv.push("--data-binary".into());
         argv.push(format!("@{}", p.display()));
     }
+    // `--url` keeps a URL that starts with `-` from being read as an option.
+    argv.push("--url".into());
     argv.push(req.url.clone());
     argv
+}
+
+/// The header lines for curl's `-H @-`, which reads them from stdin: one `Name: value` line
+/// per header (`Name;` for an empty value, curl's form for sending an empty header), each
+/// ending in `\n`. `None` without headers. A name or value holding a CR or LF is refused:
+/// it would end the line early and smuggle in a header the request never named.
+pub fn header_text(req: &HttpRequest) -> Result<Option<Vec<u8>>, String> {
+    if req.headers.is_empty() {
+        return Ok(None);
+    }
+    let mut out = String::new();
+    for (n, v) in &req.headers {
+        if n.contains(['\r', '\n']) || v.contains(['\r', '\n']) {
+            return Err(format!("Header {n} contains a line break"));
+        }
+        if v.is_empty() {
+            out.push_str(&format!("{n};\n"));
+        } else {
+            out.push_str(&format!("{n}: {v}\n"));
+        }
+    }
+    Ok(Some(out.into_bytes()))
 }
 
 #[cfg(test)]
@@ -472,14 +496,14 @@ mod tests {
         let mut r = req("GET", "http://x/y");
         r.headers = vec![("A".into(), "1".into())];
         let want: Vec<String> =
-            ["curl", "-q", "-sS", "-i", "--max-time", "30", "-X", "GET", "-H", "A: 1", "http://x/y"].map(String::from).to_vec();
+            ["curl", "-q", "-sS", "-i", "--max-time", "30", "-X", "GET", "-H", "A: 1", "--url", "http://x/y"].map(String::from).to_vec();
         assert_eq!(curl_argv(&r, None), want);
     }
 
     #[test]
     fn curl_argv_head_uses_the_head_flag() {
         let r = req("HEAD", "http://x/y");
-        let want: Vec<String> = ["curl", "-q", "-sS", "-i", "--max-time", "30", "--head", "http://x/y"].map(String::from).to_vec();
+        let want: Vec<String> = ["curl", "-q", "-sS", "-i", "--max-time", "30", "--head", "--url", "http://x/y"].map(String::from).to_vec();
         assert_eq!(curl_argv(&r, None), want);
     }
 
@@ -488,7 +512,7 @@ mod tests {
         let mut r = req("GET", "http://x/y");
         r.headers = vec![("X-Empty".into(), "".into()), ("A".into(), "1".into())];
         let got = curl_argv(&r, None);
-        assert_eq!(got[got.len() - 5..], ["-H", "X-Empty;", "-H", "A: 1", "http://x/y"].map(String::from));
+        assert_eq!(got[got.len() - 6..], ["-H", "X-Empty;", "-H", "A: 1", "--url", "http://x/y"].map(String::from));
     }
 
     #[test]
@@ -517,9 +541,41 @@ mod tests {
     fn curl_argv_with_body() {
         let r = req("POST", "http://x/y");
         let want: Vec<String> =
-            ["curl", "-q", "-sS", "-i", "--max-time", "30", "-X", "POST", "--data-binary", "@/tmp/jetl-test.body", "http://x/y"]
+            ["curl", "-q", "-sS", "-i", "--max-time", "30", "-X", "POST", "--data-binary", "@/tmp/jetl-test.body", "--url", "http://x/y"]
                 .map(String::from)
                 .to_vec();
         assert_eq!(curl_argv(&r, Some(Path::new("/tmp/jetl-test.body"))), want);
+    }
+
+    #[test]
+    fn curl_argv_puts_the_url_after_the_url_flag() {
+        let r = req("GET", "-K/tmp/x");
+        let got = curl_argv(&r, None);
+        assert_eq!(
+            got[got.len() - 2..],
+            ["--url", "-K/tmp/x"].map(String::from),
+            "the URL must follow --url so curl never reads it as an option: {got:?}"
+        );
+    }
+
+    #[test]
+    fn header_text_is_one_line_per_header_in_order() {
+        let mut r = req("GET", "http://x/y");
+        r.headers = vec![("X-Empty".into(), "".into()), ("A".into(), "1".into()), ("Authorization".into(), "Bearer s3cret".into())];
+        assert_eq!(header_text(&r), Ok(Some(b"X-Empty;\nA: 1\nAuthorization: Bearer s3cret\n".to_vec())));
+    }
+
+    #[test]
+    fn header_text_without_headers_is_none() {
+        assert_eq!(header_text(&req("GET", "http://x/y")), Ok(None));
+    }
+
+    #[test]
+    fn header_text_refuses_a_line_break() {
+        for v in ["a\nX-Evil: 1", "a\rb"] {
+            let mut r = req("GET", "http://x/y");
+            r.headers = vec![("A".into(), v.into())];
+            assert_eq!(header_text(&r), Err("Header A contains a line break".to_string()), "value {v:?}");
+        }
     }
 }
