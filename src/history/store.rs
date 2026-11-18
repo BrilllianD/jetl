@@ -1036,7 +1036,10 @@ struct IndexFile {
 /// while the bytes on disk of the blobs still referenced exceed `max_bytes`;
 /// rewrite the changed index files (an emptied one is removed) and delete
 /// the blobs no entry references (once older than [`BLOB_GRACE`]). Does
-/// nothing while another instance prunes. Never creates `dir`.
+/// nothing while another instance prunes. Never creates `dir`. Index files
+/// are decoded lossily (a torn line counts as corrupt); when the index folder
+/// or an index file cannot be read (other than gone) the error is returned
+/// and nothing is changed.
 pub fn prune(dir: &Path, now_ms: u64, keep_ms: u64, max_bytes: u64) -> io::Result<PruneStats> {
     if !dir.is_dir() {
         return Ok(PruneStats::default());
@@ -1052,13 +1055,23 @@ pub fn prune(dir: &Path, now_ms: u64, keep_ms: u64, max_bytes: u64) -> io::Resul
         return Ok(PruneStats { locked: true, ..Default::default() });
     };
     let mut files = Vec::new();
-    if let Ok(rd) = std::fs::read_dir(index_dir(dir)) {
-        for e in rd.flatten() {
-            let file = e.path();
+    let rd = match std::fs::read_dir(index_dir(dir)) {
+        Ok(rd) => Some(rd),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e),
+    };
+    if let Some(rd) = rd {
+        for e in rd {
+            let file = e?.path();
             if file.extension().is_none_or(|x| x != "jsonl") {
                 continue;
             }
-            let Ok(text) = std::fs::read_to_string(&file) else { continue };
+            let bytes = match std::fs::read(&file) {
+                Ok(b) => b,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(io::Error::new(e.kind(), format!("{}: {e}", file.display()))),
+            };
+            let text = String::from_utf8_lossy(&bytes);
             let mut corrupt = false;
             let mut entries = Vec::new();
             let mut foreign = Vec::new();
@@ -1422,6 +1435,55 @@ mod tests {
         let none = temp("grace-none");
         assert_eq!(prune(&none, 1, 0, 0).unwrap(), PruneStats::default());
         assert!(!none.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn prune_keeps_the_blobs_of_an_index_with_a_torn_line() {
+        let dir = temp("torn");
+        let day = 86_400_000;
+        rec(&dir, "/p/a.txt", "a", 10 * day);
+        let mut f = std::fs::File::options().append(true).open(index_file(&dir, "/p/a.txt")).unwrap();
+        f.write_all(b"{\"v\":1,\"at\":\xff\n").unwrap();
+        drop(f);
+        age_blobs(&dir);
+        prune(&dir, 11 * day, 5 * day, MB).unwrap();
+        assert_eq!(blob_count(&dir), 1);
+        assert_eq!(list(&dir, Path::new("/p/a.txt")).len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn prune_deletes_nothing_when_the_index_cannot_be_read() {
+        use std::os::unix::fs::PermissionsExt;
+        let set = |p: &Path, m: u32| std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap();
+        let dir = temp("unreadable");
+        rec(&dir, "/p/a.txt", "a", 0);
+        age_blobs(&dir);
+        // The index folder.
+        set(&index_dir(&dir), 0o000);
+        let skip = std::fs::read_dir(index_dir(&dir)).is_ok();
+        let r = if skip { None } else { Some(prune(&dir, 1_000_000, 0, MB)) };
+        set(&index_dir(&dir), 0o755);
+        if skip {
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        }
+        let blobs = blob_count(&dir);
+        assert!(r.unwrap().is_err());
+        assert_eq!(blobs, 1);
+        // The index file.
+        let file = index_file(&dir, "/p/a.txt");
+        set(&file, 0o000);
+        let skip = std::fs::read(&file).is_ok();
+        let r = if skip { None } else { Some(prune(&dir, 1_000_000, 0, MB)) };
+        set(&file, 0o644);
+        if !skip {
+            assert!(r.unwrap().is_err());
+            assert_eq!(blob_count(&dir), 1);
+            assert_eq!(list(&dir, Path::new("/p/a.txt")).len(), 1);
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -1166,7 +1166,9 @@ while the store holds more than `max_total_mb`, labels last, when jetl starts an
 changes; all five settings apply at once (changing
 `snapshot_unsaved_secs` restarts its timer). Several jetl instances share the
 store: one prunes at a time, and a snapshot stored by another instance
-during a prune may be lost. Snapshots are plain files, like crash recovery
+during a prune may be lost. A prune that cannot read the store's index
+(a permission or disk error) stops before it deletes anything and logs why;
+a line torn by a crash is dropped and the rest of its file kept. Snapshots are plain files, like crash recovery
 dumps, protected only by the state directory's permissions; with
 `snapshot_unsaved_secs` set, or a label put on a tab with unsaved edits,
 that includes text you never saved (a pasted secret, say). A file has one
