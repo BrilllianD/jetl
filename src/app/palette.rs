@@ -163,8 +163,11 @@ impl App {
         let root = (touch && self.record_recent).then(|| self.workspace.root.clone());
         let at = crate::recent_projects::now();
         tokio::task::spawn_blocking(move || {
-            let (version, roots) = crate::recent_projects::update(&file, root.as_deref(), at);
+            let (version, roots, notice) = crate::recent_projects::update(&file, root.as_deref(), at);
             let _ = tx.send(AppMsg::RecentProjects { seq, version, roots, error: None });
+            if let Some((level, text)) = notice {
+                let _ = tx.send(AppMsg::Notify(level, text));
+            }
         });
     }
 

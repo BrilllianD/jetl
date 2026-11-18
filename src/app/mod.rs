@@ -2502,6 +2502,31 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn unreadable_recent_projects_file_is_moved_aside() {
+        let (mut app, dir) = test_app("recent-aside");
+        let file = app.paths.recent_projects_file();
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "{not json").unwrap();
+        app.start_recent_projects();
+        handle_next(&mut app, |m| matches!(m, AppMsg::RecentProjects { .. })).await;
+        let aside = std::fs::read_dir(file.parent().unwrap())
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| p.file_name().unwrap().to_string_lossy().starts_with("recent_projects.json.bad-"))
+            .expect("the unreadable recent projects file was moved aside");
+        assert_eq!(std::fs::read(&aside).unwrap(), b"{not json");
+        let roots: Vec<PathBuf> = crate::recent_projects::load(&file).into_iter().map(|p| p.root).collect();
+        assert_eq!(roots, [app.workspace.root.clone()]);
+        handle_next(&mut app, |m| matches!(m, AppMsg::Notify(..))).await;
+        let (level, text) = app.notifications.last().map(|n| (n.level, n.text.clone())).expect("a notification");
+        assert_eq!(level, Level::Warn);
+        assert!(text.starts_with(&format!("Recent projects file {} could not be read (", file.display())), "{text}");
+        assert!(text.ends_with(&format!("moved it to {} and started empty", aside.display())), "{text}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
     async fn shift_delete_forgets_a_recent_project_and_keeps_the_palette_open() {
         use crate::actions::PaletteKind;
         use crate::ui::palette::Source;

@@ -9,6 +9,8 @@ use std::sync::Mutex;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
+use crate::event::Level;
+
 /// Entries kept in the file.
 pub const MAX: usize = 30;
 
@@ -39,19 +41,23 @@ pub fn touch(list: &mut Vec<RecentProject>, root: &Path, at: u64) {
     list.truncate(MAX);
 }
 
-/// The saved list. A missing file is silent; unreadable or invalid JSON is
-/// logged and reads as empty.
-pub fn load(file: &Path) -> Vec<RecentProject> {
+/// Read the file. A missing file is `Ok` and empty; anything else that cannot
+/// be turned into a list (a read error, invalid UTF-8 or JSON) is `Err` with
+/// the reason.
+fn read(file: &Path) -> std::result::Result<Vec<RecentProject>, String> {
     let text = match std::fs::read_to_string(file) {
         Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
-        Err(e) => {
-            tracing::warn!("recent projects {}: {e}; ignoring", file.display());
-            return Vec::new();
-        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e.to_string()),
     };
-    serde_json::from_str(&text).unwrap_or_else(|e| {
-        tracing::warn!("recent projects {}: invalid JSON ({e}); ignoring", file.display());
+    serde_json::from_str(&text).map_err(|e| format!("invalid JSON: {e}"))
+}
+
+/// The saved list. A missing file is silent; an unreadable one is logged and
+/// reads as empty. Never moves anything: [`update`] does that before it writes.
+pub fn load(file: &Path) -> Vec<RecentProject> {
+    read(file).unwrap_or_else(|reason| {
+        tracing::warn!("recent projects {}: {reason}; ignoring", file.display());
         Vec::new()
     })
 }
@@ -70,19 +76,46 @@ pub fn save(file: &Path, list: &[RecentProject]) -> Result<()> {
 /// Blocking: record `root` (when given) at time `at`, and return the roots
 /// that still exist as directories, newest first, with the version taken
 /// under the file lock: a reply with a higher version saw a later state of
-/// the file.
-pub fn update(file: &Path, root: Option<&Path>, at: u64) -> (u64, Vec<PathBuf>) {
+/// the file. When `root` is given and the file is unreadable, it is first
+/// renamed aside (`util::fs::move_aside`) so the write does not replace it;
+/// the third value is the notice for the user then.
+pub fn update(file: &Path, root: Option<&Path>, at: u64) -> (u64, Vec<PathBuf>, Option<(Level, String)>) {
     let mut guard = FILE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     *guard += 1;
     let version = *guard;
-    let mut list = load(file);
+    let mut notice = None;
+    let mut list = match read(file) {
+        Ok(list) => list,
+        Err(reason) => {
+            if root.is_some() {
+                let n = match crate::util::fs::move_aside(file) {
+                    Ok(aside) => (
+                        Level::Warn,
+                        format!(
+                            "Recent projects file {} could not be read ({reason}); moved it to {} and started empty",
+                            file.display(),
+                            aside.display()
+                        ),
+                    ),
+                    Err(e) => {
+                        (Level::Error, format!("Recent projects file {} could not be read ({reason}) or moved aside ({e})", file.display()))
+                    }
+                };
+                tracing::warn!("{}", n.1);
+                notice = Some(n);
+            } else {
+                tracing::warn!("recent projects {}: {reason}; ignoring", file.display());
+            }
+            Vec::new()
+        }
+    };
     if let Some(root) = root {
         touch(&mut list, root, at);
         if let Err(e) = save(file, &list) {
             tracing::warn!("saving recent projects: {e:#}");
         }
     }
-    (version, listed(list))
+    (version, listed(list), notice)
 }
 
 /// Blocking: drop `root` from the file and return the roots that still
@@ -195,6 +228,45 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn unreadable_recent_projects_file_is_never_overwritten() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("jetl-test-recent-denied-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let file = dir.join("state/recent_projects.json");
+        let a = dir.join("a");
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let original = br#"[{"root":"/x","last_opened":1}]"#;
+        std::fs::write(&file, original).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::read(&file).is_ok() {
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        }
+        let aside_of = || {
+            std::fs::read_dir(file.parent().unwrap())
+                .unwrap()
+                .flatten()
+                .map(|e| e.path())
+                .find(|p| p.file_name().unwrap().to_string_lossy().starts_with("recent_projects.json.bad-"))
+        };
+        update(&file, None, 1);
+        assert!(file.exists());
+        assert!(aside_of().is_none());
+        update(&file, Some(&a), 2);
+        let aside = aside_of();
+        if let Some(p) = &aside {
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        let aside = aside.expect("the unreadable recent projects file was moved aside");
+        assert_eq!(std::fs::read(&aside).unwrap(), original);
+        assert_eq!(load(&file).into_iter().map(|p| p.root).collect::<Vec<_>>(), std::slice::from_ref(&a));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn versions_follow_lock_order() {
         let dir = std::env::temp_dir().join(format!("jetl-test-recent-version-{}", std::process::id()));
@@ -202,9 +274,9 @@ mod tests {
         let file = dir.join("state/recent_projects.json");
         let a = dir.join("a");
         std::fs::create_dir_all(&a).unwrap();
-        let (v1, _) = update(&file, Some(&a), 1);
+        let (v1, ..) = update(&file, Some(&a), 1);
         let (v2, _, _) = forget(&file, &a);
-        let (v3, _) = update(&file, None, 2);
+        let (v3, ..) = update(&file, None, 2);
         assert!(v1 < v2 && v2 < v3, "{v1} {v2} {v3}");
         let _ = std::fs::remove_dir_all(&dir);
     }
