@@ -75,7 +75,7 @@ pub async fn load_plan(root: &Path, sha: &str) -> Result<RebasePlan, String> {
     let err = |e: anyhow::Error| format!("{e:#}");
     let dir = root.to_path_buf();
     let busy = tokio::task::spawn_blocking(move || {
-        git2::Repository::open(&dir).map(|r| r.state() != git2::RepositoryState::Clean).map_err(|e| format!("{e}"))
+        super::repo::open(&dir).map(|(r, _)| r.state() != git2::RepositoryState::Clean).map_err(|e| format!("{e:#}"))
     })
     .await
     .map_err(|e| format!("{e}"))??;
@@ -329,6 +329,19 @@ mod tests {
             assert_eq!(e.message, format!("{}\n\nbody {}", names[i], names[i]));
             assert_eq!((e.action, e.new_message.as_ref()), (TodoAction::Pick, None));
         }
+    }
+
+    #[tokio::test]
+    async fn load_plan_from_a_subdirectory_root() {
+        let (r, shas) = four("rb-subdir");
+        let sub = r.dir.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        let plan = load_plan(&sub, &shas[1]).await.unwrap();
+        assert_eq!(plan.base.as_deref(), Some(shas[0].as_str()));
+        assert_eq!(plan.head, shas[4]);
+        assert_eq!(plan.entries.len(), 4);
+        r.write(".git/MERGE_HEAD", &format!("{}\n", shas[4]));
+        assert_eq!(load_plan(&sub, &shas[1]).await, Err(REFUSE_IN_PROGRESS.to_string()));
     }
 
     #[tokio::test]
