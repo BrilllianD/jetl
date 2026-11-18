@@ -4697,7 +4697,7 @@ pub(crate) mod tests {
         handle_next(&mut app, git_op_done).await;
         let index = crate::git::repo::blob_text(&app.workspace.root, &f, BlobWhich::Index, None).unwrap();
         assert_eq!(index, with("a\nb\n"));
-        let cached = std::process::Command::new("git").args(["diff", "--cached"]).current_dir(&app.workspace.root).output().unwrap();
+        let cached = crate::git::cli::test_git().args(["diff", "--cached"]).current_dir(&app.workspace.root).output().unwrap();
         let cached = String::from_utf8_lossy(&cached.stdout).into_owned();
         assert!(cached.contains("+a") && cached.contains("+b") && !cached.contains("+c"), "{cached}");
         // Unstage `b` from the Staged diff.
@@ -4742,7 +4742,7 @@ pub(crate) mod tests {
         std::fs::write(app.workspace.root.join("n.txt"), "x\ny\n").unwrap();
         let root = app.workspace.root.clone();
         let git = |args: &[&str]| {
-            let o = std::process::Command::new("git").args(args).current_dir(&root).output().unwrap();
+            let o = crate::git::cli::test_git().args(args).current_dir(&root).output().unwrap();
             String::from_utf8_lossy(&o.stdout).into_owned()
         };
         git(&["add", "n.txt"]);
@@ -4857,7 +4857,7 @@ pub(crate) mod tests {
         assert_eq!(app.editor.buffers[0].base_path.as_deref(), Some(old.as_path()));
         // Another file is committed: HEAD moves and every base reloads.
         let root = app.workspace.root.clone();
-        let git = |args: &[&str]| assert!(std::process::Command::new("git").args(args).current_dir(&root).status().unwrap().success());
+        let git = |args: &[&str]| assert!(crate::git::cli::test_git().args(args).current_dir(&root).status().unwrap().success());
         std::fs::write(root.join("b.rs"), "b2\n").unwrap();
         git(&["add", "b.rs"]);
         git(&["-c", "user.name=Test", "-c", "user.email=t@e.x", "commit", "-qm", "other"]);
@@ -4890,11 +4890,8 @@ pub(crate) mod tests {
         // A page of another filter is dropped; the right one lands.
         let root = app.workspace.root.clone();
         let page = |filter: &LogFilter| {
-            let out = std::process::Command::new("git")
-                .args(crate::git::cli::log_args(0, 100, false, filter))
-                .current_dir(&root)
-                .output()
-                .unwrap();
+            let out =
+                crate::git::cli::test_git().args(crate::git::cli::log_args(0, 100, false, filter)).current_dir(&root).output().unwrap();
             crate::git::cli::parse_log(&String::from_utf8_lossy(&out.stdout))
         };
         let other = page(&LogFilter::default());
@@ -4925,7 +4922,7 @@ pub(crate) mod tests {
     }
 
     fn git(app: &App, args: &[&str]) {
-        let out = std::process::Command::new("git").args(args).current_dir(&app.workspace.root).output().unwrap();
+        let out = crate::git::cli::test_git().args(args).current_dir(&app.workspace.root).output().unwrap();
         assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
     }
 
@@ -4936,7 +4933,7 @@ pub(crate) mod tests {
         init_repo(&app, &[("a.txt", "a\n")]);
         let root = app.workspace.root.clone();
         let out = |args: &[&str]| {
-            let o = std::process::Command::new("git").args(args).current_dir(&root).output().unwrap();
+            let o = crate::git::cli::test_git().args(args).current_dir(&root).output().unwrap();
             assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
             String::from_utf8_lossy(&o.stdout).trim().to_string()
         };
@@ -4961,11 +4958,7 @@ pub(crate) mod tests {
             app.git_panel.branches = crate::git::repo::branches(&root).unwrap();
             app.perform(Action::Git(GitAction::TabLog));
             let filter = app.git_panel.log_filter().clone();
-            let o = std::process::Command::new("git")
-                .args(crate::git::cli::log_args(0, 100, true, &filter))
-                .current_dir(&root)
-                .output()
-                .unwrap();
+            let o = crate::git::cli::test_git().args(crate::git::cli::log_args(0, 100, true, &filter)).current_dir(&root).output().unwrap();
             let rows = crate::git::cli::parse_log(&String::from_utf8_lossy(&o.stdout));
             let at = rows.iter().position(|r| r.sha == sha).expect("commit in the log");
             let g = app.git.generation;
@@ -5063,8 +5056,7 @@ pub(crate) mod tests {
         app.git_panel.branches = crate::git::repo::branches(&root).unwrap();
         app.perform(Action::Git(GitAction::TabLog));
         let filter = app.git_panel.log_filter().clone();
-        let out =
-            std::process::Command::new("git").args(crate::git::cli::log_args(0, 100, true, &filter)).current_dir(&root).output().unwrap();
+        let out = crate::git::cli::test_git().args(crate::git::cli::log_args(0, 100, true, &filter)).current_dir(&root).output().unwrap();
         let rows = crate::git::cli::parse_log(&String::from_utf8_lossy(&out.stdout));
         let g = app.git.generation;
         app.handle_msg(AppMsg::Git(GitMsg::Log { generation: g, skip: 0, filter, result: Ok(rows) }));
@@ -5143,8 +5135,7 @@ pub(crate) mod tests {
         app.git_panel.branches = crate::git::repo::branches(&root).unwrap();
         app.perform(Action::Git(GitAction::TabLog));
         let filter = app.git_panel.log_filter().clone();
-        let out =
-            std::process::Command::new("git").args(crate::git::cli::log_args(0, 100, true, &filter)).current_dir(&root).output().unwrap();
+        let out = crate::git::cli::test_git().args(crate::git::cli::log_args(0, 100, true, &filter)).current_dir(&root).output().unwrap();
         let rows = crate::git::cli::parse_log(&String::from_utf8_lossy(&out.stdout));
         let g = app.git.generation;
         app.handle_msg(AppMsg::Git(GitMsg::Log { generation: g, skip: 0, filter, result: Ok(rows) }));
@@ -5193,8 +5184,7 @@ pub(crate) mod tests {
         app.toggle_tool_window(ToolWindowId::Git);
         app.perform(Action::Git(GitAction::TabLog));
         let filter = app.git_panel.log_filter().clone();
-        let out =
-            std::process::Command::new("git").args(crate::git::cli::log_args(0, 100, true, &filter)).current_dir(&root).output().unwrap();
+        let out = crate::git::cli::test_git().args(crate::git::cli::log_args(0, 100, true, &filter)).current_dir(&root).output().unwrap();
         let rows = crate::git::cli::parse_log(&String::from_utf8_lossy(&out.stdout));
         let g = app.git.generation;
         app.handle_msg(AppMsg::Git(GitMsg::Log { generation: g, skip: 0, filter, result: Ok(rows) }));
@@ -5232,8 +5222,7 @@ pub(crate) mod tests {
         // Esc returns focus to the list, so the context menu is the commit menu.
         app.perform(Action::Git(GitAction::Escape));
         let filter = app.git_panel.log_filter().clone();
-        let out =
-            std::process::Command::new("git").args(crate::git::cli::log_args(0, 100, true, &filter)).current_dir(&root).output().unwrap();
+        let out = crate::git::cli::test_git().args(crate::git::cli::log_args(0, 100, true, &filter)).current_dir(&root).output().unwrap();
         let rows = crate::git::cli::parse_log(&String::from_utf8_lossy(&out.stdout));
         let g = app.git.generation;
         app.handle_msg(AppMsg::Git(GitMsg::Log { generation: g, skip: 0, filter, result: Ok(rows) }));
@@ -5254,8 +5243,7 @@ pub(crate) mod tests {
         feed_status(&mut app, 1);
         app.perform(Action::Git(GitAction::TabLog));
         let filter = app.git_panel.log_filter().clone();
-        let out =
-            std::process::Command::new("git").args(crate::git::cli::log_args(0, 100, true, &filter)).current_dir(&root).output().unwrap();
+        let out = crate::git::cli::test_git().args(crate::git::cli::log_args(0, 100, true, &filter)).current_dir(&root).output().unwrap();
         let rows = crate::git::cli::parse_log(&String::from_utf8_lossy(&out.stdout));
         let sha8 = rows[0].sha[..8].to_string();
         let g = app.git.generation;
@@ -5304,8 +5292,7 @@ pub(crate) mod tests {
         feed_status(&mut app, 1);
         app.perform(Action::Git(GitAction::TabLog));
         let filter = app.git_panel.log_filter().clone();
-        let out =
-            std::process::Command::new("git").args(crate::git::cli::log_args(0, 100, true, &filter)).current_dir(&root).output().unwrap();
+        let out = crate::git::cli::test_git().args(crate::git::cli::log_args(0, 100, true, &filter)).current_dir(&root).output().unwrap();
         let rows = crate::git::cli::parse_log(&String::from_utf8_lossy(&out.stdout));
         let sha8 = rows[0].sha[..8].to_string();
         let g = app.git.generation;
@@ -5358,8 +5345,7 @@ pub(crate) mod tests {
         app.toggle_tool_window(ToolWindowId::Git);
         app.perform(Action::Git(GitAction::TabLog));
         let filter = app.git_panel.log_filter().clone();
-        let out =
-            std::process::Command::new("git").args(crate::git::cli::log_args(0, 100, true, &filter)).current_dir(&root).output().unwrap();
+        let out = crate::git::cli::test_git().args(crate::git::cli::log_args(0, 100, true, &filter)).current_dir(&root).output().unwrap();
         let rows = crate::git::cli::parse_log(&String::from_utf8_lossy(&out.stdout));
         assert_eq!(rows.len(), 3);
         let g = app.git.generation;
@@ -5394,8 +5380,7 @@ pub(crate) mod tests {
         app.toggle_tool_window(ToolWindowId::Git);
         app.perform(Action::Git(GitAction::TabLog));
         let filter = app.git_panel.log_filter().clone();
-        let out =
-            std::process::Command::new("git").args(crate::git::cli::log_args(0, 100, true, &filter)).current_dir(&root).output().unwrap();
+        let out = crate::git::cli::test_git().args(crate::git::cli::log_args(0, 100, true, &filter)).current_dir(&root).output().unwrap();
         let rows = crate::git::cli::parse_log(&String::from_utf8_lossy(&out.stdout));
         assert_eq!(rows.len(), 3);
         let (c8, a8) = (rows[0].sha[..8].to_string(), rows[2].sha[..8].to_string());

@@ -198,12 +198,12 @@ mod tests {
     use crate::ui::dialog::{DialogId, DialogKind, DialogResult};
 
     fn git(root: &Path, args: &[&str]) {
-        let out = std::process::Command::new("git").args(args).current_dir(root).output().unwrap();
+        let out = crate::git::cli::test_git().args(args).current_dir(root).output().unwrap();
         assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
     }
 
     fn git_out(root: &Path, args: &[&str]) -> String {
-        let out = std::process::Command::new("git").args(args).current_dir(root).output().unwrap();
+        let out = crate::git::cli::test_git().args(args).current_dir(root).output().unwrap();
         assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
         String::from_utf8_lossy(&out.stdout).trim().to_string()
     }
@@ -409,8 +409,7 @@ mod tests {
         feed_status(&mut app, 1);
         app.perform(Action::Git(GitAction::TabLog));
         let filter = app.git_panel.log_filter().clone();
-        let out =
-            std::process::Command::new("git").args(crate::git::cli::log_args(0, 100, true, &filter)).current_dir(&root).output().unwrap();
+        let out = crate::git::cli::test_git().args(crate::git::cli::log_args(0, 100, true, &filter)).current_dir(&root).output().unwrap();
         let rows = crate::git::cli::parse_log(&String::from_utf8_lossy(&out.stdout));
         let g = app.git.generation;
         app.handle_msg(AppMsg::Git(GitMsg::Log { generation: g, skip: 0, filter, result: Ok(rows) }));
@@ -694,8 +693,7 @@ mod tests {
         feed_status(app, 1);
         app.perform(Action::Git(GitAction::TabLog));
         let filter = app.git_panel.log_filter().clone();
-        let out =
-            std::process::Command::new("git").args(crate::git::cli::log_args(0, 100, true, &filter)).current_dir(&root).output().unwrap();
+        let out = crate::git::cli::test_git().args(crate::git::cli::log_args(0, 100, true, &filter)).current_dir(&root).output().unwrap();
         let rows = crate::git::cli::parse_log(&String::from_utf8_lossy(&out.stdout));
         let g = app.git.generation;
         app.handle_msg(AppMsg::Git(GitMsg::Log { generation: g, skip: 0, filter, result: Ok(rows) }));

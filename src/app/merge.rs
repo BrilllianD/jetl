@@ -192,7 +192,7 @@ mod tests {
     use crate::ui::focus::PanelId;
 
     fn git(root: &std::path::Path, args: &[&str]) {
-        let out = std::process::Command::new("git").args(args).current_dir(root).output().unwrap();
+        let out = crate::git::cli::test_git().args(args).current_dir(root).output().unwrap();
         assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
     }
 
