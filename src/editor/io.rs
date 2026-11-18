@@ -136,10 +136,23 @@ impl Editor {
         Some(Dialog::confirm(DialogId::OverwriteExternal(b.id), "File changed on disk", &msg, &["Overwrite", "Reload", "Cancel"]))
     }
 
+    /// Save as UTF-8 / Cancel for tab `i`, whose file was not valid UTF-8
+    /// when it was opened: saving replaces the invalid bytes for good.
+    pub fn lossy_dialog(&self, i: usize) -> Option<Dialog> {
+        let b = self.buffers.get(i)?;
+        let msg = format!(
+            "{} was not valid UTF-8 when it was opened; its invalid bytes were replaced with U+FFFD.\nSave it as UTF-8? The original bytes will be lost.",
+            b.name
+        );
+        Some(Dialog::confirm(DialogId::SaveLossy(b.id), "Not valid UTF-8", &msg, &["Save as UTF-8", "Cancel"]))
+    }
+
     /// Write buffer `i` to disk atomically. Synchronous on purpose: saves are
     /// small and the result must be known before quitting. A file changed
     /// on disk since it was loaded or saved is not written; the user picks
-    /// Overwrite / Reload / Cancel (`DialogId::OverwriteExternal`).
+    /// Overwrite / Reload / Cancel (`DialogId::OverwriteExternal`). A buffer
+    /// decoded with replacement characters asks Save as UTF-8 / Cancel first
+    /// (`DialogId::SaveLossy`, [`Editor::save_lossy`] on confirm).
     pub fn save(&mut self, i: usize, cx: &mut Ctx) -> bool {
         self.save_with(i, cx, false)
     }
@@ -150,8 +163,23 @@ impl Editor {
     /// answers ([`Editor::format_done`]); true then means started.
     /// Only explicit saves format: closing, quitting and switching roots
     /// save through [`Editor::save`] and need the file written at once.
+    /// A lossy buffer asks first, like [`Editor::save`].
     pub fn save_with(&mut self, i: usize, cx: &mut Ctx, format: bool) -> bool {
+        self.save_checked(i, cx, format, true)
+    }
+
+    /// Save buffer `id` after the user confirmed writing it as UTF-8.
+    pub fn save_lossy(&mut self, id: BufferId, cx: &mut Ctx, format: bool) -> bool {
+        let Some(i) = self.index_of_id(id) else { return false };
+        self.save_checked(i, cx, format, false)
+    }
+
+    fn save_checked(&mut self, i: usize, cx: &mut Ctx, format: bool, ask_lossy: bool) -> bool {
         let Some(b) = self.buffers.get(i) else { return false };
+        if ask_lossy && b.lossy && b.dirty() && b.path.is_some() {
+            cx.effects.extend(self.lossy_dialog(i).map(Effect::Dialog));
+            return false;
+        }
         if b.dirty() && disk_conflict(b) {
             cx.effects.extend(self.conflict_dialog(i).map(Effect::Dialog));
             return false;
@@ -301,8 +329,9 @@ impl Editor {
     }
 
     /// Save every dirty buffer that has a file (untitled ones are left to
-    /// Save As). Only the first file changed on disk gets the Overwrite /
-    /// Reload dialog; later ones stay unsaved with a warning.
+    /// Save As). Only the first file changed on disk or not valid UTF-8 gets
+    /// its dialog (Overwrite / Reload, Save as UTF-8); later ones stay unsaved
+    /// with a warning.
     pub fn save_all(&mut self, cx: &mut Ctx) -> bool {
         self.save_all_with(cx, false)
     }
@@ -317,9 +346,16 @@ impl Editor {
             if !b.dirty() || b.path.is_none() || self.is_merge_buffer(b.id) {
                 continue;
             }
-            if disk_conflict(b) {
+            let why = if b.lossy {
+                Some("was not valid UTF-8")
+            } else if disk_conflict(b) {
+                Some("changed on disk")
+            } else {
+                None
+            };
+            if let Some(why) = why {
                 if asked {
-                    cx.notify(Level::Warn, format!("{} changed on disk; not saved", b.name));
+                    cx.notify(Level::Warn, format!("{} {why}; not saved", b.name));
                     ok = false;
                     continue;
                 }
@@ -449,6 +485,7 @@ pub(super) fn disk_conflict(b: &Buffer) -> bool {
 pub(super) fn replace_with_disk_text(b: &mut Buffer, text: String, path: &Path) -> Option<ropey::Rope> {
     b.disk_mtime = buffer::file_mtime(path);
     b.autosave_conflict = false;
+    b.lossy = false;
     // A rope clone is O(1); the worker makes it bytes.
     let before = b.rope.clone();
     let replaced = b.replace_by_lines(&text).then_some(before);
@@ -659,7 +696,8 @@ mod tests {
         effects(|cx| assert!(ed.save(0, cx)));
         assert_eq!(std::fs::read_to_string(&a).unwrap(), "recovered\n");
         assert!(!ed.buffers[0].recovered);
-        let fx = effects(|cx| assert!(ed.save(1, cx)));
+        let id = ed.buffers[1].id;
+        let fx = effects(|cx| assert!(ed.save_lossy(id, cx, false)));
         assert!(
             notes(&fx).contains(&(Level::Warn, "b.txt was not valid UTF-8; saved re-encoded as UTF-8".to_string())),
             "{:?}",
@@ -690,6 +728,47 @@ mod tests {
         std::fs::remove_file(&a).unwrap();
         ed.buffers[0].disk_mtime = Some(UNIX_EPOCH);
         assert_eq!(ed.on_disk_change(&a), DiskChange::None, "a vanished file is not a conflict");
+    }
+
+    #[test]
+    fn save_all_asks_about_the_first_lossy_buffer_only() {
+        let dir = TmpDir::new("save-all-lossy");
+        let (a, b) = (dir.0.join("a.txt"), dir.0.join("b.txt"));
+        let mut ed = Editor::new(&Config::default());
+        for p in [&a, &b] {
+            std::fs::write(p, b"a\xff\n").unwrap();
+            ed.open_text(p.clone(), "a\u{FFFD}\n", true, &Theme::default());
+        }
+        for i in 0..2 {
+            ed.buffers[i].view.set_sel(Selection::point(0));
+            ed.buffers[i].insert("x", TxKind::Typing);
+        }
+        let first = ed.buffers[0].id;
+        let mut ok = true;
+        let fx = effects(|cx| ok = ed.save_all(cx));
+        assert!(!ok);
+        let dialogs: Vec<_> = fx.iter().filter_map(|e| if let Effect::Dialog(d) = e { Some(d.id.clone()) } else { None }).collect();
+        assert_eq!(dialogs, vec![DialogId::SaveLossy(first)]);
+        assert_eq!(notes(&fx), vec![(Level::Warn, "b.txt was not valid UTF-8; not saved".to_string())]);
+        assert_eq!(std::fs::read(&a).unwrap(), b"a\xff\n");
+        assert_eq!(std::fs::read(&b).unwrap(), b"a\xff\n");
+    }
+
+    #[test]
+    fn reload_from_disk_clears_the_lossy_mark() {
+        let dir = TmpDir::new("reload-lossy");
+        let a = dir.0.join("a.txt");
+        std::fs::write(&a, b"a\xff\n").unwrap();
+        let mut ed = Editor::new(&Config::default());
+        ed.open_text(a.clone(), "a\u{FFFD}\n", true, &Theme::default());
+        ed.buffers[0].view.set_sel(Selection::point(0));
+        ed.buffers[0].insert("x", TxKind::Typing);
+        assert!(ed.buffers[0].lossy && ed.buffers[0].dirty());
+        std::fs::write(&a, "ok\n").unwrap();
+        let id = ed.buffers[0].id;
+        effects(|cx| ed.reload_from_disk(id, cx));
+        assert!(!ed.buffers[0].lossy);
+        assert_eq!(ed.buffers[0].text(), "ok\n");
     }
 
     #[test]

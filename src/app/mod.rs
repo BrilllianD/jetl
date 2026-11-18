@@ -2392,6 +2392,59 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Open `l.txt` holding `a\xffb\n` (not valid UTF-8) and type into it.
+    fn open_lossy_dirty(app: &mut App) -> PathBuf {
+        let path = app.workspace.root.join("l.txt");
+        std::fs::write(&path, b"a\xffb\n").unwrap();
+        let generation = app.workspace.generation;
+        app.handle_msg(AppMsg::FileLoaded {
+            generation,
+            path: path.clone(),
+            mtime: crate::editor::buffer::file_mtime(&path),
+            result: Ok(b"a\xffb\n".to_vec()),
+            focus: true,
+            view: None,
+        });
+        assert!(app.editor.buffers[0].lossy);
+        type_text(app, "1");
+        path
+    }
+
+    #[tokio::test]
+    async fn explicit_save_of_a_lossy_file_asks_before_writing() {
+        let (mut app, dir) = test_app("save-lossy");
+        let path = open_lossy_dirty(&mut app);
+        app.perform(Action::Editor(EditorAction::Save));
+        assert_eq!(std::fs::read(&path).unwrap(), b"a\xffb\n", "nothing written before the answer");
+        let d = app.dialog.take().expect("asks first");
+        assert_eq!(d.title, "Not valid UTF-8");
+        assert!(matches!(&d.kind, crate::ui::dialog::DialogKind::Confirm { buttons, .. } if buttons == &["Save as UTF-8", "Cancel"]));
+        app.finish_dialog(d.id, DialogResult::Button(0));
+        let b = &app.editor.buffers[0];
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), b.text());
+        assert!(b.text().contains('\u{FFFD}') && b.text().contains('1'));
+        assert!(!b.dirty() && !b.lossy);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn lossy_save_cancel_and_esc_write_nothing() {
+        let (mut app, dir) = test_app("save-lossy-cancel");
+        let path = open_lossy_dirty(&mut app);
+        app.perform(Action::Editor(EditorAction::Save));
+        let d = app.dialog.take().expect("asks first");
+        assert_eq!(d.id, DialogId::SaveLossy(app.editor.buffers[0].id));
+        app.finish_dialog(d.id, DialogResult::Button(1));
+        assert_eq!(std::fs::read(&path).unwrap(), b"a\xffb\n");
+        assert!(app.editor.buffers[0].dirty() && app.editor.buffers[0].lossy);
+        app.perform(Action::Editor(EditorAction::Save));
+        assert!(app.dialog.is_some());
+        app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(app.dialog.is_none());
+        assert_eq!(std::fs::read(&path).unwrap(), b"a\xffb\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[tokio::test]
     async fn quit_dirty_save_all_quits_only_when_everything_saved() {
         let (mut app, dir) = test_app("quit-dirty");

@@ -193,6 +193,13 @@ impl App {
                 let fx = cx.effects;
                 self.apply_effects(fx);
             }
+            (DialogId::SaveLossy(id), DialogResult::Button(0)) => {
+                let format = self.editor.format.on_save;
+                let mut cx = ctx!(self);
+                self.editor.save_lossy(id, &mut cx, format);
+                let fx = cx.effects;
+                self.apply_effects(fx);
+            }
             (DialogId::OverwriteExternal(id), DialogResult::Button(1)) => {
                 let mut cx = ctx!(self);
                 self.editor.reload_from_disk(id, &mut cx);

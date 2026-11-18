@@ -339,7 +339,8 @@ Autosave writes every modified tab that has a file, silently (errors are
 still shown), and applies `trim_trailing_whitespace` and `final_newline` like
 Ctrl+S. It skips untitled tabs, files that were not valid UTF-8 (saving would
 re-encode them), and files changed on disk since they were opened or last
-saved; Ctrl+S still saves those. After a failed write it waits for the next
+saved; Ctrl+S still saves those; for a file that was not valid UTF-8 it asks
+first (Save as UTF-8 / Cancel). After a failed write it waits for the next
 edit before retrying. `"focus"` needs focus reporting from the terminal; under
 tmux that means `set -g focus-events on`. The default is "focus"; set "off" to
 save only with Ctrl+S.

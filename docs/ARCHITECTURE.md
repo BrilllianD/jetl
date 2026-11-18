@@ -497,7 +497,8 @@ its busy id before the generation check, so the spinner never sticks.
 - Saves are synchronous and atomic (`write_atomic`: temp file beside the
   target, fsync, rename, permissions kept; a symlink is resolved first and
   stays a link). An explicit save of a file changed on disk asks
-  first (`DialogId::OverwriteExternal`); autosave skips it. The exception is
+  first (`DialogId::OverwriteExternal`); autosave skips it. So does an explicit save of a buffer decoded with
+  replacement characters (`DialogId::SaveLossy`, `Editor::save_lossy` on confirm). The exception is
   an explicit save (`editor.save`, `editor.save_all`) with `[format]
   on_save` and a formatter for the language: the cleanup runs, the
   formatter runs off the main thread, and `Editor::format_done` writes when
