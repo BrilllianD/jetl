@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- An unwrapped line made of letters with several combining marks is drawn to the right edge of the editor; before, its drawing stopped short once the visible part held more characters than the width plus 256 (yman 511).
 - Left and Right (and Shift+Left/Right) move the caret over a whole character cluster such as a letter with combining accents or an emoji sequence, so the caret no longer stops inside one (yman 511).
 - Sort Lines and Reverse Lines keep each line's own line break in a file with mixed line endings; before, every reordered line took the file's main line ending (yman 511).
 - Move Line Up and Down keep each line's own line break in a file with mixed line endings, and the caret stays on the moved line; before, every moved line took the file's main line ending and the caret could land on the wrong line or at the end of the file (yman 511).

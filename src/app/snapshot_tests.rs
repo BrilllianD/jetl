@@ -128,6 +128,17 @@ async fn editor_split_right() {
 }
 
 #[tokio::test]
+async fn editor_unwrapped_combining_marks() {
+    let mut fx = stable_app("unwrapped-combining");
+    let app = &mut fx.app;
+    let text = "e\u{301}\u{302}\u{303}\u{304}".repeat(100) + "\nend\n";
+    load(app, "marks.log", &text);
+    let term = draw_editor(app, 80, 4);
+    let marks = editor_marks(&app.theme);
+    assert_snapshot!("editor_unwrapped_combining_marks", snapshot(&term, &marks, None));
+}
+
+#[tokio::test]
 async fn editor_patch_tab() {
     let mut fx = stable_app("patch-tab");
     let app = &mut fx.app;

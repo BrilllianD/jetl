@@ -238,16 +238,23 @@ pub fn row_geom(rope: &Rope, rows: &Rows, row: Row) -> RowGeom {
     }
 }
 
+/// Chars an unwrapped row walk may take per cell of its width: a line of
+/// clusters up to this long still reaches the right edge.
+const UNWRAPPED_CHARS_PER_CELL: usize = 32;
+
 /// [`layout_line_inlays`] for one screen row: the callback also gets each
-/// cell's row x. Without wrap the row is the whole line, walked up to about
-/// `cols` cells.
+/// cell's row x. Without wrap the row is the whole line, walked up to at least
+/// `cols` cells (at most `UNWRAPPED_CHARS_PER_CELL` chars per cell).
 pub fn layout_row(rope: &Rope, rows: &Rows, row: Row, tab_width: usize, cols: usize, f: &mut dyn FnMut(&str, Cell, usize) -> bool) {
     if rows.is_filler(row) {
         return;
     }
     let g = row_geom(rope, rows, row);
-    let max_chars =
-        if rows.wraps() && row.line < rope.len_lines() { g.end - rope.line_to_char(row.line) } else { cols.saturating_add(256) };
+    let max_chars = if rows.wraps() && row.line < rope.len_lines() {
+        g.end - rope.line_to_char(row.line)
+    } else {
+        cols.saturating_mul(UNWRAPPED_CHARS_PER_CELL).saturating_add(256)
+    };
     layout_line_inlays(rope, row.line, tab_width, max_chars, rows.inlays_on(rope, row.line), rows.value_on(row.line), &mut |s, c| {
         if c.char_idx < g.start {
             return true;
@@ -2075,6 +2082,39 @@ mod tests {
                 assert_eq!(text_col_at(&rope, &with, line, x, 4), x);
             }
         }
+    }
+
+    fn unwrapped_reach(text: &str) -> usize {
+        let rope = Rope::from_str(text);
+        let folds = Folds::default();
+        let rows = Rows::new(&folds, rope.len_lines());
+        let mut reach = 0;
+        layout_row(&rope, &rows, Row::line(0), 4, 80, &mut |_, c, rx| {
+            reach = reach.max(rx + c.width);
+            true
+        });
+        reach
+    }
+
+    #[test]
+    fn unwrapped_row_reaches_the_edge_through_combining_marks() {
+        let reach = unwrapped_reach(&("e\u{301}\u{302}\u{303}\u{304}".repeat(100) + "\n"));
+        assert!(reach >= 80, "reach {reach} stops short of 80 cells");
+    }
+
+    #[test]
+    fn unwrapped_row_walk_of_plain_text_is_unchanged() {
+        let rope = Rope::from_str(&("a".repeat(500) + "\n"));
+        let folds = Folds::default();
+        let rows = Rows::new(&folds, rope.len_lines());
+        let (mut reach, mut next) = (0, 0);
+        layout_row(&rope, &rows, Row::line(0), 4, 80, &mut |_, c, rx| {
+            assert_eq!((c.col, rx, c.char_idx, c.width), (next, next, next, 1));
+            next += 1;
+            reach = reach.max(rx + c.width);
+            true
+        });
+        assert!(reach >= 80, "reach {reach}");
     }
 
     #[test]

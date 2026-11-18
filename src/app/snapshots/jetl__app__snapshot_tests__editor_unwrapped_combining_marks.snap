@@ -1,0 +1,11 @@
+---
+source: src/app/snapshot_tests.rs
+expression: "snapshot(&term, &marks, None)"
+---
+80x4 cursor=(7,1)
+00   marks.log ×
+01   1    é̂̃̄é̂̃̄é̂̃̄é̂̃̄é̂̃̄é̂̃̄é̂̃̄é̂̃̄é̂̃̄é̂̃̄é̂̃̄é̂̃̄é̂̃̄é̂̃̄é̂̃̄é̂̃̄é̂̃̄é̂̃̄é̂̃̄é̂̃̄é̂̃̄é̂̃̄é̂̃̄é̂̃̄é̂̃̄é̂̃̄é̂̃̄é̂̃̄é̂̃̄é̂̃̄é̂̃̄é̂̃̄é̂̃̄é̂̃̄é̂̃̄é̂̃̄é̂̃̄é̂̃̄é̂̃̄é̂̃̄é̂̃̄é̂̃̄é̂̃̄é̂̃̄é̂̃̄é̂̃̄é̂̃̄é̂̃̄é̂̃̄é̂̃̄é̂̃̄é̂̃̄é̂̃̄é̂̃̄é̂̃̄é̂̃̄é̂̃̄é̂̃̄é̂̃̄é̂̃̄é̂̃̄é̂̃̄é̂̃̄é̂̃̄é̂̃̄é̂̃̄é̂̃̄é̂̃̄é̂̃̄é̂̃̄é̂̃̄é̂̃̄é̂̃̄
+02   2    end
+03   3
+-- marks: C=caret S=selection F=fold O=occurrence
+01        OOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOO
