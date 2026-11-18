@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - A file open on both branches takes the incoming branch's bookmarks (lines, numbers, letters and groups) when the branch changes, with the incoming text loaded first; before, the tab kept the outgoing branch's bookmarks. A tab with unsaved edits keeps its own (yman 495).
 - The connect wait of a `client-addr` adapter and of the `listen` and child-session dials is 8 s, leaving `initialize` (10 s from the start) 2 s to answer, so an adapter that binds late gets the connect toast (`did not accept a connection ... within 8s`) and not `initialize timed out` (yman 498).
-- Saving a file through a symbolic link (an editor save, Replace in Files, a language server's edit of a closed file and jetl's own state files) writes the file the link points to, created when the link is dangling, and leaves the link in place; before, the save replaced the link with a regular file and the target kept its old text (yman 504).
+- Saving a file through a symbolic link (an editor save, a language server's edit of a closed file and jetl's own state files) writes the file the link points to, created when the link is dangling, and leaves the link in place; before, the save replaced the link with a regular file and the target kept its old text (yman 504).
 - Local history's prune no longer deletes snapshots it cannot account for: an index file with a torn line keeps the snapshots of its other lines, and an index folder or file that cannot be read stops the prune before it deletes anything (yman 506).
 
 ## [0.13.0] - 2026-11-18
