@@ -421,7 +421,9 @@ impl Snippet<'_> {
             return self.literal(at);
         }
         if self.depth >= SNIPPET_DEPTH {
-            return self.literal(at);
+            // Not remembered: the same `$` may parse at a shallower depth
+            // once the enclosing placeholders rewind.
+            return self.rewind(at);
         }
         self.i += 1;
         if let Some(n) = self.number() {
@@ -708,6 +710,11 @@ impl Snippet<'_> {
     /// put a plain `$` and go on after it.
     fn literal(&mut self, mark: Mark) {
         self.failed[mark.at] = true;
+        self.rewind(mark);
+    }
+
+    /// `literal` without the memo.
+    fn rewind(&mut self, mark: Mark) {
         self.out.truncate(mark.len);
         self.n = mark.n;
         self.stops.truncate(mark.stops);
@@ -1082,6 +1089,17 @@ mod tests {
             assert!(stops.is_empty());
             assert!(start.elapsed() < std::time::Duration::from_secs(1), "{:?}", start.elapsed());
         }
+    }
+
+    #[test]
+    fn snippet_parse_bounded_depth_rejection_is_not_remembered() {
+        let s = "${1:".repeat(64) + "${2:x}";
+        assert_eq!(stops_of(&s), ("${1:".repeat(64) + "x", vec![(2, 256..257)]));
+        // Hostile input for the unmemoized branch: must still finish.
+        let s = "${1:".repeat(20_000) + "${2:x}";
+        let (t, stops) = parse_snippet(&s);
+        assert_eq!(t, "${1:".repeat(20_000) + "x");
+        assert_eq!(stops.len(), 1);
     }
 
     #[test]

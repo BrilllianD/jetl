@@ -147,7 +147,10 @@ pub fn encode_mouse(
 /// Pasted text: line breaks become CR, as a terminal sends Enter, and the
 /// text is wrapped in bracketed paste markers when the program enabled
 /// them, with every ESC and 8-bit CSI removed from the text so no end marker
-/// can form inside it.
+/// can form inside it. Removing U+009B is defensive: the end marker needs
+/// byte 0x1b, which UTF-8 produces only for U+001B, and byte 0x9b still occurs
+/// as a continuation byte of other characters, which a UTF-8 terminal never
+/// reads as C1 CSI.
 pub fn encode_paste(text: &str, bracketed: bool) -> Vec<u8> {
     let text = text.replace("\r\n", "\r").replace('\n', "\r");
     if bracketed {
