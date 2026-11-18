@@ -1063,7 +1063,7 @@ the same way (a plain remove needs no snapshot: git refuses it while any
 file is changed or untracked), a reload from disk stores the tab's text,
 Overwrite in the changed-on-disk dialog and Save As over a file store the
 file on disk, and Delete in the Project tree stores the file, or the files
-under a folder that the tree would show (at most 500). A snapshot equal to
+under a folder (at most 500): first those the tree shows, then git-ignored files in those folders (`.env`, local configs), then files inside ignored folders such as `target/`, these only up to 8 times `max_file_kb` in total. A snapshot equal to
 the file's last one is not stored again, and identical contents are stored
 once for all files. Autosaves are merged so the list stays readable: an
 autosave replaces the file's last snapshot when that is an autosave too and

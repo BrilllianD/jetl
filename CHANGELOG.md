@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The connect wait of a `client-addr` adapter and of the `listen` and child-session dials is 8 s, leaving `initialize` (10 s from the start) 2 s to answer, so an adapter that binds late gets the connect toast (`did not accept a connection ... within 8s`) and not `initialize timed out` (yman 498).
 - Saving a file through a symbolic link (an editor save, a language server's edit of a closed file and jetl's own state files) writes the file the link points to, created when the link is dangling, and leaves the link in place; before, the save replaced the link with a regular file and the target kept its old text (yman 504).
 - Local history's prune no longer deletes snapshots it cannot account for: an index file with a torn line keeps the snapshots of its other lines, and an index folder or file that cannot be read stops the prune before it deletes anything (yman 506).
+- Deleting a folder in the Project tree snapshots its git-ignored files too (`.env`, local configs), after the files the tree shows; files inside ignored folders such as `target/` or `node_modules/` come last and take at most 8 times `max_file_kb` in total, so they cannot crowd out the rest (yman 506).
 
 ## [0.13.0] - 2026-11-18
 

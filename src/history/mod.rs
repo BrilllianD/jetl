@@ -49,6 +49,10 @@ pub const ACK_TIMEOUT: Duration = Duration::from_secs(10);
 /// one tree delete.
 pub const MAX_FILES: usize = 500;
 
+/// Before a folder delete, files inside git-ignored folders are snapshotted
+/// only while their bytes in total stay within this many times `max_file_kb`.
+pub const IGNORED_DIR_BUDGET: u64 = 8;
+
 /// Any `snapshot_unsaved_secs` under this counts as this many seconds.
 pub const MIN_UNSAVED_SECS: u64 = 10;
 
@@ -329,8 +333,8 @@ impl Handle {
         self.send(Job::BeforeGit { root: root.to_path_buf(), label: label.to_string(), at: now_ms(), done }).then_some(Ack(ack))
     }
 
-    /// Snapshot `path` (a file, or the files under a directory that the
-    /// tree would show) before it is deleted.
+    /// Snapshot `path` (a file, or the files under a directory: those the
+    /// tree shows first, then git-ignored ones) before it is deleted.
     pub fn before_delete(&self, path: &Path) -> Option<Ack> {
         if !self.enabled() {
             return None;
@@ -698,14 +702,58 @@ impl Worker {
             }
             return;
         }
-        let files = crate::files::walk::builder(path, true, false)
-            .build()
-            .flatten()
-            .filter(|e| e.file_type().is_some_and(|t| t.is_file()))
-            .take(MAX_FILES);
-        for e in files {
+        use std::collections::HashSet;
+        let is_file = |e: &ignore::DirEntry| e.file_type().is_some_and(|t| t.is_file());
+        let mut taken: HashSet<PathBuf> = HashSet::new();
+        let mut dirs: HashSet<PathBuf> = HashSet::new();
+        // Tier 1: the files the tree shows.
+        for e in crate::files::walk::builder(path, true, false).build().flatten() {
+            if e.file_type().is_some_and(|t| t.is_dir()) {
+                dirs.insert(e.path().to_path_buf());
+            } else if is_file(&e) {
+                if let Some(bytes) = Self::read_file(e.path(), s) {
+                    self.record(e.path(), &bytes, Kind::BeforeDelete, None, at, s);
+                }
+                taken.insert(e.path().to_path_buf());
+                if taken.len() >= MAX_FILES {
+                    return;
+                }
+            }
+        }
+        // Tier 2: git-ignored files in the folders the tree shows.
+        let mut wb = crate::files::walk::builder(path, true, true);
+        wb.filter_entry(move |e| {
+            e.file_name() != ".git" && (e.depth() == 0 || !e.file_type().is_some_and(|t| t.is_dir()) || dirs.contains(e.path()))
+        });
+        for e in wb.build().flatten().filter(is_file) {
+            if taken.contains(e.path()) {
+                continue;
+            }
             if let Some(bytes) = Self::read_file(e.path(), s) {
                 self.record(e.path(), &bytes, Kind::BeforeDelete, None, at, s);
+            }
+            taken.insert(e.path().to_path_buf());
+            if taken.len() >= MAX_FILES {
+                return;
+            }
+        }
+        // Tier 3: files inside ignored folders, within a byte budget.
+        let budget = IGNORED_DIR_BUDGET.saturating_mul(s.max_file_bytes());
+        let mut used = 0u64;
+        for e in crate::files::walk::builder(path, true, true).build().flatten().filter(is_file) {
+            if taken.contains(e.path()) {
+                continue;
+            }
+            if let Some(bytes) = Self::read_file(e.path(), s) {
+                used = used.saturating_add(bytes.len() as u64);
+                if used > budget {
+                    return;
+                }
+                self.record(e.path(), &bytes, Kind::BeforeDelete, None, at, s);
+            }
+            taken.insert(e.path().to_path_buf());
+            if taken.len() >= MAX_FILES {
+                return;
             }
         }
     }
@@ -872,6 +920,59 @@ mod tests {
         assert_eq!(store::list(&hist, &d.join("x.txt"))[0].label(), "Before delete");
         assert_eq!(store::list(&hist, &d.join("sub/y.txt")).len(), 1);
         assert!(store::list(&hist, &d.join("bin")).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn ignoring_repo(dir: &Path) -> PathBuf {
+        let root = dir.join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        git2::Repository::init(&root).unwrap();
+        std::fs::write(root.join(".gitignore"), "*.env\nlocal.toml\ntarget/\n").unwrap();
+        root
+    }
+
+    #[test]
+    fn before_delete_takes_ignored_files_after_shown_ones() {
+        let dir = temp("delete-ignored");
+        let d = ignoring_repo(&dir).join("d");
+        std::fs::create_dir_all(d.join("conf")).unwrap();
+        std::fs::create_dir_all(d.join("target")).unwrap();
+        std::fs::write(d.join("x.txt"), "x").unwrap();
+        std::fs::write(d.join("a.env"), "SECRET=1\n").unwrap();
+        std::fs::write(d.join("conf/local.toml"), "k = 1\n").unwrap();
+        for i in 0..MAX_FILES + 10 {
+            std::fs::write(d.join(format!("target/f{i}.txt")), format!("{i}\n")).unwrap();
+        }
+        let (h, _rx) = handle(&dir);
+        h.before_delete(&d).expect("an ack").wait();
+        let hist = h.dir().to_path_buf();
+        let env = store::list(&hist, &d.join("a.env"));
+        assert_eq!(env.len(), 1);
+        assert_eq!(env[0].label(), "Before delete");
+        assert_eq!(store::list(&hist, &d.join("conf/local.toml")).len(), 1);
+        assert_eq!(store::list(&hist, &d.join("x.txt")).len(), 1);
+        let in_target = (0..MAX_FILES + 10).filter(|i| !store::list(&hist, &d.join(format!("target/f{i}.txt"))).is_empty()).count();
+        assert_eq!(in_target, MAX_FILES - 3);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn files_in_ignored_folders_stop_at_their_byte_budget() {
+        let dir = temp("delete-budget");
+        let d = ignoring_repo(&dir).join("d");
+        std::fs::create_dir_all(d.join("target")).unwrap();
+        std::fs::write(d.join("x.txt"), "x").unwrap();
+        for i in 0..20 {
+            std::fs::write(d.join(format!("target/f{i:02}.txt")), format!("{i:02}").repeat(500)).unwrap();
+        }
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let h = Handle::spawn(dir.join("history"), LocalHistoryConfig { max_file_kb: 1, ..Default::default() }, tx);
+        h.before_delete(&d).expect("an ack").wait();
+        let hist = h.dir().to_path_buf();
+        assert_eq!(store::list(&hist, &d.join("x.txt")).len(), 1);
+        let taken = (0..20).filter(|i| !store::list(&hist, &d.join(format!("target/f{i:02}.txt"))).is_empty()).count();
+        // `IGNORED_DIR_BUDGET` (8) x 1024 bytes holds eight 1000-byte files, not nine.
+        assert_eq!(taken, 8);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
