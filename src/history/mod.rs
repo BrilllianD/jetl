@@ -694,6 +694,30 @@ impl Worker {
         }
     }
 
+    /// Snapshots one file of a deleted folder and marks it taken. `byte_budget` is
+    /// `(used, limit)`: the file's bytes count toward `used` and past `limit` it is not
+    /// recorded. Returns false once the walk must stop (budget spent or `MAX_FILES` reached).
+    fn snap(
+        &self,
+        path: &Path,
+        taken: &mut std::collections::HashSet<PathBuf>,
+        byte_budget: Option<(&mut u64, u64)>,
+        at: u64,
+        s: &LocalHistoryConfig,
+    ) -> bool {
+        if let Some(bytes) = Self::read_file(path, s) {
+            if let Some((used, limit)) = byte_budget {
+                *used = used.saturating_add(bytes.len() as u64);
+                if *used > limit {
+                    return false;
+                }
+            }
+            self.record(path, &bytes, Kind::BeforeDelete, None, at, s);
+        }
+        taken.insert(path.to_path_buf());
+        taken.len() < MAX_FILES
+    }
+
     fn before_delete(&self, path: &Path, at: u64, s: &LocalHistoryConfig) {
         let Ok(meta) = std::fs::symlink_metadata(path) else { return };
         if !meta.is_dir() {
@@ -710,14 +734,8 @@ impl Worker {
         for e in crate::files::walk::builder(path, true, false).build().flatten() {
             if e.file_type().is_some_and(|t| t.is_dir()) {
                 dirs.insert(e.path().to_path_buf());
-            } else if is_file(&e) {
-                if let Some(bytes) = Self::read_file(e.path(), s) {
-                    self.record(e.path(), &bytes, Kind::BeforeDelete, None, at, s);
-                }
-                taken.insert(e.path().to_path_buf());
-                if taken.len() >= MAX_FILES {
-                    return;
-                }
+            } else if is_file(&e) && !self.snap(e.path(), &mut taken, None, at, s) {
+                return;
             }
         }
         // Tier 2: git-ignored files in the folders the tree shows.
@@ -729,11 +747,7 @@ impl Worker {
             if taken.contains(e.path()) {
                 continue;
             }
-            if let Some(bytes) = Self::read_file(e.path(), s) {
-                self.record(e.path(), &bytes, Kind::BeforeDelete, None, at, s);
-            }
-            taken.insert(e.path().to_path_buf());
-            if taken.len() >= MAX_FILES {
+            if !self.snap(e.path(), &mut taken, None, at, s) {
                 return;
             }
         }
@@ -744,15 +758,7 @@ impl Worker {
             if taken.contains(e.path()) {
                 continue;
             }
-            if let Some(bytes) = Self::read_file(e.path(), s) {
-                used = used.saturating_add(bytes.len() as u64);
-                if used > budget {
-                    return;
-                }
-                self.record(e.path(), &bytes, Kind::BeforeDelete, None, at, s);
-            }
-            taken.insert(e.path().to_path_buf());
-            if taken.len() >= MAX_FILES {
+            if !self.snap(e.path(), &mut taken, Some((&mut used, budget)), at, s) {
                 return;
             }
         }
