@@ -283,6 +283,24 @@ mod tests {
     }
 
     #[test]
+    fn a_missing_file_gives_no_notice_and_no_aside_entry() {
+        let dir = std::env::temp_dir().join(format!("jetl-test-recent-missing-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let file = dir.join("state/recent_projects.json");
+        let a = dir.join("a");
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        assert!(!file.exists());
+        let (_, _, notice) = update(&file, Some(&a), 1);
+        assert!(notice.is_none(), "{notice:?}");
+        let names: Vec<String> =
+            std::fs::read_dir(file.parent().unwrap()).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        assert!(names.iter().all(|n| !n.contains(".bad-")), "{names:?}");
+        assert_eq!(load(&file).into_iter().map(|p| p.root).collect::<Vec<_>>(), std::slice::from_ref(&a));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_save_never_writes_into_another_writers_temp_file() {
         let dir = std::env::temp_dir().join(format!("jetl-test-recent-shared-tmp-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);

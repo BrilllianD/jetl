@@ -2600,7 +2600,15 @@ pub(crate) mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
+            // Restores the mode on every exit, a panic in the asserts below included.
+            struct Restore(PathBuf);
+            impl Drop for Restore {
+                fn drop(&mut self) {
+                    let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
+                }
+            }
             let state = file.parent().unwrap().to_path_buf();
+            let _restore = Restore(state.clone());
             std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o555)).unwrap();
             let probe = state.join("probe");
             if std::fs::File::create(&probe).is_ok() {
@@ -2609,13 +2617,11 @@ pub(crate) mod tests {
                 shift_delete(&mut app);
                 assert_eq!(app.palette.as_ref().map(|p| p.rows_selected().0), Some(0));
                 handle_next(&mut app, recent).await;
-                std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o755)).unwrap();
                 let n = app.notifications.last().expect("a warning");
                 assert!(n.level == Level::Warn && n.text.contains("recent projects"), "{}", n.text);
                 assert_eq!(on_disk(), [root.clone(), c.clone()]);
                 assert_eq!(app.palette.as_ref().map(|p| p.rows_selected().0), Some(1));
             }
-            std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
 
         // Other sources still delete forward in the query.
