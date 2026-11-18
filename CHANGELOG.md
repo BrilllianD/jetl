@@ -27,6 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Regex `^` and `$` in the find bar and in Find in Files match at the start and end of every line (`\n`, `\r\n` or a lone `\r`), and `.` no longer matches a `\r`; before, `^` and `$` matched only at the start and end of the whole file (yman 512).
 - Replace and Replace All on a read-only tab (Find results, a preview, a patch or diff) say `Replace needs a writable editor` and change nothing; before, Replace All reported `Replaced N occurrences` although no text changed (yman 512).
 - A context menu left open while the terminal shrinks below its anchor is drawn inside the smaller window; before, jetl panicked (`index outside of buffer`) on the next frame, and a menu anchored past the right edge was drawn off-screen (yman 510).
+- A snippet with many unclosed placeholders (`${1:` repeated, from a language server's completion or a snippet file) no longer freezes jetl: each unclosed placeholder is rejected once, and a `${` nested 64 deep is inserted as plain text (yman 510).
 
 ## [0.13.0] - 2026-11-18
 

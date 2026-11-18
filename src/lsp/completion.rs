@@ -283,10 +283,24 @@ pub fn parse_snippet(s: &str) -> (String, Vec<Tabstop>) {
 /// A variable transform `${name/re/fmt/opts}` inserts the value rewritten by
 /// the regex and format as in VS Code (options `g`, `i`, `m`, `s`).
 pub fn parse_snippet_with(s: &str, vars: &dyn Fn(&str) -> Option<String>, indent: &str) -> (String, Vec<Tabstop>) {
-    let mut p = Snippet { c: s.chars().collect(), i: 0, out: String::new(), n: 0, stops: Vec::new(), open: Vec::new(), vars, indent };
+    let mut p = Snippet {
+        c: s.chars().collect(),
+        i: 0,
+        out: String::new(),
+        n: 0,
+        stops: Vec::new(),
+        open: Vec::new(),
+        vars,
+        indent,
+        failed: vec![false; s.chars().count()],
+        depth: 0,
+    };
     p.body(false);
     (p.out, p.stops)
 }
+
+/// Placeholder bodies (`${n:`, `${name:`) open at once; a `${` beyond this is literal text.
+const SNIPPET_DEPTH: usize = 64;
 
 struct Snippet<'a> {
     c: Vec<char>,
@@ -299,6 +313,10 @@ struct Snippet<'a> {
     open: Vec<usize>,
     vars: &'a dyn Fn(&str) -> Option<String>,
     indent: &'a str,
+    /// One per char of `c`: the `$` at that index is literal text.
+    failed: Vec<bool>,
+    /// Placeholder bodies open.
+    depth: usize,
 }
 
 impl Snippet<'_> {
@@ -382,6 +400,11 @@ impl Snippet<'_> {
     /// `$1`, `$name`, `${1}`, `${1:text}`, `${1|a,b|}`, `${name}`,
     /// `${name:default}`, `${name/re/fmt/}`; anything else is a plain `$`.
     fn dollar(&mut self) {
+        if self.failed[self.i] {
+            self.i += 1;
+            self.push('$');
+            return;
+        }
         let at = Mark { at: self.i, len: self.out.len(), n: self.n, stops: self.stops.len(), open: self.open.len() };
         self.i += 1;
         if let Some(n) = self.number() {
@@ -397,6 +420,9 @@ impl Snippet<'_> {
         if self.peek() != Some('{') {
             return self.literal(at);
         }
+        if self.depth >= SNIPPET_DEPTH {
+            return self.literal(at);
+        }
         self.i += 1;
         if let Some(n) = self.number() {
             match self.peek() {
@@ -408,10 +434,12 @@ impl Snippet<'_> {
                     self.i += 1;
                     let k = self.tabstop(n);
                     self.open.push(k);
+                    self.depth += 1;
                     self.body(true);
+                    self.depth -= 1;
                     self.open.pop();
                     if self.peek() != Some('}') {
-                        return self.literal(at);
+                        return self.unclosed(at);
                     }
                     self.i += 1;
                     self.stops[k].range.end = self.n;
@@ -438,9 +466,11 @@ impl Snippet<'_> {
                 Some(':') => {
                     self.i += 1;
                     let mark = Mark { at: self.i, len: self.out.len(), n: self.n, stops: self.stops.len(), open: self.open.len() };
+                    self.depth += 1;
                     self.body(true);
+                    self.depth -= 1;
                     if self.peek() != Some('}') {
-                        return self.literal(at);
+                        return self.unclosed(at);
                     }
                     self.i += 1;
                     if let Some(v) = self.lookup(&name) {
@@ -664,9 +694,20 @@ impl Snippet<'_> {
         false
     }
 
+    /// A `${n:` or `${name:` whose body ran to the end of the text. Every
+    /// placeholder around it runs to the end too, so only the outermost
+    /// rewinds; the inner ones leave `i` at the end for their parent.
+    fn unclosed(&mut self, at: Mark) {
+        self.failed[at.at] = true;
+        if self.depth == 0 {
+            self.literal(at);
+        }
+    }
+
     /// Not snippet syntax after all: undo what the `$` at `mark` emitted,
     /// put a plain `$` and go on after it.
     fn literal(&mut self, mark: Mark) {
+        self.failed[mark.at] = true;
         self.out.truncate(mark.len);
         self.n = mark.n;
         self.stops.truncate(mark.stops);
@@ -1030,6 +1071,37 @@ mod tests {
     fn stops_of(s: &str) -> (String, Vec<(u32, std::ops::Range<usize>)>) {
         let (t, stops) = parse_snippet(s);
         (t, stops.into_iter().map(|s| (s.n, s.range)).collect())
+    }
+
+    #[test]
+    fn snippet_parse_bounded_unclosed_placeholders_are_linear() {
+        for s in ["${1:".repeat(40), "${a:".repeat(40), "${1:".repeat(20_000)] {
+            let start = std::time::Instant::now();
+            let (t, stops) = parse_snippet(&s);
+            assert_eq!(t, s);
+            assert!(stops.is_empty());
+            assert!(start.elapsed() < std::time::Duration::from_secs(1), "{:?}", start.elapsed());
+        }
+    }
+
+    #[test]
+    fn snippet_parse_bounded_nesting_stops_at_64() {
+        let s = "${1:".repeat(200) + "x" + &"}".repeat(200);
+        let (t, stops) = parse_snippet(&s);
+        assert_eq!(t, "${1:".repeat(136) + "x" + &"}".repeat(136));
+        assert_eq!(stops.len(), 64);
+        assert_eq!(stops[0], stop(1, 0..545, None));
+        assert_eq!(stops[63], stop(1, 0..545, Some(62)));
+    }
+
+    #[test]
+    fn snippet_parse_bounded_malformed_text_stays_literal() {
+        assert_eq!(stops_of("${1:a"), ("${1:a".into(), vec![]));
+        assert_eq!(parse_snippet("${1:${2:b}"), ("${1:b".into(), vec![stop(2, 4..5, None)]));
+        assert_eq!(parse_snippet("${1:${2:${3:x}"), ("${1:${2:x".into(), vec![stop(3, 8..9, None)]));
+        assert_eq!(parse_snippet("${a:${1:b}"), ("${a:b".into(), vec![stop(1, 4..5, None)]));
+        assert_eq!(stops_of("${1|a,b}x"), ("${1|a,b}x".into(), vec![]));
+        assert_eq!(parse_snippet("${1:x${2|a}b}"), ("x${2|ab}".into(), vec![stop(1, 0..6, None)]));
     }
 
     #[test]
