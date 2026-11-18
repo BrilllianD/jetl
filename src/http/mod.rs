@@ -248,7 +248,8 @@ pub fn substitute(req: &HttpRequest, vars: &BTreeMap<String, String>) -> Result<
     })
 }
 
-/// curl's arguments for `req`; the caller writes the body to `body_file`.
+/// curl's arguments for `req`; the caller writes the body to `body_file` and `header_text`
+/// to curl's stdin.
 pub fn curl_argv(req: &HttpRequest, body_file: Option<&Path>) -> Vec<String> {
     // -q must come first: curl then skips ~/.curlrc.
     let mut argv: Vec<String> = ["curl", "-q", "-sS", "-i", "--max-time"].map(String::from).into();
@@ -260,10 +261,11 @@ pub fn curl_argv(req: &HttpRequest, body_file: Option<&Path>) -> Vec<String> {
         argv.push("-X".into());
         argv.push(req.method.clone());
     }
-    for (n, v) in &req.headers {
+    if !req.headers.is_empty() {
+        // curl reads the header lines from stdin (`header_text`), so no header value shows in
+        // the argv. The body never comes from stdin, so `@-` has one reader.
         argv.push("-H".into());
-        // `Name;` is curl's form for sending an empty header.
-        argv.push(if v.is_empty() { format!("{n};") } else { format!("{n}: {v}") });
+        argv.push("@-".into());
     }
     if let Some(p) = body_file {
         argv.push("--data-binary".into());
@@ -496,7 +498,7 @@ mod tests {
         let mut r = req("GET", "http://x/y");
         r.headers = vec![("A".into(), "1".into())];
         let want: Vec<String> =
-            ["curl", "-q", "-sS", "-i", "--max-time", "30", "-X", "GET", "-H", "A: 1", "--url", "http://x/y"].map(String::from).to_vec();
+            ["curl", "-q", "-sS", "-i", "--max-time", "30", "-X", "GET", "-H", "@-", "--url", "http://x/y"].map(String::from).to_vec();
         assert_eq!(curl_argv(&r, None), want);
     }
 
@@ -505,14 +507,6 @@ mod tests {
         let r = req("HEAD", "http://x/y");
         let want: Vec<String> = ["curl", "-q", "-sS", "-i", "--max-time", "30", "--head", "--url", "http://x/y"].map(String::from).to_vec();
         assert_eq!(curl_argv(&r, None), want);
-    }
-
-    #[test]
-    fn curl_argv_empty_header_value_uses_the_semicolon_form() {
-        let mut r = req("GET", "http://x/y");
-        r.headers = vec![("X-Empty".into(), "".into()), ("A".into(), "1".into())];
-        let got = curl_argv(&r, None);
-        assert_eq!(got[got.len() - 6..], ["-H", "X-Empty;", "-H", "A: 1", "--url", "http://x/y"].map(String::from));
     }
 
     #[test]
@@ -556,6 +550,30 @@ mod tests {
             ["--url", "-K/tmp/x"].map(String::from),
             "the URL must follow --url so curl never reads it as an option: {got:?}"
         );
+    }
+
+    #[test]
+    fn curl_argv_keeps_header_values_out_of_the_argv() {
+        let mut r = req("GET", "http://x/y");
+        r.headers = vec![("Authorization".into(), "Bearer s3cret".into())];
+        let got = curl_argv(&r, None);
+        assert!(got.iter().all(|w| !w.contains("s3cret")), "a header value is in the argv: {got:?}");
+        assert!(got.iter().all(|w| !w.contains("Authorization")), "a header name is in the argv: {got:?}");
+        let want: Vec<String> =
+            ["curl", "-q", "-sS", "-i", "--max-time", "30", "-X", "GET", "-H", "@-", "--url", "http://x/y"].map(String::from).to_vec();
+        assert_eq!(got, want);
+    }
+
+    #[test]
+    fn curl_argv_reads_only_headers_from_stdin() {
+        let mut r = req("POST", "http://x/y");
+        r.headers = vec![("A".into(), "1".into()), ("B".into(), "2".into())];
+        let got = curl_argv(&r, Some(Path::new("/tmp/jetl-test.body")));
+        let at: Vec<usize> = got.iter().enumerate().filter(|(_, w)| *w == "@-").map(|(i, _)| i).collect();
+        assert_eq!(at.len(), 1, "only the header lines may come from stdin: {got:?}");
+        assert_eq!(got[at[0] - 1], "-H", "only the header lines may come from stdin: {got:?}");
+        let d = got.iter().position(|w| w == "--data-binary").unwrap();
+        assert_eq!(got[d + 1], "@/tmp/jetl-test.body", "only the header lines may come from stdin: {got:?}");
     }
 
     #[test]

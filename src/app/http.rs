@@ -1,7 +1,8 @@
 //! Send HTTP Request at Caret (`run.http_request_at_caret`): the request at
 //! the caret of a `.http` / `.rest` buffer runs with `curl` through the Run
-//! window. The typed text is sent, saved or not. The body goes to a temp
-//! file kept in `App::http_body`, so Rerun finds it again.
+//! window. The typed text is sent, saved or not. The headers go to curl's
+//! stdin (`-H @-`), so no header value shows in the process list. The body
+//! goes to a temp file kept in `App::http_body`, so Rerun finds it again.
 
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -22,15 +23,16 @@ impl App {
     /// `run.http_request_at_caret`: send the request at the caret of the active `.http` file.
     pub(super) fn http_request_at_caret(&mut self) {
         match self.http_request_task(crate::util::fs::which) {
-            Ok(task) => self.run_task(task),
+            Ok((task, input)) => self.run_task_with_input(task, input),
             Err(e) => self.notify(Level::Info, e),
         }
     }
 
     /// The task that sends the request at the caret. `which` finds curl; it
-    /// is a parameter so tests need no `PATH` change. Writes the body file
-    /// only when everything else is fine.
-    pub(crate) fn http_request_task(&mut self, which: impl Fn(&str) -> Option<PathBuf>) -> Result<RunTask, String> {
+    /// is a parameter so tests need no `PATH` change. The bytes go to curl's
+    /// stdin (the header lines). Writes the body file only when everything
+    /// else is fine.
+    pub(crate) fn http_request_task(&mut self, which: impl Fn(&str) -> Option<PathBuf>) -> Result<(RunTask, Option<Vec<u8>>), String> {
         let root = self.workspace.root.clone();
         let b = self.editor.active_buffer();
         let path = b
@@ -42,11 +44,12 @@ impl App {
         let dir = path.parent().map(Path::to_path_buf).unwrap_or_else(|| root.clone());
         let vars = crate::http::load_env(&[&dir, &root])?;
         let req = crate::http::substitute(&req, &vars)?;
+        let input = crate::http::header_text(&req)?;
         if which("curl").is_none() {
             return Err("curl not found in PATH".into());
         }
         let body = self.write_body(req.body.as_deref())?;
-        Ok(RunTask {
+        let task = RunTask {
             name: req.name.clone(),
             command: TaskCommand::Argv(crate::http::curl_argv(&req, body.as_deref())),
             cwd: None,
@@ -54,7 +57,8 @@ impl App {
             args: Vec::new(),
             matcher: Some(MatcherKind::Plain),
             origin: Origin::Detected,
-        })
+        };
+        Ok((task, input))
     }
 
     /// Replaces the previous body file by a new one (none for a request without body).
@@ -338,6 +342,38 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&old).unwrap(), "one");
         app.shutdown().await;
         assert!(!old.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn header_values_go_to_stdin_not_the_argv() {
+        let (mut app, dir) = test_app("http-stdin");
+        load(&mut app, "api.http", "GET http://127.0.0.1:9/\nAuthorization: Bearer s3cret\n");
+        goto_line(&mut app, 0);
+        let (task, input) = app.http_request_task(|_| Some(PathBuf::from("/usr/bin/curl"))).unwrap();
+        let TaskCommand::Argv(argv) = &task.command else { panic!("not an argv task: {:?}", task.command) };
+        assert!(argv.iter().all(|w| !w.contains("s3cret") && !w.contains("Authorization")), "{argv:?}");
+        assert!(argv.windows(2).any(|w| w[0] == "-H" && w[1] == "@-"), "{argv:?}");
+        assert_eq!(argv.iter().filter(|w| *w == "@-").count(), 1, "{argv:?}");
+        assert_eq!(input, Some(b"Authorization: Bearer s3cret\n".to_vec()));
+        assert!(!app.run.running());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_line_break_in_a_header_is_refused() {
+        let (mut app, dir) = test_app("http-crlf");
+        let root = app.workspace.root.clone();
+        std::fs::write(root.join("http-client.env.json"), "{\"dev\": {\"t\": \"a\\nX-Evil: 1\"}}").unwrap();
+        load(&mut app, "b.http", "POST http://127.0.0.1:9/\nX-T: {{t}}\n\nbody\n");
+        goto_line(&mut app, 0);
+        let want = "Header X-T contains a line break";
+        assert_eq!(app.http_request_task(|_| Some(PathBuf::from("/usr/bin/curl"))).unwrap_err(), want);
+        assert!(app.http_body.is_none());
+        send(&mut app);
+        assert_eq!(infos(&app).last().map(String::as_str), Some(want));
+        assert!(!app.run.running());
+        assert!(app.http_body.is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
