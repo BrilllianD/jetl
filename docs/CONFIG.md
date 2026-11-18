@@ -804,7 +804,10 @@ are the first thing a narrow window drops. A Tests run that ends with no
 parsed test (a compile error) switches to the Output view by itself. Rerun
 Failed (the toolbar button, Run > Rerun Failed Tests, the action
 `run.rerun_failed`) runs the same command for the failed tests only: `cargo
-test -- --exact <test names>`, pytest with the failed node ids, vitest with
+test -- --exact <test names>`, pytest with the failed node ids (a
+string command keeps the words up to the `pytest` word, an environment prefix such as
+`PYTHONPATH=src` included, and runs through `sh`; one holding a quote or a backslash is
+not rerun), vitest with
 the failed files and `-t` over their names, jest with the failed files and `-t`
 over their names (a file that failed to load reruns as a whole; the other tests of those files
 show as ignored, which is jest's own reporting). A `-t` already in the command or in `args` is replaced; a string command is split on whitespace for this, so one holding quotes or a backslash keeps its `-t`. A string command that is a pipeline or a command list (it holds `|`, `;`, `&`, `<`, `>`, a backtick, `$(` or a line break anywhere, inside quotes too) is not rerun: Rerun Failed shows "Rerun Failed needs a single command; this run configuration is a shell pipeline or command list", since the test names would reach the wrong command. Not shown: per-test timing, a

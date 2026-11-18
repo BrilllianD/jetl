@@ -586,11 +586,27 @@ pub fn rerun_failed(task: &RunTask, run: &TestRun) -> Result<RunTask, String> {
         }
         Runner::Pytest => {
             let prefix = pytest_word(&all).map_or(0, |i| i + 1);
-            let mut w: Vec<String> = all[..prefix].to_vec();
-            w.push("-v".into());
-            w.extend(unique(failed.iter().map(|c| c.id.clone()).collect()));
-            out.command = TaskCommand::Argv(w);
-            out.args.clear();
+            let ids = unique(failed.iter().map(|c| c.id.clone()).collect());
+            match &task.command {
+                TaskCommand::Argv(_) => {
+                    let mut w: Vec<String> = all[..prefix].to_vec();
+                    w.push("-v".into());
+                    w.extend(ids);
+                    out.command = TaskCommand::Argv(w);
+                    out.args.clear();
+                }
+                TaskCommand::Shell(s) => {
+                    if s.contains(['\'', '"', '\\']) {
+                        return Err(NEEDS_SINGLE_COMMAND.into());
+                    }
+                    // Names stay in `args` and reach the shell as `"$@"`, never in the script text.
+                    let cut = prefix.min(s.split_whitespace().count());
+                    out.command = TaskCommand::Shell(all[..cut].join(" "));
+                    out.args = all[cut..prefix].to_vec();
+                    out.args.push("-v".into());
+                    out.args.extend(ids);
+                }
+            }
             return Ok(out);
         }
         Runner::Vitest => {
@@ -867,7 +883,8 @@ mod tests {
         assert_eq!(r.command, argv(&["python3", "-m", "pytest", "-v", "tests/test_a.py::TestMath::test_fail"]));
         assert!(r.args.is_empty());
         let r = rerun_failed(&task(TaskCommand::Shell("pytest -q".into()), &[]), &py).unwrap();
-        assert_eq!(r.command, argv(&["pytest", "-v", "tests/test_a.py::TestMath::test_fail"]));
+        assert_eq!(r.command, TaskCommand::Shell("pytest".into()));
+        assert_eq!(r.args, ["-v", "tests/test_a.py::TestMath::test_fail"]);
 
         let tap = parse(&root, TAP);
         let r = rerun_failed(&task(argv(&["npx", "vitest", "run"]), &[]), &tap).unwrap();
@@ -950,6 +967,32 @@ mod tests {
             assert!(rerun_failed(&t, &lt).is_ok(), "{case}: single command");
         }
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rerun_failed_pytest_shell_string_keeps_the_shell() {
+        let mut run = TestRun::default();
+        run.feed(&[RunLine::plain("not ok 1 - t.py > it's \"a b\" $HOME `id` x")]);
+        let id = "it's \"a b\" $HOME `id` x";
+        let strs = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let r = rerun_failed(&task(TaskCommand::Shell("PYTHONPATH=src pytest tests -q".into()), &[]), &run).unwrap();
+        assert_eq!(r.command, TaskCommand::Shell("PYTHONPATH=src pytest".into()), "the env prefix stays in the shell string");
+        assert_eq!(r.args, [String::from("-v"), id.to_string()], "names are positional, one word each");
+        let expected: Vec<String> = ["sh", "-c", "PYTHONPATH=src pytest \"$@\"", "sh", "-v", id].map(String::from).to_vec();
+        assert_eq!(r.argv(), expected, "argv");
+        assert!(!r.argv()[2].contains("HOME") && !r.argv()[2].contains("it's"), "no test name in the script text");
+        // A wrapper prefix.
+        let r = rerun_failed(&task(TaskCommand::Shell("uv run python -m pytest".into()), &[]), &run).unwrap();
+        assert_eq!(r.command, TaskCommand::Shell("uv run python -m pytest".into()));
+        assert_eq!(r.args, [String::from("-v"), id.to_string()]);
+        // A quote or a backslash is refused.
+        for s in ["pytest -k 'not slow'", r"pytest tests\ x"] {
+            assert_eq!(rerun_failed(&task(TaskCommand::Shell(s.into()), &[]), &run).err().as_deref(), Some(NEEDS_SINGLE_COMMAND), "{s}");
+        }
+        // The pytest word sits in `args`.
+        let r = rerun_failed(&task(TaskCommand::Shell("python -m".into()), &["pytest", "-x"]), &run).unwrap();
+        assert_eq!(r.command, TaskCommand::Shell("python -m".into()));
+        assert_eq!(r.args, strs(&["pytest", "-v", id]));
     }
 
     #[test]
