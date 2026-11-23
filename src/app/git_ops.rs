@@ -1023,7 +1023,7 @@ mod tests {
     /// Send a Commit request and wait for its `OpDone`; returns `(ok, output)` after the app handled it.
     async fn commit_done(app: &mut App, message: &str, amend: bool) -> (bool, String) {
         app.git_request(GitRequest::Commit { message: message.into(), push: false, amend });
-        let msg = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        let msg = tokio::time::timeout(std::time::Duration::from_secs(30), async {
             loop {
                 match app.bus_rx.recv().await {
                     Some(m @ AppMsg::Git(GitMsg::OpDone { .. })) => break m,

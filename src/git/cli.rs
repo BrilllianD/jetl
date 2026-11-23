@@ -850,7 +850,7 @@ mod tests {
         std::fs::write(hooks.join("pre-commit"), body).unwrap();
         std::fs::set_permissions(hooks.join("pre-commit"), std::fs::Permissions::from_mode(0o755)).unwrap();
         assert!(git(&["config", "core.hooksPath", &hooks.display().to_string()]).0);
-        let a = args(&["commit", "-q", "-m", "timeout"]);
+        let a = args(&["commit", "-q", "-m", "timeout", "--", "a.txt"]);
         let mut cmd = tokio::process::Command::from(test_git());
         prepare_command(&mut cmd, &dir, &a, false);
         assert!(run_command_within(cmd, &a, None, Duration::from_secs(3)).await.is_err());
