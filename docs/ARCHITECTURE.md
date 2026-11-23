@@ -473,7 +473,8 @@ its busy id before the generation check, so the spinner never sticks.
   no terminal prompt, `GIT_EDITOR=true`, `LC_MESSAGES=C` (git's messages are
   parsed; hooks keep the user's charset), `GIT_SSH_COMMAND` with
   `BatchMode=yes` for network subcommands, each child in its own session
-  (`setsid`), 120 s timeout. Reads, staging, discard, commit and amend,
+  (`setsid`), 120 s timeout. Reads (except the work-tree side of an Unstaged diff, which
+  `clean_file` reads through git's clean filters), staging, discard, commit and amend,
   stash push/list/drop, blame, conflict stages and taking one side of a conflict use git2; stash pop/apply use the
   command line, so a conflict leaves stages for the resolver.
 - The conflict resolver replaces the layout while it is open: the groups

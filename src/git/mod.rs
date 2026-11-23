@@ -597,6 +597,17 @@ impl GitService {
     pub fn load_diff(&self, key: DiffKey) {
         let tab_width = self.tab_width;
         match key.clone() {
+            DiffKey::Change { section: Section::Unstaged, rel, old } => {
+                let (root, generation, tx) = (self.root.clone(), self.generation, self.tx.clone());
+                tokio::spawn(async move {
+                    let result = async {
+                        let (old, new) = unstaged_texts(root, rel, old).await?;
+                        tokio::task::spawn_blocking(move || diff::DiffDoc::build(&old, &new, tab_width)).await.map_err(anyhow::Error::from)
+                    }
+                    .await;
+                    let _ = tx.send(AppMsg::Git(GitMsg::Diff { generation, key, result }));
+                });
+            }
             DiffKey::Change { section, rel, old } => {
                 self.blocking(
                     move |root| {
@@ -924,6 +935,20 @@ impl GitService {
         });
         id
     }
+}
+
+/// Both sides of an Unstaged diff: the index blob and the work file as git
+/// would store it (`cli::clean_file`), empty when the file is gone.
+pub(crate) async fn unstaged_texts(root: PathBuf, rel: String, old: Option<String>) -> Result<(Vec<u8>, Vec<u8>)> {
+    let (base, found) = {
+        let rel = rel.clone();
+        tokio::task::spawn_blocking(move || repo::unstaged_base(&root, &rel, old.as_deref())).await??
+    };
+    let new = match found {
+        Some((top, objects)) => cli::clean_file(&top, &rel, &objects).await?,
+        None => Vec::new(),
+    };
+    Ok((base, new))
 }
 
 #[cfg(test)]
@@ -1452,5 +1477,158 @@ mod tests {
         assert!(out.starts_with("Cannot shelve: "), "{out}");
         assert_eq!(read(&r.dir, "a.txt"), "mine\n", "the work tree is untouched");
         let _ = std::fs::remove_file(&blocker.0);
+    }
+
+    // ---- filters
+
+    async fn unstaged_doc(root: &Path, rel: &str) -> anyhow::Result<diff::DiffDoc> {
+        let (svc, mut rx) = service(root, 1);
+        svc.load_diff(DiffKey::Change { section: Section::Unstaged, rel: rel.into(), old: None });
+        match next_git(&mut rx).await {
+            GitMsg::Diff { result, .. } => result,
+            other => panic!("expected Diff, got {other:?}"),
+        }
+    }
+
+    /// `*.txt text=auto eol=crlf`, `a.txt` committed with CRLF lines 1..8, then line 5 edited.
+    fn crlf_repo(name: &str) -> TempRepo {
+        let r = TempRepo::new(name);
+        r.write(".gitattributes", "*.txt text=auto eol=crlf\n");
+        let lines: String = (1..=8).map(|i| format!("{i}\r\n")).collect();
+        r.write("a.txt", &lines);
+        git(&r.dir, &["add", "-A"]);
+        git(&r.dir, &["commit", "-qm", "crlf"]);
+        r.write("a.txt", &lines.replace("5\r\n", "five\r\n"));
+        r
+    }
+
+    fn loose_objects(dir: &Path) -> usize {
+        std::fs::read_dir(dir.join(".git/objects"))
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().len() == 2)
+            .map(|e| std::fs::read_dir(e.path()).unwrap().count())
+            .sum()
+    }
+
+    #[tokio::test]
+    async fn unstaged_diff_of_an_eol_crlf_file_shows_only_the_edited_line() {
+        let r = crlf_repo("crlf-diff");
+        let before = loose_objects(&r.dir);
+        let doc = unstaged_doc(&r.dir, "a.txt").await.unwrap();
+        assert_eq!(doc.block_lines(0), Some((4..5, 4..5)));
+        assert_eq!(doc.blocks(false).len(), 1);
+        assert_eq!(doc.new[4], "five\n");
+        assert_eq!(loose_objects(&r.dir), before, "loading the diff adds no object");
+
+        let s = repo("crlf-sub");
+        s.write(".gitattributes", "*.txt text=auto eol=crlf\n");
+        s.write("sub/b.txt", "1\r\n2\r\n3\r\n");
+        git(&s.dir, &["add", "-A"]);
+        git(&s.dir, &["commit", "-qm", "sub"]);
+        s.write("sub/b.txt", "1\r\ntwo\r\n3\r\n");
+        let doc = unstaged_doc(&s.dir.join("sub"), "sub/b.txt").await.unwrap();
+        assert_eq!(doc.block_lines(0), Some((1..2, 1..2)));
+        assert_eq!(doc.blocks(false).len(), 1);
+    }
+
+    #[tokio::test]
+    async fn staging_a_hunk_of_an_eol_crlf_file_stores_clean_text() {
+        let r = crlf_repo("crlf-stage");
+        let doc = unstaged_doc(&r.dir, "a.txt").await.unwrap();
+        let patch = doc.block_patch(0, "a.txt", "a.txt", 3).unwrap();
+        let (mut svc, mut rx) = service(&r.dir, 1);
+        svc.run_cli_input(GitOp::Stage, cli::apply_args(true, false), Some(patch.into_bytes()));
+        let (ok, out) = op_result(&mut rx).await;
+        assert!(ok, "{out}");
+        let staged = crate::git::cli::test_git().args(["show", ":a.txt"]).current_dir(&r.dir).output().unwrap().stdout;
+        let want: String = (1..=8).map(|i| if i == 5 { "five\n".to_string() } else { format!("{i}\n") }).collect();
+        assert_eq!(String::from_utf8_lossy(&staged), want);
+    }
+
+    #[tokio::test]
+    async fn discarding_a_hunk_of_an_eol_crlf_file_keeps_its_crlf() {
+        let r = crlf_repo("crlf-discard");
+        let doc = unstaged_doc(&r.dir, "a.txt").await.unwrap();
+        let patch = doc.block_patch(0, "a.txt", "a.txt", 3).unwrap();
+        let (mut svc, mut rx) = service(&r.dir, 1);
+        svc.run_cli_input(GitOp::Stage, cli::apply_args(false, true), Some(patch.into_bytes()));
+        let (ok, out) = op_result(&mut rx).await;
+        assert!(ok, "{out}");
+        let want: String = (1..=8).map(|i| format!("{i}\r\n")).collect();
+        assert_eq!(std::fs::read(r.dir.join("a.txt")).unwrap(), want.into_bytes());
+    }
+
+    #[tokio::test]
+    async fn unstaged_diff_without_attributes_reads_the_work_file() {
+        let r = repo("plain-unstaged");
+        r.write("a.txt", "b\n");
+        let doc = unstaged_doc(&r.dir, "a.txt").await.unwrap();
+        assert_eq!((doc.old.as_slice(), doc.new.as_slice()), (&["a\n".to_string()][..], &["b\n".to_string()][..]));
+
+        std::fs::remove_file(r.dir.join("a.txt")).unwrap();
+        let doc = unstaged_doc(&r.dir, "a.txt").await.unwrap();
+        assert!(doc.new.is_empty());
+        assert_eq!(doc.old, ["a\n"]);
+
+        r.write("-x.txt", "1\n");
+        git(&r.dir, &["add", "-A"]);
+        git(&r.dir, &["commit", "-qm", "dash"]);
+        r.write("-x.txt", "2\n");
+        let doc = unstaged_doc(&r.dir, "-x.txt").await.unwrap();
+        assert_eq!((doc.old, doc.new), (vec!["1\n".to_string()], vec!["2\n".to_string()]));
+
+        r.write("b.bin", "x\0y\n");
+        git(&r.dir, &["add", "-A"]);
+        git(&r.dir, &["commit", "-qm", "bin"]);
+        r.write("b.bin", "x\0z\n");
+        assert!(unstaged_doc(&r.dir, "b.bin").await.unwrap().binary);
+
+        r.write("l.txt", "ok\n");
+        git(&r.dir, &["add", "-A"]);
+        git(&r.dir, &["commit", "-qm", "l"]);
+        std::fs::write(r.dir.join("l.txt"), b"caf\xe9\n").unwrap();
+        assert!(unstaged_doc(&r.dir, "l.txt").await.unwrap().lossy);
+
+        git(&r.dir, &["config", "filter.gone.clean", "jetl-no-such-command"]);
+        r.write(".gitattributes", "*.gone filter=gone\n");
+        r.write("g.gone", "one\n");
+        git(&r.dir, &["add", "-A"]);
+        git(&r.dir, &["commit", "-qm", "g"]);
+        r.write("g.gone", "two\n");
+        let doc = unstaged_doc(&r.dir, "g.gone").await.unwrap();
+        assert_eq!(doc.new, ["two\n"]);
+    }
+
+    #[tokio::test]
+    async fn unstaged_diff_fails_only_on_a_required_filter() {
+        let r = repo("required-filter");
+        git(&r.dir, &["config", "filter.bad.clean", "false"]);
+        git(&r.dir, &["config", "filter.bad.required", "true"]);
+        r.write(".gitattributes", "*.bin filter=bad\n");
+        r.write("b.bin", "bin\n");
+        let err = unstaged_doc(&r.dir, "b.bin").await.unwrap_err();
+        assert!(err.to_string().contains("clean filter"), "{err}");
+
+        let r = repo("safecrlf");
+        git(&r.dir, &["config", "core.safecrlf", "true"]);
+        r.write(".gitattributes", "*.txt text eol=lf\n");
+        r.write("m.txt", "a\nb\n");
+        git(&r.dir, &["add", "-A"]);
+        git(&r.dir, &["commit", "-qm", "m"]);
+        r.write("m.txt", "a\r\nb\n");
+        unstaged_doc(&r.dir, "m.txt").await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn unstaged_diff_in_a_linked_worktree() {
+        let r = repo("linked-wt");
+        let wt = std::env::temp_dir().join(format!("jetl-test-linked-wt-wt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&wt);
+        git(&r.dir, &["worktree", "add", "-q", wt.to_str().unwrap()]);
+        let _guard = TmpDir(wt.clone());
+        std::fs::write(wt.join("a.txt"), "edited\n").unwrap();
+        let doc = unstaged_doc(&wt, "a.txt").await.unwrap();
+        assert_eq!((doc.old, doc.new), (vec!["a\n".to_string()], vec!["edited\n".to_string()]));
     }
 }

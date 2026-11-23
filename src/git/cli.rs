@@ -191,7 +191,6 @@ fn batch_ssh_command(env_cmd: Option<&str>, env_ssh: Option<&str>, config: Optio
 
 /// [`git`] with `env` set on the child after [`prepare_command`], so it
 /// overrides inherited values. For commands that never reach a network.
-#[allow(dead_code)] // used from Task 2 (load_diff)
 pub(crate) async fn git_with_env(root: &Path, args: &[String], env: &[(&str, &OsStr)]) -> Result<CliOutput> {
     let mut cmd = tokio::process::Command::new("git");
     prepare_command(&mut cmd, root, args, false);
@@ -336,7 +335,6 @@ static CLEAN_CACHE: CleanCache = Mutex::new(None);
 /// chain and the repository's `info/attributes` and `config`; a file changed
 /// in the last 2 s or a result over 4 MiB is not cached. Blind spots: the
 /// global and system config and `core.attributesFile` are not in the key.
-#[allow(dead_code)] // used from Task 2 (load_diff)
 pub async fn clean_file(top: &Path, rel: &str, objects: &Path) -> Result<Vec<u8>> {
     clean_file_in(&std::env::temp_dir(), &CLEAN_CACHE, top, rel, objects).await
 }

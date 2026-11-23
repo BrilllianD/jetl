@@ -278,7 +278,8 @@ pub fn blob_text(root: &Path, abs: &Path, which: BlobWhich, fallback: Option<&Pa
 }
 
 /// Old and new contents for a working tree change; `old` is the path
-/// before a rename, read on the old side.
+/// before a rename, read on the old side. The Unstaged new side is the raw
+/// file; the diff view loads it through `git::unstaged_texts` (D10).
 pub fn change_texts(root: &Path, section: Section, rel: &str, old: Option<&str>) -> Result<(Vec<u8>, Vec<u8>)> {
     let (repo, wd) = open(root)?;
     let workfile = || std::fs::read(wd.join(rel)).unwrap_or_default();
@@ -290,6 +291,22 @@ pub fn change_texts(root: &Path, section: Section, rel: &str, old: Option<&str>)
         Section::Unstaged => (read_blob(&repo, BlobWhich::Index, old_rel).unwrap_or_default(), workfile()),
         Section::Untracked => (Vec::new(), workfile()),
     })
+}
+
+/// `(top, objects)` for `cli::clean_file`.
+pub type CleanTarget = (PathBuf, PathBuf);
+
+/// The index side of an Unstaged diff, and where to clean the work file:
+/// `Some((top, objects))` when `rel` is a regular file (a symlink is followed,
+/// as `std::fs::read` did), `objects` being the common git dir's store, which
+/// is the main one in a linked worktree. A missing file or a directory (a
+/// submodule) gives `None`.
+pub fn unstaged_base(root: &Path, rel: &str, old: Option<&str>) -> Result<(Vec<u8>, Option<CleanTarget>)> {
+    let (repo, wd) = open(root)?;
+    let base = read_blob(&repo, BlobWhich::Index, old.unwrap_or(rel)).unwrap_or_default();
+    let regular = std::fs::metadata(wd.join(rel)).map(|m| m.is_file()).unwrap_or(false);
+    let objects = repo.commondir().join("objects");
+    Ok((base, regular.then_some((wd, objects))))
 }
 
 /// Stage paths: add files that exist, record deletions for the rest.
