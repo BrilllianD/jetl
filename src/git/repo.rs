@@ -365,19 +365,23 @@ pub fn unstage_all(root: &Path) -> Result<()> {
     unstage(root, &staged)
 }
 
-/// Commit the index on top of HEAD (or as the root commit of an unborn
-/// branch). Returns the short sha.
-pub fn commit(root: &Path, message: &str) -> Result<String> {
+/// The checks that run before `git commit` (see `GitService::commit`): a
+/// non-empty message, no index conflicts, and something to commit (commit) or
+/// a HEAD commit to amend (amend). Texts are shown to the user as they are.
+pub fn commit_precheck(root: &Path, message: &str, amend: bool) -> Result<()> {
     if message.trim().is_empty() {
         bail!("Commit message is empty");
     }
     let (repo, _) = open(root)?;
     let mut index = repo.index()?;
     if index.has_conflicts() {
-        bail!("Cannot commit: resolve merge conflicts first");
+        bail!("Cannot {}: resolve merge conflicts first", if amend { "amend" } else { "commit" });
+    }
+    let parent = repo.head().ok().and_then(|h| h.peel_to_commit().ok());
+    if amend {
+        return parent.map(|_| ()).ok_or_else(|| anyhow!("Nothing to amend: no commit yet"));
     }
     let tree_id = index.write_tree()?;
-    let parent = repo.head().ok().and_then(|h| h.peel_to_commit().ok());
     let unchanged = match &parent {
         Some(p) => p.tree_id() == tree_id,
         None => index.is_empty(),
@@ -385,6 +389,19 @@ pub fn commit(root: &Path, message: &str) -> Result<String> {
     if unchanged {
         bail!("Nothing to commit: no staged changes");
     }
+    Ok(())
+}
+
+/// Test fixture: libgit2, runs no hook and never signs; production commits
+/// with `git commit` (`GitService::commit`). Commits the index on top of HEAD
+/// (or as the root commit of an unborn branch). Returns the short sha.
+#[cfg(test)]
+pub fn commit(root: &Path, message: &str) -> Result<String> {
+    commit_precheck(root, message, false)?;
+    let (repo, _) = open(root)?;
+    let mut index = repo.index()?;
+    let tree_id = index.write_tree()?;
+    let parent = repo.head().ok().and_then(|h| h.peel_to_commit().ok());
     let sig = signature(&repo)?;
     let tree = repo.find_tree(tree_id)?;
     let parents: Vec<&git2::Commit> = parent.iter().collect();
@@ -398,24 +415,21 @@ fn signature(repo: &Repository) -> Result<git2::Signature<'static>> {
     })
 }
 
-fn commit_message(message: &str) -> String {
+/// The text `git commit` stores: the message with its end trimmed and one `\n`.
+pub(crate) fn commit_message(message: &str) -> String {
     let mut msg = message.trim_end().to_string();
     msg.push('\n');
     msg
 }
 
-/// Replace the HEAD commit with one of the index and `message`, keeping
-/// its parents and author. Works without staged changes (a new message
-/// only). Returns the short sha.
+/// Test fixture (see [`commit`]): replace the HEAD commit with one of the
+/// index and `message`, keeping its parents and author. Works without staged
+/// changes (a new message only). Returns the short sha.
+#[cfg(test)]
 pub fn amend(root: &Path, message: &str) -> Result<String> {
-    if message.trim().is_empty() {
-        bail!("Commit message is empty");
-    }
+    commit_precheck(root, message, true)?;
     let (repo, _) = open(root)?;
     let mut index = repo.index()?;
-    if index.has_conflicts() {
-        bail!("Cannot amend: resolve merge conflicts first");
-    }
     let head = repo.head().ok().and_then(|h| h.peel_to_commit().ok()).ok_or_else(|| anyhow!("Nothing to amend: no commit yet"))?;
     let tree = repo.find_tree(index.write_tree()?)?;
     let sig = signature(&repo)?;

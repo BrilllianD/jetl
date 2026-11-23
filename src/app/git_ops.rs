@@ -1003,4 +1003,195 @@ mod tests {
         handle_next(&mut app, log_page).await;
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[cfg(unix)]
+    fn script(path: &Path, body: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    /// Install hook `name` (a shell `body`) in a hooks dir of its own and point `core.hooksPath` at it.
+    #[cfg(unix)]
+    fn hook(root: &Path, name: &str, body: &str) {
+        let dir = root.join(".git/test-hooks");
+        script(&dir.join(name), body);
+        git(root, &["config", "core.hooksPath", dir.to_str().unwrap()]);
+    }
+
+    /// Send a Commit request and wait for its `OpDone`; returns `(ok, output)` after the app handled it.
+    async fn commit_done(app: &mut App, message: &str, amend: bool) -> (bool, String) {
+        app.git_request(GitRequest::Commit { message: message.into(), push: false, amend });
+        let msg = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                match app.bus_rx.recv().await {
+                    Some(m @ AppMsg::Git(GitMsg::OpDone { .. })) => break m,
+                    Some(m @ AppMsg::LocalHistory(crate::history::HistoryMsg::Diff { .. })) => app.handle_msg(m),
+                    Some(_) => {}
+                    None => panic!("bus closed"),
+                }
+            }
+        })
+        .await
+        .expect("OpDone in time");
+        let AppMsg::Git(GitMsg::OpDone { ok, output, .. }) = &msg else { unreachable!() };
+        let done = (*ok, output.clone());
+        app.handle_msg(msg);
+        done
+    }
+
+    /// A repo with `a.txt` committed and `b\n` staged into it; returns HEAD.
+    fn staged(app: &App) -> String {
+        init_repo(app, &[("a.txt", "a\n")]);
+        let root = app.workspace.root.clone();
+        std::fs::write(root.join("a.txt"), "b\n").unwrap();
+        git(&root, &["add", "a.txt"]);
+        git_out(&root, &["rev-parse", "HEAD"])
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn commit_stops_on_a_failing_pre_commit_hook() {
+        let (mut app, dir) = test_app("commit-hook-fails");
+        let head = staged(&app);
+        let root = app.workspace.root.clone();
+        hook(&root, "pre-commit", "echo hook-said-no >&2; exit 1");
+        let (ok, output) = commit_done(&mut app, "m", false).await;
+        assert!(!ok && output.contains("hook-said-no"), "{ok} {output}");
+        assert!(last_note(&app).contains("hook-said-no"), "{}", last_note(&app));
+        assert_eq!(app.notifications.last().unwrap().level, Level::Error);
+        assert_eq!(git_out(&root, &["rev-parse", "HEAD"]), head);
+        assert_eq!(git_out(&root, &["diff", "--cached", "--name-only"]), "a.txt");
+        let (ok, output) = commit_done(&mut app, "m2", true).await;
+        assert!(!ok && output.contains("hook-said-no"), "{ok} {output}");
+        assert_eq!(git_out(&root, &["log", "-1", "--format=%s"]), "init");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn commit_keeps_the_message_a_commit_msg_hook_wrote() {
+        let (mut app, dir) = test_app("commit-msg-hook");
+        staged(&app);
+        let root = app.workspace.root.clone();
+        hook(&root, "commit-msg", "printf 'rewritten by hook\\n' > \"$1\"");
+        let (ok, output) = commit_done(&mut app, "original", false).await;
+        assert!(ok, "{output}");
+        assert_eq!(git_out(&root, &["log", "-1", "--format=%B"]), "rewritten by hook");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn commit_honours_commit_gpg_sign() {
+        let (mut app, dir) = test_app("commit-gpg-sign");
+        let head = staged(&app);
+        let root = app.workspace.root.clone();
+        let gpg = root.join(".git/test-gpg");
+        script(&gpg, "echo gpg-said-no >&2; exit 1");
+        git(&root, &["config", "commit.gpgSign", "true"]);
+        git(&root, &["config", "gpg.program", gpg.to_str().unwrap()]);
+        let (ok, output) = commit_done(&mut app, "signed", false).await;
+        assert!(!ok, "{output}");
+        assert!(last_note(&app).contains("gpg failed to sign"), "{}", last_note(&app));
+        assert_eq!(git_out(&root, &["rev-parse", "HEAD"]), head);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn commit_without_hooks_stores_index_and_message_verbatim() {
+        let (mut app, dir) = test_app("commit-verbatim");
+        let head = staged(&app);
+        let root = app.workspace.root.clone();
+        let tree = git_out(&root, &["write-tree"]);
+        let sub = root.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        app.workspace.root = sub.clone();
+        app.git.root = sub;
+        let (ok, output) = commit_done(&mut app, "\nsubject  \n\n\n# kept\n-dash\nbody\t \n\n", false).await;
+        assert!(ok, "{output}");
+        let new = git_out(&root, &["rev-parse", "HEAD"]);
+        assert_eq!(last_note(&app), format!("Committed {}", &new[..8]));
+        let raw = crate::git::cli::test_git().args(["cat-file", "commit", "HEAD"]).current_dir(&root).output().unwrap();
+        let raw = String::from_utf8(raw.stdout).unwrap();
+        let (headers, body) = raw.split_once("\n\n").unwrap();
+        assert!(headers.starts_with(&format!("tree {tree}\nparent {head}\nauthor Test <test@example.com> ")), "{headers}");
+        assert!(headers.contains("\ncommitter Test <test@example.com> ") && !headers.contains("gpgsig"), "{headers}");
+        assert_eq!(body, "\nsubject  \n\n\n# kept\n-dash\nbody\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn commit_amend_keeps_parent_and_author() {
+        let (mut app, dir) = test_app("commit-amend-verbatim");
+        let first = two_commits(&app);
+        let root = app.workspace.root.clone();
+        let who = git_out(&root, &["log", "-1", "--format=%an %ae %at"]);
+        let tree = git_out(&root, &["log", "-1", "--format=%T"]);
+        let (ok, output) = commit_done(&mut app, "second reworded", true).await;
+        assert!(ok, "{output}");
+        let new = git_out(&root, &["rev-parse", "HEAD"]);
+        assert_eq!(last_note(&app), format!("Amended {}", &new[..8]));
+        assert_eq!(git_out(&root, &["rev-parse", "HEAD^"]), first);
+        assert_eq!(git_out(&root, &["log", "-1", "--format=%an %ae %at"]), who);
+        assert_eq!(git_out(&root, &["log", "-1", "--format=%T"]), tree);
+        assert_eq!(git_out(&root, &["log", "-1", "--format=%B"]), "second reworded");
+        std::fs::write(root.join("c.txt"), "c\n").unwrap();
+        git(&root, &["add", "c.txt"]);
+        let (ok, output) = commit_done(&mut app, "with c", true).await;
+        assert!(ok, "{output}");
+        assert!(git_out(&root, &["ls-tree", "--name-only", "HEAD"]).contains("c.txt"));
+        git(&root, &["commit", "--allow-empty", "-qm", "empty"]);
+        let (ok, output) = commit_done(&mut app, "empty 2", true).await;
+        assert!(ok, "{output}");
+        assert_eq!(git_out(&root, &["log", "-1", "--format=%s"]), "empty 2");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn commit_prechecks_keep_their_texts() {
+        let (mut app, dir) = test_app("commit-prechecks");
+        let root = app.workspace.root.clone();
+        let repo = git2::Repository::init(&root).unwrap();
+        let mut cfg = git2::Config::open(&root.join(".git/config")).unwrap();
+        cfg.set_str("user.name", "Test").unwrap();
+        cfg.set_str("user.email", "test@example.com").unwrap();
+        crate::git::repo::tests::isolate(&root);
+        drop(repo);
+        assert_eq!(commit_done(&mut app, "m", true).await, (false, "Nothing to amend: no commit yet".into()));
+        assert_eq!(commit_done(&mut app, "m", false).await, (false, "Nothing to commit: no staged changes".into()));
+        assert_eq!(commit_done(&mut app, "  ", false).await, (false, "Commit message is empty".into()));
+        std::fs::write(root.join("a.txt"), "a\n").unwrap();
+        git(&root, &["add", "a.txt"]);
+        let (ok, output) = commit_done(&mut app, "root", false).await;
+        assert!(ok, "{output}");
+        assert!(!git_out(&root, &["cat-file", "commit", "HEAD"]).contains("\nparent "));
+        // A stash pop that conflicts leaves conflicts in the index.
+        std::fs::write(root.join("a.txt"), "stashed\n").unwrap();
+        git(&root, &["stash", "-q"]);
+        std::fs::write(root.join("a.txt"), "other\n").unwrap();
+        git(&root, &["commit", "-qam", "other"]);
+        let _ = crate::git::cli::test_git().args(["stash", "pop"]).current_dir(&root).output().unwrap();
+        assert_eq!(commit_done(&mut app, "m", false).await, (false, "Cannot commit: resolve merge conflicts first".into()));
+        assert_eq!(commit_done(&mut app, "m", true).await, (false, "Cannot amend: resolve merge conflicts first".into()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn commit_reports_a_missing_identity() {
+        if std::env::var_os("GIT_AUTHOR_NAME").is_some() || std::env::var_os("GIT_COMMITTER_NAME").is_some() {
+            return;
+        }
+        let (mut app, dir) = test_app("commit-no-identity");
+        let head = staged(&app);
+        let root = app.workspace.root.clone();
+        git(&root, &["config", "--unset", "user.name"]);
+        git(&root, &["config", "user.useConfigOnly", "true"]);
+        let (ok, output) = commit_done(&mut app, "m", false).await;
+        assert!(!ok, "{output}");
+        assert!(last_note(&app).starts_with("fatal:"), "{}", last_note(&app));
+        assert_eq!(git_out(&root, &["rev-parse", "HEAD"]), head);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

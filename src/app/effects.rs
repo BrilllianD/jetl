@@ -149,19 +149,7 @@ impl App {
             GitRequest::Commit { message, push, amend } => {
                 let subject = message.lines().next().unwrap_or("").to_string();
                 let label = format!("{}: {subject}", if amend { "amend" } else { "commit" });
-                let dir = self.git.messages_dir.clone();
-                let bus = self.bus_tx.clone();
-                self.git.run_repo(GitOp::Commit { push, amend }, label, move |root| {
-                    let sha = if amend { repo::amend(root, &message) } else { repo::commit(root, &message) }?;
-                    let (notice, saved) = crate::git::messages::record(&dir, root, &message);
-                    if let Some((level, text)) = notice {
-                        let _ = bus.send(AppMsg::Notify(level, text));
-                    }
-                    if let Err(e) = saved {
-                        tracing::warn!("commit message history: {e:#}");
-                    }
-                    Ok(sha)
-                });
+                self.git.commit(message, push, amend, label);
             }
             GitRequest::LoadHeadMessage => self.git.load_head_message(),
             GitRequest::Stash(op) => {

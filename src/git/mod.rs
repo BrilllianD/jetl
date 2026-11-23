@@ -287,7 +287,7 @@ pub enum GitRequest {
     UnstageAll,
     /// Confirmed already (`DialogId::GitDiscard`).
     Discard(Vec<(Section, String)>),
-    /// `amend` replaces HEAD instead of adding a commit.
+    /// Runs `git commit` (`GitService::commit`); `amend` replaces HEAD instead of adding a commit.
     Commit {
         message: String,
         push: bool,
@@ -839,6 +839,39 @@ impl GitService {
         let root = self.root.clone();
         let work = async move { cli::stash_apply(&root, &oid, pop).await.unwrap_or_else(|e| (false, format!("{e:#}"))) };
         self.spawn_op(GitOp::Stash, label, work)
+    }
+
+    /// `git commit` (or `--amend`) of the index with `message`: the git2
+    /// prechecks of [`repo::commit_precheck`], then [`cli::commit`], then the
+    /// message history; answers as a [`GitOp::Commit`] result.
+    pub fn commit(&mut self, message: String, push: bool, amend: bool, label: String) -> u64 {
+        let (root, dir, tx) = (self.root.clone(), self.messages_dir.clone(), self.tx.clone());
+        let work = async move {
+            let check = {
+                let (root, message) = (root.clone(), message.clone());
+                tokio::task::spawn_blocking(move || repo::commit_precheck(&root, &message, amend)).await
+            };
+            match check {
+                Err(e) => return (false, format!("{e:#}")),
+                Ok(Err(e)) => return (false, format!("{e:#}")),
+                Ok(Ok(())) => {}
+            }
+            let (ok, output) = cli::commit(&root, repo::commit_message(&message), amend).await;
+            if ok {
+                let _ = tokio::task::spawn_blocking(move || {
+                    let (notice, saved) = messages::record(&dir, &root, &message);
+                    if let Some((level, text)) = notice {
+                        let _ = tx.send(AppMsg::Notify(level, text));
+                    }
+                    if let Err(e) = saved {
+                        tracing::warn!("commit message history: {e:#}");
+                    }
+                })
+                .await;
+            }
+            (ok, output)
+        };
+        self.spawn_op(GitOp::Commit { push, amend }, label, work)
     }
 
     /// Store `what` in the shelf `dir` as `name` and take it out of the work

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Commit and Amend run `git commit`, so commit hooks run and `commit.gpgSign` signs the commit; a failing hook or signature stops the commit, its output in the Git console. Signing needs a graphical pinentry or a passphrase cached in gpg-agent; a hook still running after 120 s is stopped with everything it started and the commit fails; a missing `user.name` shows git's error (yman 513).
+
 ### Fixed
 
 - Git commands jetl runs no longer pass `GPG_TTY` on, so a gpg passphrase prompt cannot draw over jetl's screen; a graphical pinentry or a cached passphrase still works (yman 513).

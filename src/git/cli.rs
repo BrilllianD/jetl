@@ -475,6 +475,34 @@ pub fn stash_push_args(message: &str) -> Vec<String> {
     v
 }
 
+/// `git commit` (or `--amend`) of the index with the message on stdin: `-F -`
+/// means no editor, `--cleanup=verbatim` stores the bytes as given, and
+/// `--allow-empty` lets an amend reword a commit whose tree is unchanged.
+pub fn commit_args(amend: bool) -> Vec<String> {
+    let mut v = args(&["commit"]);
+    if amend {
+        v.push("--amend".into());
+        v.push("--allow-empty".into());
+    }
+    v.extend(args(&["--cleanup=verbatim", "-F", "-"]));
+    v
+}
+
+/// Commit (or amend) the index with `text` on stdin through `git commit`:
+/// hooks run, signing follows the config, no editor or terminal, 120 s, the
+/// whole process group ended on a timeout. Returns `(ok, output)`: the short
+/// id of the new HEAD, or git's combined output when it failed.
+pub async fn commit(root: &Path, text: String, amend: bool) -> (bool, String) {
+    match git_with_input(root, &commit_args(amend), Some(text.into_bytes())).await {
+        Err(e) => (false, format!("{e:#}")),
+        Ok(out) if !out.ok => (false, out.combined()),
+        Ok(_) => match git_ok(root, &args(&["rev-parse", "--verify", "HEAD"])).await {
+            Ok(head) => (true, head.stdout_text().trim().chars().take(8).collect()),
+            Err(e) => (false, format!("{e:#}")),
+        },
+    }
+}
+
 /// `git apply` of a patch on stdin: to the index (`cached`) or the work
 /// tree, forwards or reversed.
 pub fn apply_args(cached: bool, reverse: bool) -> Vec<String> {
@@ -746,6 +774,12 @@ mod tests {
     fn stash_push_args_with_and_without_message() {
         assert_eq!(stash_push_args("  "), args(&["stash", "push", "--include-untracked"]));
         assert_eq!(stash_push_args(" wip "), args(&["stash", "push", "--include-untracked", "-m", "wip"]));
+    }
+
+    #[test]
+    fn commit_args_never_put_the_message_in_argv() {
+        assert_eq!(commit_args(false), args(&["commit", "--cleanup=verbatim", "-F", "-"]));
+        assert_eq!(commit_args(true), args(&["commit", "--amend", "--allow-empty", "--cleanup=verbatim", "-F", "-"]));
     }
 
     #[tokio::test]
