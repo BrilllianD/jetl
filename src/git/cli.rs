@@ -277,8 +277,10 @@ struct FileStat {
     ino: u64,
 }
 
-fn file_stat(path: &Path) -> Option<FileStat> {
-    let meta = std::fs::symlink_metadata(path).ok()?;
+/// `follow`: stat the target of a symlink (the work file, which git reads
+/// through the link) instead of the link itself.
+fn file_stat(path: &Path, follow: bool) -> Option<FileStat> {
+    let meta = if follow { std::fs::metadata(path) } else { std::fs::symlink_metadata(path) }.ok()?;
     #[cfg(unix)]
     use std::os::unix::fs::MetadataExt;
     Some(FileStat {
@@ -292,18 +294,18 @@ fn file_stat(path: &Path) -> Option<FileStat> {
 }
 
 fn clean_key(top: &Path, rel: &str, objects: &Path) -> CleanKey {
-    let mut stats = vec![file_stat(&top.join(rel))];
+    let mut stats = vec![file_stat(&top.join(rel), true)];
     let mut dir = top.to_path_buf();
-    stats.push(file_stat(&dir.join(".gitattributes")));
+    stats.push(file_stat(&dir.join(".gitattributes"), false));
     if let Some(parent) = Path::new(rel).parent() {
         for part in parent.components() {
             dir.push(part);
-            stats.push(file_stat(&dir.join(".gitattributes")));
+            stats.push(file_stat(&dir.join(".gitattributes"), false));
         }
     }
     if let Some(git_dir) = objects.parent() {
-        stats.push(file_stat(&git_dir.join("info/attributes")));
-        stats.push(file_stat(&git_dir.join("config")));
+        stats.push(file_stat(&git_dir.join("info/attributes"), false));
+        stats.push(file_stat(&git_dir.join("config"), false));
     }
     CleanKey { top: top.to_path_buf(), rel: rel.to_string(), stats }
 }
@@ -969,12 +971,27 @@ mod tests {
         cfg.set_str(key, value).unwrap();
     }
 
-    /// A fresh base dir for scratch dirs; its parent is the test's own dir.
-    fn scratch_base(repo: &crate::git::repo::tests::TempRepo) -> PathBuf {
+    /// A fresh base dir for scratch dirs, removed on drop.
+    struct ScratchBase(PathBuf);
+
+    impl std::ops::Deref for ScratchBase {
+        type Target = Path;
+        fn deref(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for ScratchBase {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn scratch_base(repo: &crate::git::repo::tests::TempRepo) -> ScratchBase {
         let base = repo.dir.with_file_name(format!("{}-base", repo.dir.file_name().unwrap().to_string_lossy()));
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(&base).unwrap();
-        base
+        ScratchBase(base)
     }
 
     #[tokio::test]
@@ -982,6 +999,12 @@ mod tests {
         let repo = crate::git::repo::tests::TempRepo::new("clean-crlf");
         repo.write(".gitattributes", "*.txt text=auto eol=crlf\n");
         repo.write("a.txt", "one\r\ntwo\r\n");
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git").args(args).current_dir(&repo.dir).output().unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        };
+        git(&["add", "."]);
+        git(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "c"]);
         let objects = repo.dir.join(".git/objects");
         let before = loose_objects(&objects);
         let base = scratch_base(&repo);
@@ -989,7 +1012,7 @@ mod tests {
         let got = clean_file_in(&base, &cache, &repo.dir, "a.txt", &objects).await.unwrap();
         assert_eq!(got, b"one\ntwo\n");
         assert_eq!(loose_objects(&objects), before);
-        assert_eq!(std::fs::read_dir(&base).unwrap().count(), 0);
+        assert_eq!(std::fs::read_dir(&*base).unwrap().count(), 0);
     }
 
     #[tokio::test]
@@ -1009,7 +1032,7 @@ mod tests {
         assert_eq!(clean_file_in(&base, &cache, &repo.dir, "-x.txt", &objects).await.unwrap(), b"DASH\n");
         let err = clean_file_in(&base, &cache, &repo.dir, "b.bin", &objects).await.unwrap_err();
         assert!(err.to_string().contains("clean filter"), "{err}");
-        assert_eq!(std::fs::read_dir(&base).unwrap().count(), 0);
+        assert_eq!(std::fs::read_dir(&*base).unwrap().count(), 0);
     }
 
     #[tokio::test]
@@ -1041,6 +1064,31 @@ mod tests {
         clean_file_in(&base, &cache, &repo.dir, "a.txt", &objects).await.unwrap();
         assert_eq!(lines(), 4);
         let _ = std::fs::remove_file(&log);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn clean_file_follows_a_symlinked_work_file() {
+        let repo = crate::git::repo::tests::TempRepo::new("clean-symlink");
+        let base = scratch_base(&repo);
+        repo.write("target.txt", "one\n");
+        std::os::unix::fs::symlink("target.txt", repo.dir.join("a.txt")).unwrap();
+        let hour_ago = std::time::SystemTime::now() - Duration::from_secs(3600);
+        let settle = |rel: &str| {
+            std::fs::File::options().write(true).open(repo.dir.join(rel)).unwrap().set_modified(hour_ago).unwrap();
+        };
+        let settle_link = || {
+            let st = std::process::Command::new("touch").args(["-h", "-d", "1 hour ago", "a.txt"]).current_dir(&repo.dir).status().unwrap();
+            assert!(st.success());
+        };
+        settle("target.txt");
+        settle_link();
+        let objects = repo.dir.join(".git/objects");
+        let cache = Mutex::new(None);
+        assert_eq!(clean_file_in(&base, &cache, &repo.dir, "a.txt", &objects).await.unwrap(), b"one\n");
+        repo.write("target.txt", "three\n");
+        settle("target.txt");
+        assert_eq!(clean_file_in(&base, &cache, &repo.dir, "a.txt", &objects).await.unwrap(), b"three\n");
     }
 
     #[test]
