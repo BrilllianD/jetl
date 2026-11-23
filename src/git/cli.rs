@@ -1,6 +1,7 @@
 //! The `git` command line, for network, branch switching, log/show and
 //! worktree operations, and clean work-tree content for diffs. Never prompts: no controlling terminal, ssh in batch
-//! mode, no editor (and no sequence editor of the user's), stdin closed, killed after a timeout. Git's messages are
+//! mode, no editor (and no sequence editor of the user's), no `GPG_TTY` (a gpg passphrase prompt cannot target
+//! jetl's terminal), stdin closed; after a timeout its whole process group (hooks, ssh) is ended, SIGTERM then SIGKILL. Git's messages are
 //! in the C locale (`LC_MESSAGES=C`), so they are the English ones jetl
 //! parses; the charset of hooks and helpers stays the user's.
 
@@ -16,6 +17,8 @@ use anyhow::{Result, anyhow};
 use super::model::{CommitDetails, CommitFile, LogCommit, LogFilter, LogRev};
 
 pub const TIMEOUT: Duration = Duration::from_secs(120);
+/// How long git gets to exit after SIGTERM before its group is SIGKILLed.
+const KILL_GRACE: Duration = Duration::from_secs(2);
 
 /// Field separator in `--format` strings.
 pub const SEP: char = '\x1f';
@@ -74,6 +77,8 @@ pub(crate) fn prepare_command(cmd: &mut tokio::process::Command, root: &Path, ar
         // A sequence editor of the user's beats `-c sequence.editor`, and the
         // interactive rebase needs its own.
         .env_remove("GIT_SEQUENCE_EDITOR")
+        // gpg would hand jetl's terminal to the agent's pinentry, which draws over the TUI.
+        .env_remove("GPG_TTY")
         .env("GIT_PAGER", "cat")
         .stdin(if piped_stdin { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
@@ -118,21 +123,68 @@ pub(crate) fn test_git() -> std::process::Command {
 }
 
 /// Spawn a command made by [`prepare_command`], write `input`, wait with the timeout.
-pub(crate) async fn run_command(mut cmd: tokio::process::Command, args: &[String], input: Option<Vec<u8>>) -> Result<CliOutput> {
+pub(crate) async fn run_command(cmd: tokio::process::Command, args: &[String], input: Option<Vec<u8>>) -> Result<CliOutput> {
+    run_command_within(cmd, args, input, TIMEOUT).await
+}
+
+async fn run_command_within(
+    mut cmd: tokio::process::Command,
+    args: &[String],
+    input: Option<Vec<u8>>,
+    limit: Duration,
+) -> Result<CliOutput> {
     use tokio::io::AsyncWriteExt;
     let mut child = cmd.spawn().map_err(|e| anyhow!("cannot run git: {e}"))?;
-    if let (Some(input), Some(mut stdin)) = (input, child.stdin.take()) {
-        // Small inputs (patches); closing stdin ends the input.
-        stdin.write_all(&input).await?;
-    }
-    // Dropping the future on timeout drops the child, which kills it.
-    match tokio::time::timeout(TIMEOUT, child.wait_with_output()).await {
-        Ok(out) => {
-            let out = out?;
-            Ok(CliOutput { ok: out.status.success(), stdout: out.stdout, stderr: String::from_utf8_lossy(&out.stderr).into_owned() })
+    let pid = child.id();
+    let stdin = child.stdin.take();
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let work = async {
+        if let (Some(input), Some(mut stdin)) = (input, stdin) {
+            // Small inputs (patches); dropping stdin ends the input.
+            stdin.write_all(&input).await?;
         }
-        Err(_) => Err(anyhow!("git {} timed out after {} s", args.join(" "), TIMEOUT.as_secs())),
+        let (status, out, err) = tokio::join!(child.wait(), read_pipe(stdout), read_pipe(stderr));
+        Ok::<_, std::io::Error>(CliOutput { ok: status?.success(), stdout: out?, stderr: String::from_utf8_lossy(&err?).into_owned() })
+    };
+    // Bound first: matching on the `.await` would keep `work`'s borrow of `child` alive in the arms.
+    let result = tokio::time::timeout(limit, work).await;
+    match result {
+        Ok(out) => Ok(out?),
+        Err(_) => {
+            if let Some(pid) = pid {
+                end_group(pid, &mut child).await;
+            }
+            Err(anyhow!("git {} timed out after {} s", args.join(" "), limit.as_secs()))
+        }
     }
+}
+
+async fn read_pipe<R: tokio::io::AsyncRead + Unpin>(pipe: Option<R>) -> std::io::Result<Vec<u8>> {
+    use tokio::io::AsyncReadExt;
+    let mut buf = Vec::new();
+    if let Some(mut pipe) = pipe {
+        pipe.read_to_end(&mut buf).await?;
+    }
+    Ok(buf)
+}
+
+/// End the process group of a timed-out git child (`setsid` in
+/// [`prepare_command`] makes `pid` the group id): SIGTERM first, because
+/// git's signal handler removes `index.lock` and other lock files (SIGKILL
+/// leaves them), then SIGKILL for whatever ignored it.
+async fn end_group(pid: u32, child: &mut tokio::process::Child) {
+    #[cfg(unix)]
+    if let Ok(group) = libc::pid_t::try_from(pid)
+        && group > 0
+    {
+        // SAFETY: killpg takes plain integers.
+        unsafe {
+            libc::killpg(group, libc::SIGTERM);
+        }
+    }
+    let _ = tokio::time::timeout(KILL_GRACE, child.wait()).await;
+    crate::run::process::kill_group(pid);
 }
 
 /// Locale variables for the git child: the ones to set, and whether to remove
@@ -706,6 +758,76 @@ mod tests {
         let out = run_command(cmd, &a, None).await.unwrap();
         assert!(out.ok, "{}", out.stderr);
         assert_eq!(out.stdout_text(), "unset");
+    }
+
+    #[tokio::test]
+    async fn gpg_tty_is_never_inherited() {
+        let mut cmd = tokio::process::Command::from(test_git());
+        cmd.env("GPG_TTY", "/dev/pts/99");
+        cmd.env("DISPLAY", ":7");
+        let a = args(&["-c", "alias.tty=!printf '%s %s' \"${GPG_TTY-unset}\" \"${DISPLAY-unset}\"", "tty"]);
+        prepare_command(&mut cmd, &std::env::temp_dir(), &a, false);
+        assert!(cmd.as_std().get_envs().any(|(k, v)| k == "GPG_TTY" && v.is_none()));
+        let out = run_command(cmd, &a, None).await.unwrap();
+        assert!(out.ok, "{}", out.stderr);
+        assert_eq!(out.stdout_text(), "unset :7");
+    }
+
+    #[cfg(target_os = "linux")]
+    fn read_pid(path: &Path) -> u32 {
+        std::fs::read_to_string(path).unwrap().trim().parse().unwrap()
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn timeout_ends_the_whole_process_group() {
+        let dir = std::env::temp_dir().join(format!("jetl-cli-pg-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let d = dir.display();
+        let script = format!("!echo $$ > '{d}/sh'; sleep 30 & echo $! > '{d}/sleep'; wait");
+        let a = args(&["-c", &format!("alias.hang={script}"), "hang"]);
+        let mut cmd = tokio::process::Command::from(test_git());
+        prepare_command(&mut cmd, &dir, &a, false);
+        let err = run_command_within(cmd, &a, None, Duration::from_secs(3)).await.unwrap_err();
+        assert!(err.to_string().contains("timed out after 3 s"), "{err}");
+        let (sh, sleep) = (read_pid(&dir.join("sh")), read_pid(&dir.join("sleep")));
+        assert!(crate::util::process_gone(sh).await, "sh {sh} lives on");
+        assert!(crate::util::process_gone(sleep).await, "sleep {sleep} lives on");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn commit_timeout_leaves_no_index_lock() {
+        use std::os::unix::fs::PermissionsExt;
+        let r = crate::git::repo::tests::TempRepo::new("cli-timeout-lock");
+        let dir = r.dir.clone();
+        r.write("a.txt", "a\n");
+        let git = |a: &[&str]| {
+            let out = test_git().arg("-C").arg(&dir).args(a).output().unwrap();
+            (out.status.success(), String::from_utf8_lossy(&out.stderr).into_owned())
+        };
+        assert!(git(&["add", "a.txt"]).0);
+        let hooks = dir.join(".git/test-hooks");
+        std::fs::create_dir_all(&hooks).unwrap();
+        let d = dir.display();
+        let body = format!("#!/bin/sh\necho $$ > '{d}/hook-pid'; sleep 30 & echo $! > '{d}/sleep-pid'; wait\n");
+        std::fs::write(hooks.join("pre-commit"), body).unwrap();
+        std::fs::set_permissions(hooks.join("pre-commit"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(git(&["config", "core.hooksPath", &hooks.display().to_string()]).0);
+        let a = args(&["commit", "-q", "-m", "timeout"]);
+        let mut cmd = tokio::process::Command::from(test_git());
+        prepare_command(&mut cmd, &dir, &a, false);
+        assert!(run_command_within(cmd, &a, None, Duration::from_secs(3)).await.is_err());
+        assert!(!dir.join(".git/index.lock").exists(), "index.lock left behind");
+        let (hook, sleep) = (read_pid(&dir.join("hook-pid")), read_pid(&dir.join("sleep-pid")));
+        assert!(crate::util::process_gone(hook).await, "hook {hook} lives on");
+        assert!(crate::util::process_gone(sleep).await, "sleep {sleep} lives on");
+        assert!(!git(&["rev-parse", "--verify", "HEAD"]).0, "a commit was made");
+        assert!(git(&["config", "core.hooksPath", &dir.join(".git/no-hooks").display().to_string()]).0);
+        let (ok, err) = git(&["commit", "-q", "-m", "after"]);
+        assert!(ok, "{err}");
     }
 
     #[test]

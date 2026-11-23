@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Git commands jetl runs no longer pass `GPG_TTY` on, so a gpg passphrase prompt cannot draw over jetl's screen; a graphical pinentry or a cached passphrase still works (yman 513).
+- A git command past the 120 s limit now ends everything it started (hooks, ssh), not only git, and git removes its `.git/index.lock` first, so the next git action is not refused (yman 513).
 - Stage, Stage All and staging a resolved conflict run `git add`, so a `.gitattributes` filter driver's `clean` command applies to the staged content; before, it was skipped (yman 513).
 - The diff of an unstaged file shows it as git stores it, after the `.gitattributes` line-ending and filter rules, so a CRLF checkout of an `eol=crlf` file shows only the edited lines and staging or discarding one change of it touches that change alone; before, every line showed as changed (yman 513).
 - Answering the New Branch dialog is refused when a merge, rebase or other operation started while the dialog was open, as opening it already is; before, the branch was switched to in the middle of the operation (yman 513).
