@@ -1,13 +1,15 @@
 //! The `git` command line, for network, branch switching, log/show and
-//! worktree operations. Never prompts: no controlling terminal, ssh in batch
+//! worktree operations, and clean work-tree content for diffs. Never prompts: no controlling terminal, ssh in batch
 //! mode, no editor (and no sequence editor of the user's), stdin closed, killed after a timeout. Git's messages are
 //! in the C locale (`LC_MESSAGES=C`), so they are the English ones jetl
 //! parses; the charset of hooks and helpers stays the user's.
 
 use std::ffi::{OsStr, OsString};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::time::Duration;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime};
 
 use anyhow::{Result, anyhow};
 
@@ -187,15 +189,185 @@ fn batch_ssh_command(env_cmd: Option<&str>, env_ssh: Option<&str>, config: Optio
     Some(format!("{base} -o BatchMode=yes"))
 }
 
+/// [`git`] with `env` set on the child after [`prepare_command`], so it
+/// overrides inherited values. For commands that never reach a network.
+#[allow(dead_code)] // used from Task 2 (load_diff)
+pub(crate) async fn git_with_env(root: &Path, args: &[String], env: &[(&str, &OsStr)]) -> Result<CliOutput> {
+    let mut cmd = tokio::process::Command::new("git");
+    prepare_command(&mut cmd, root, args, false);
+    cmd.envs(env.iter().copied());
+    run_command(cmd, args, None).await
+}
+
 /// Like [`git`], but a non-zero exit becomes an error carrying stderr.
 pub async fn git_ok(root: &Path, args: &[String]) -> Result<CliOutput> {
     let out = git(root, args).await?;
+    exit_ok(out, args)
+}
+
+fn exit_ok(out: CliOutput, args: &[String]) -> Result<CliOutput> {
     if out.ok {
         Ok(out)
     } else {
         let msg = out.stderr.trim();
         Err(anyhow!("{}", if msg.is_empty() { format!("git {} failed", args.join(" ")) } else { msg.to_string() }))
     }
+}
+
+/// A private temp object directory, removed on drop.
+struct ScratchObjects(PathBuf);
+
+impl Drop for ScratchObjects {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+static SCRATCH_N: AtomicU64 = AtomicU64::new(0);
+
+/// A new `jetl-clean-<pid>-<n>` directory under `base`, created exclusively
+/// (mode 0700 on unix). A directory that already exists is never reused: the
+/// next number is tried, at most 8 times.
+fn scratch_objects(base: &Path) -> Result<ScratchObjects> {
+    for _ in 0..8 {
+        let path = base.join(format!("jetl-clean-{}-{}", std::process::id(), SCRATCH_N.fetch_add(1, Ordering::SeqCst)));
+        #[cfg(unix)]
+        let made = {
+            use std::os::unix::fs::DirBuilderExt;
+            std::fs::DirBuilder::new().mode(0o700).create(&path)
+        };
+        #[cfg(not(unix))]
+        let made = std::fs::create_dir(&path);
+        match made {
+            Ok(()) => return Ok(ScratchObjects(path)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(anyhow!("{}: {e}", path.display())),
+        }
+    }
+    Err(anyhow!("cannot make a private temp directory under {}", base.display()))
+}
+
+/// One entry of `GIT_ALTERNATE_OBJECT_DIRECTORIES`: the path as is, or
+/// C-quoted when it holds `:` (the separator) or starts with `"`.
+fn alternate_entry(objects: &Path) -> OsString {
+    match objects.to_str() {
+        Some(text) if text.contains(':') || text.starts_with('"') => {
+            OsString::from(format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\"")))
+        }
+        _ => objects.as_os_str().to_owned(),
+    }
+}
+
+/// What a cached clean result depends on: a stat of the file, of every
+/// `.gitattributes` from the top down to its directory, and of the common
+/// git dir's `info/attributes` and `config`.
+#[derive(Clone, PartialEq)]
+struct CleanKey {
+    top: PathBuf,
+    rel: String,
+    stats: Vec<Option<FileStat>>,
+}
+
+#[derive(Clone, PartialEq)]
+struct FileStat {
+    len: u64,
+    mtime: Option<SystemTime>,
+    #[cfg(unix)]
+    ctime: (i64, i64),
+    #[cfg(unix)]
+    ino: u64,
+}
+
+fn file_stat(path: &Path) -> Option<FileStat> {
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    #[cfg(unix)]
+    use std::os::unix::fs::MetadataExt;
+    Some(FileStat {
+        len: meta.len(),
+        mtime: meta.modified().ok(),
+        #[cfg(unix)]
+        ctime: (meta.ctime(), meta.ctime_nsec()),
+        #[cfg(unix)]
+        ino: meta.ino(),
+    })
+}
+
+fn clean_key(top: &Path, rel: &str, objects: &Path) -> CleanKey {
+    let mut stats = vec![file_stat(&top.join(rel))];
+    let mut dir = top.to_path_buf();
+    stats.push(file_stat(&dir.join(".gitattributes")));
+    if let Some(parent) = Path::new(rel).parent() {
+        for part in parent.components() {
+            dir.push(part);
+            stats.push(file_stat(&dir.join(".gitattributes")));
+        }
+    }
+    if let Some(git_dir) = objects.parent() {
+        stats.push(file_stat(&git_dir.join("info/attributes")));
+        stats.push(file_stat(&git_dir.join("config")));
+    }
+    CleanKey { top: top.to_path_buf(), rel: rel.to_string(), stats }
+}
+
+/// The largest result kept by [`clean_file`]'s cache.
+const CLEAN_CACHE_MAX: usize = 4 << 20;
+
+/// A file changed less than this long ago is never cached: timestamps are
+/// coarse, so a rewrite within one tick with the same size would match.
+const CLEAN_SETTLE: Duration = Duration::from_secs(2);
+
+type CleanCache = Mutex<Option<(CleanKey, Vec<u8>)>>;
+
+static CLEAN_CACHE: CleanCache = Mutex::new(None);
+
+/// The bytes git would store for `top/rel` (`rel` relative to the work tree's
+/// top): the work file through the clean filters (`text`/`eol`/`ident`
+/// attributes, `core.autocrlf`, `filter.<name>.clean` drivers).
+///
+/// Git has no command that prints cleaned content, so this runs
+/// `hash-object -w` and reads the blob back with `cat-file`. The object is
+/// written into a fresh private temp dir (`GIT_OBJECT_DIRECTORY`) with the
+/// repository's store `objects` as the alternate, so nothing is added to the
+/// repository and the temp dir is removed on every way out. Only when the
+/// cleaned blob already exists in `objects` does git write there: it
+/// refreshes that object's (or pack's) mtime instead of adding a file.
+///
+/// One file is cached, keyed on stats of the file, the `.gitattributes`
+/// chain and the repository's `info/attributes` and `config`; a file changed
+/// in the last 2 s or a result over 4 MiB is not cached. Blind spots: the
+/// global and system config and `core.attributesFile` are not in the key.
+#[allow(dead_code)] // used from Task 2 (load_diff)
+pub async fn clean_file(top: &Path, rel: &str, objects: &Path) -> Result<Vec<u8>> {
+    clean_file_in(&std::env::temp_dir(), &CLEAN_CACHE, top, rel, objects).await
+}
+
+async fn clean_file_in(base: &Path, cache: &CleanCache, top: &Path, rel: &str, objects: &Path) -> Result<Vec<u8>> {
+    let key = clean_key(top, rel, objects);
+    {
+        let guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((k, bytes)) = guard.as_ref()
+            && *k == key
+        {
+            return Ok(bytes.clone());
+        }
+    }
+    let scratch = scratch_objects(base)?;
+    let alternate = alternate_entry(objects);
+    let env: [(&str, &OsStr); 2] =
+        [("GIT_OBJECT_DIRECTORY", scratch.0.as_os_str()), ("GIT_ALTERNATE_OBJECT_DIRECTORIES", alternate.as_os_str())];
+    let hash = args(&["-c", "core.safecrlf=false", "hash-object", "-w", "--", rel]);
+    let out = exit_ok(git_with_env(top, &hash, &env).await?, &hash)?;
+    let id = out.stdout_text().trim().to_string();
+    let cat = args(&["cat-file", "blob", &id]);
+    let bytes = exit_ok(git_with_env(top, &cat, &env).await?, &cat)?.stdout;
+    let settled = key.stats[0]
+        .as_ref()
+        .and_then(|s| s.mtime)
+        .is_some_and(|m| SystemTime::now().duration_since(m).is_ok_and(|age| age > CLEAN_SETTLE));
+    if settled && bytes.len() <= CLEAN_CACHE_MAX {
+        *cache.lock().unwrap_or_else(|e| e.into_inner()) = Some((key, bytes.clone()));
+    }
+    Ok(bytes)
 }
 
 /// `git stash pop` or `apply` of the stash whose commit is `oid` (looked
@@ -764,5 +936,99 @@ mod tests {
         assert_eq!(paths(&gap), want);
         assert_eq!(gap[0].1, DiffKey::Range { base: None, top: shas[0].clone(), rel: "a.txt".into(), old: None });
         assert_eq!(paths(&chain), want);
+    }
+
+    fn loose_objects(objects: &Path) -> usize {
+        std::fs::read_dir(objects)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().len() == 2)
+            .map(|e| std::fs::read_dir(e.path()).unwrap().count())
+            .sum()
+    }
+
+    fn set_local(repo: &crate::git::repo::tests::TempRepo, key: &str, value: &str) {
+        let mut cfg = git2::Config::open(&repo.dir.join(".git/config")).unwrap();
+        cfg.set_str(key, value).unwrap();
+    }
+
+    /// A fresh base dir for scratch dirs; its parent is the test's own dir.
+    fn scratch_base(repo: &crate::git::repo::tests::TempRepo) -> PathBuf {
+        let base = repo.dir.with_file_name(format!("{}-base", repo.dir.file_name().unwrap().to_string_lossy()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        base
+    }
+
+    #[tokio::test]
+    async fn clean_file_strips_crlf_and_leaves_no_object() {
+        let repo = crate::git::repo::tests::TempRepo::new("clean-crlf");
+        repo.write(".gitattributes", "*.txt text=auto eol=crlf\n");
+        repo.write("a.txt", "one\r\ntwo\r\n");
+        let objects = repo.dir.join(".git/objects");
+        let before = loose_objects(&objects);
+        let base = scratch_base(&repo);
+        let cache = Mutex::new(None);
+        let got = clean_file_in(&base, &cache, &repo.dir, "a.txt", &objects).await.unwrap();
+        assert_eq!(got, b"one\ntwo\n");
+        assert_eq!(loose_objects(&objects), before);
+        assert_eq!(std::fs::read_dir(&base).unwrap().count(), 0);
+    }
+
+    #[tokio::test]
+    async fn clean_file_runs_a_driver_and_cleans_up_on_error() {
+        let repo = crate::git::repo::tests::TempRepo::new("clean-driver");
+        set_local(&repo, "filter.up.clean", "tr a-z A-Z");
+        set_local(&repo, "filter.bad.clean", "false");
+        set_local(&repo, "filter.bad.required", "true");
+        repo.write(".gitattributes", "*.txt filter=up\n*.bin filter=bad\n");
+        repo.write("a.txt", "hello\n");
+        repo.write("-x.txt", "dash\n");
+        repo.write("b.bin", "bin\n");
+        let objects = repo.dir.join(".git/objects");
+        let base = scratch_base(&repo);
+        let cache = Mutex::new(None);
+        assert_eq!(clean_file_in(&base, &cache, &repo.dir, "a.txt", &objects).await.unwrap(), b"HELLO\n");
+        assert_eq!(clean_file_in(&base, &cache, &repo.dir, "-x.txt", &objects).await.unwrap(), b"DASH\n");
+        let err = clean_file_in(&base, &cache, &repo.dir, "b.bin", &objects).await.unwrap_err();
+        assert!(err.to_string().contains("clean filter"), "{err}");
+        assert_eq!(std::fs::read_dir(&base).unwrap().count(), 0);
+    }
+
+    #[tokio::test]
+    async fn clean_file_caches_a_settled_file() {
+        let repo = crate::git::repo::tests::TempRepo::new("clean-cache");
+        let base = scratch_base(&repo);
+        let log = base.with_file_name(format!("{}-log", base.file_name().unwrap().to_string_lossy()));
+        let _ = std::fs::remove_file(&log);
+        set_local(&repo, "filter.count.clean", &format!("echo x >> {}; cat", log.display()));
+        repo.write(".gitattributes", "*.txt filter=count\n");
+        repo.write("a.txt", "one\n");
+        let lines = || std::fs::read_to_string(&log).unwrap_or_default().lines().count();
+        let objects = repo.dir.join(".git/objects");
+        let cache = Mutex::new(None);
+        let hour_ago = std::time::SystemTime::now() - Duration::from_secs(3600);
+        let settle = |rel: &str| {
+            std::fs::File::options().write(true).open(repo.dir.join(rel)).unwrap().set_modified(hour_ago).unwrap();
+        };
+        settle("a.txt");
+        settle(".gitattributes");
+        assert_eq!(clean_file_in(&base, &cache, &repo.dir, "a.txt", &objects).await.unwrap(), b"one\n");
+        assert_eq!(clean_file_in(&base, &cache, &repo.dir, "a.txt", &objects).await.unwrap(), b"one\n");
+        assert_eq!(lines(), 1);
+        repo.write("a.txt", "two\n");
+        assert_eq!(clean_file_in(&base, &cache, &repo.dir, "a.txt", &objects).await.unwrap(), b"two\n");
+        assert_eq!(lines(), 2);
+        // A file changed just now is never cached.
+        clean_file_in(&base, &cache, &repo.dir, "a.txt", &objects).await.unwrap();
+        clean_file_in(&base, &cache, &repo.dir, "a.txt", &objects).await.unwrap();
+        assert_eq!(lines(), 4);
+        let _ = std::fs::remove_file(&log);
+    }
+
+    #[test]
+    fn alternate_entry_quotes_a_colon() {
+        assert_eq!(alternate_entry(Path::new("a:b/objects")), OsString::from("\"a:b/objects\""));
+        assert_eq!(alternate_entry(Path::new("/x/y/objects")), OsString::from("/x/y/objects"));
     }
 }
