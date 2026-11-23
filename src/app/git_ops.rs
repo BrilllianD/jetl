@@ -324,6 +324,87 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn staging_runs_the_clean_filter_driver() {
+        let (mut app, dir) = test_app("stage-filter");
+        init_repo(&app, &[("a.txt", "a\n")]);
+        let root = app.workspace.root.clone();
+        git(&root, &["config", "filter.up.clean", "tr a-z A-Z"]);
+        std::fs::write(root.join(".gitattributes"), "*.txt filter=up\n").unwrap();
+        std::fs::write(root.join("a.txt"), "hello\n").unwrap();
+        app.git_request(GitRequest::Stage(vec!["a.txt".into()]));
+        handle_next(&mut app, op_done).await;
+        assert_eq!(git_out(&root, &["show", ":a.txt"]), "HELLO");
+        std::fs::write(root.join("b.txt"), "bee\n").unwrap();
+        app.git_request(GitRequest::StageAll);
+        handle_next(&mut app, op_done).await;
+        assert_eq!(git_out(&root, &["show", ":b.txt"]), "BEE");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn staging_reports_a_failing_required_filter() {
+        let (mut app, dir) = test_app("stage-filter-bad");
+        init_repo(&app, &[("a.txt", "a\n")]);
+        let root = app.workspace.root.clone();
+        git(&root, &["config", "filter.bad.clean", "false"]);
+        git(&root, &["config", "filter.bad.required", "true"]);
+        std::fs::write(root.join(".gitattributes"), "*.txt filter=bad\n").unwrap();
+        std::fs::write(root.join("a.txt"), "edited\n").unwrap();
+        app.git_request(GitRequest::Stage(vec!["a.txt".into()]));
+        handle_next(&mut app, op_done).await;
+        let n = app.notifications.last().unwrap();
+        assert_eq!(n.level, Level::Error, "{}", n.text);
+        assert!(n.text.contains("external filter 'false' failed"), "{}", n.text);
+        assert_eq!(git_out(&root, &["show", ":a.txt"]), "a");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn staging_records_a_deletion_and_works_from_a_subdirectory() {
+        let (mut app, dir) = test_app("stage-subdir");
+        init_repo(&app, &[("a.txt", "a\n")]);
+        let top = app.workspace.root.clone();
+        let sub = top.join("sub");
+        std::fs::create_dir(&sub).unwrap();
+        std::fs::write(sub.join("b.txt"), "b\n").unwrap();
+        git(&top, &["add", "."]);
+        git(&top, &["commit", "-qm", "sub"]);
+        std::fs::remove_file(top.join("a.txt")).unwrap();
+        std::fs::write(sub.join("b.txt"), "b2\n").unwrap();
+        std::fs::write(top.join("-x.txt"), "x\n").unwrap();
+        app.workspace.root = sub.clone();
+        app.git.root = sub.clone();
+        app.git_request(GitRequest::Stage(vec!["a.txt".into(), "sub/b.txt".into(), "-x.txt".into()]));
+        handle_next(&mut app, op_done).await;
+        let staged = git_out(&top, &["diff", "--cached", "--name-status"]);
+        let mut lines: Vec<&str> = staged.lines().collect();
+        lines.sort();
+        assert_eq!(lines, vec!["A\t-x.txt", "D\ta.txt", "M\tsub/b.txt"]);
+        std::fs::write(top.join("c.txt"), "c\n").unwrap();
+        app.git_request(GitRequest::StageAll);
+        handle_next(&mut app, op_done).await;
+        assert!(git_out(&top, &["diff", "--cached", "--name-status"]).lines().any(|l| l == "A\tc.txt"));
+        app.git_request(GitRequest::Stage(vec![]));
+        assert!(app.git.busy.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn stage_resolved_runs_git_add() {
+        let (mut app, dir) = test_app("stage-resolved");
+        diverged(&app);
+        let root = app.workspace.root.clone();
+        app.git_request(GitRequest::Merge("dev".into()));
+        handle_next(&mut app, op_done).await;
+        std::fs::write(root.join("a.txt"), "both\n").unwrap();
+        app.git_request(GitRequest::StageResolved("a.txt".into()));
+        handle_next(&mut app, op_done).await;
+        assert_eq!(git_out(&root, &["ls-files", "-u"]), "");
+        assert_eq!(git_out(&root, &["show", ":a.txt"]), "both");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
     async fn rebase_abort_restores_the_branch() {
         let (mut app, dir) = test_app("rebase-abort");
         with_history(&mut app);

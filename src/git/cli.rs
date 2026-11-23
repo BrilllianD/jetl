@@ -435,6 +435,19 @@ pub fn apply_args(cached: bool, reverse: bool) -> Vec<String> {
     v
 }
 
+/// `git add -A` of paths given top-relative: `:(top,literal)` pathspecs work from a
+/// subdirectory root and take `*`, `:` and a leading `-` literally. A deletion is recorded.
+pub fn add_args(rels: &[String]) -> Vec<String> {
+    let mut v = args(&["add", "-A", "--"]);
+    v.extend(rels.iter().map(|rel| format!(":(top,literal){rel}")));
+    v
+}
+
+/// `git add -A` of the whole work tree.
+pub fn add_all_args() -> Vec<String> {
+    args(&["add", "-A"])
+}
+
 /// Whether a patch on stdin takes out of the work tree cleanly (changes nothing).
 pub fn apply_check_reverse_args() -> Vec<String> {
     args(&["apply", "--check", "--reverse", "--whitespace=nowarn", "-"])
@@ -625,6 +638,12 @@ pub async fn commits_diff(root: &Path, spans: &[super::model::DiffSpan]) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn add_argument_lists() {
+        assert_eq!(add_args(&["-x.txt".into(), "a b".into()]), args(&["add", "-A", "--", ":(top,literal)-x.txt", ":(top,literal)a b"]));
+        assert_eq!(add_all_args(), args(&["add", "-A"]));
+    }
 
     #[test]
     fn shelf_argument_lists() {

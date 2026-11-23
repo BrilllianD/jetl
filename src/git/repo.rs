@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
-use git2::{BranchType, IndexAddOption, ObjectType, Repository, Status, StatusOptions};
+use git2::{BranchType, ObjectType, Repository, Status, StatusOptions};
 
 use super::merge::{ConflictSides, Special};
 use super::model::{
@@ -309,7 +309,9 @@ pub fn unstaged_base(root: &Path, rel: &str, old: Option<&str>) -> Result<(Vec<u
     Ok((base, regular.then_some((wd, objects))))
 }
 
-/// Stage paths: add files that exist, record deletions for the rest.
+/// Stage paths: add files that exist, record deletions for the rest. libgit2, runs
+/// no external filter driver; production stages with `git add`.
+#[cfg(test)]
 pub fn stage(root: &Path, rels: &[String]) -> Result<()> {
     let (repo, wd) = open(root)?;
     let mut index = repo.index()?;
@@ -325,10 +327,12 @@ pub fn stage(root: &Path, rels: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// libgit2, runs no external filter driver; production stages with `git add`.
+#[cfg(test)]
 pub fn stage_all(root: &Path) -> Result<()> {
     let (repo, _) = open(root)?;
     let mut index = repo.index()?;
-    index.add_all(["*"], IndexAddOption::DEFAULT, None)?;
+    index.add_all(["*"], git2::IndexAddOption::DEFAULT, None)?;
     // add_all does not record deletions of tracked files.
     index.update_all(["*"], None)?;
     index.write()?;

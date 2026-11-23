@@ -3,7 +3,7 @@
 use super::{App, Ctx};
 use crate::actions::PaletteKind;
 use crate::event::{AppMsg, Effect, Level};
-use crate::git::{GitOp, GitRequest};
+use crate::git::{GitOp, GitRequest, cli};
 use crate::ui::dialog::{Dialog, DialogId};
 
 impl App {
@@ -115,15 +115,18 @@ impl App {
             GitRequest::Progress(a) => self.progress_request(a),
             GitRequest::Refresh => self.apply_effects(vec![Effect::GitRefresh]),
             GitRequest::Stage(rels) => {
+                if rels.is_empty() {
+                    return;
+                }
                 let label = format!("stage {}", rels.join(" "));
-                self.git.run_repo(GitOp::Stage, label, move |root| repo::stage(root, &rels).map(|_| String::new()));
+                self.git.run_cli_steps_as(GitOp::Stage, vec![cli::add_args(&rels)], label);
             }
             GitRequest::Unstage(rels) => {
                 let label = format!("unstage {}", rels.join(" "));
                 self.git.run_repo(GitOp::Unstage, label, move |root| repo::unstage(root, &rels).map(|_| String::new()));
             }
             GitRequest::StageAll => {
-                self.git.run_repo(GitOp::Stage, "stage all".into(), |root| repo::stage_all(root).map(|_| String::new()));
+                self.git.run_cli_steps_as(GitOp::Stage, vec![cli::add_all_args()], "stage all".into());
             }
             GitRequest::UnstageAll => {
                 self.git.run_repo(GitOp::Unstage, "unstage all".into(), |root| repo::unstage_all(root).map(|_| String::new()));
@@ -137,7 +140,7 @@ impl App {
             GitRequest::StageResolved(rel) => {
                 let label = format!("stage {rel}");
                 let op = GitOp::Resolve(rel.clone());
-                self.git.run_repo(op, label, move |root| repo::stage(root, std::slice::from_ref(&rel)).map(|_| String::new()));
+                self.git.run_cli_steps_as(op, vec![cli::add_args(std::slice::from_ref(&rel))], label);
             }
             GitRequest::Discard(items) => {
                 let label = format!("discard {}", items.iter().map(|(_, p)| p.as_str()).collect::<Vec<_>>().join(" "));
