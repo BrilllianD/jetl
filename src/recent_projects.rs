@@ -63,8 +63,13 @@ pub fn load(file: &Path) -> Vec<RecentProject> {
 }
 
 /// Write atomically through `util::fs::write_atomic`: a unique temp file,
-/// fsync, rename, so two jetl instances never share a temp file.
+/// fsync, rename, so two jetl instances never share a temp file. A file held by
+/// `util::fs::hold` (unreadable and not movable aside) is not written: `Ok(())`.
 pub fn save(file: &Path, list: &[RecentProject]) -> Result<()> {
+    if crate::util::fs::held(file) {
+        tracing::debug!("recent projects {}: held, not written", file.display());
+        return Ok(());
+    }
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
     }
@@ -80,7 +85,9 @@ pub fn save(file: &Path, list: &[RecentProject]) -> Result<()> {
 /// under the file lock: a reply with a higher version saw a later state of
 /// the file. When `root` is given and the file is unreadable, it is first
 /// renamed aside (`util::fs::move_aside`) so the write does not replace it;
-/// the third value is the notice for the user then.
+/// the third value is the notice for the user then. When the move fails too,
+/// the file is held (`util::fs::hold`): it is never written again in this
+/// process, and later calls neither retry the move nor send a notice.
 pub fn update(file: &Path, root: Option<&Path>, at: u64) -> (u64, Vec<PathBuf>, Option<(Level, String)>) {
     let mut guard = FILE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     *guard += 1;
@@ -89,7 +96,9 @@ pub fn update(file: &Path, root: Option<&Path>, at: u64) -> (u64, Vec<PathBuf>, 
     let mut list = match read(file) {
         Ok(list) => list,
         Err(reason) => {
-            if root.is_some() {
+            if root.is_some() && crate::util::fs::held(file) {
+                tracing::warn!("recent projects {}: {reason}; held, not moved aside", file.display());
+            } else if root.is_some() {
                 let n = match crate::util::fs::move_aside(file) {
                     Ok(aside) => (
                         Level::Warn,
@@ -100,7 +109,14 @@ pub fn update(file: &Path, root: Option<&Path>, at: u64) -> (u64, Vec<PathBuf>, 
                         ),
                     ),
                     Err(e) => {
-                        (Level::Error, format!("Recent projects file {} could not be read ({reason}) or moved aside ({e})", file.display()))
+                        crate::util::fs::hold(file);
+                        (
+                            Level::Error,
+                            format!(
+                                "Recent projects file {} could not be read ({reason}) or moved aside ({e}); recent projects will not be saved until jetl restarts",
+                                file.display()
+                            ),
+                        )
                     }
                 };
                 tracing::warn!("{}", n.1);
@@ -240,6 +256,40 @@ mod tests {
             }
             std::fs::set_permissions(state, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_recent_projects_file_that_cannot_be_moved_aside_is_never_written() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let dir = std::env::temp_dir().join(format!("jetl-test-recent-held-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (ro, rw) = (dir.join("ro"), dir.join("rw"));
+        std::fs::create_dir_all(&ro).unwrap();
+        std::fs::create_dir_all(&rw).unwrap();
+        let a = dir.join("a");
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::write(rw.join("target.json"), "{not json").unwrap();
+        let file = ro.join("recent_projects.json");
+        symlink("../rw/target.json", &file).unwrap();
+        std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o555)).unwrap();
+        // SAFETY: geteuid has no preconditions.
+        let root = unsafe { libc::geteuid() } == 0;
+        if root || std::fs::File::create(ro.join("probe")).is_ok() {
+            std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        }
+        let first = update(&file, Some(&a), 1).2;
+        let second = update(&file, Some(&a), 2).2;
+        std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let Some((Level::Error, text)) = first else { panic!("first notice: {first:?}") };
+        assert!(text.starts_with(&format!("Recent projects file {} could not be read (", file.display())), "{text}");
+        assert!(text.ends_with("; recent projects will not be saved until jetl restarts"), "{text}");
+        assert!(second.is_none(), "{second:?}");
+        assert_eq!(std::fs::read_to_string(rw.join("target.json")).unwrap(), "{not json");
+        assert!(std::fs::symlink_metadata(&file).unwrap().file_type().is_symlink());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -92,6 +92,23 @@ pub fn move_aside(path: &Path) -> std::io::Result<PathBuf> {
     Ok(candidate)
 }
 
+static HELD: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+/// Mark `path` as a state file nothing may write in this process: a store calls it when
+/// [`move_aside`] failed on a file it could not read, so writing would destroy it. The path
+/// is compared as given; the mark lasts until the process ends.
+pub fn hold(path: &Path) {
+    let mut held = HELD.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !held.iter().any(|p| p == path) {
+        held.push(path.to_path_buf());
+    }
+}
+
+/// Whether [`hold`] was called for `path` in this process.
+pub fn held(path: &Path) -> bool {
+    HELD.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().any(|p| p == path)
+}
+
 /// `p` without `.` components and with `..` applied, so a file reached as
 /// `./src/a.rs` opens the same tab as `src/a.rs`.
 pub fn normalize(p: &Path) -> PathBuf {
@@ -278,6 +295,16 @@ mod tests {
         assert!(is_link(&ro.join("link.txt")));
         assert_eq!(std::fs::read_to_string(rw.join("t.txt")).unwrap(), "new");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hold_marks_only_that_path() {
+        let dir = std::env::temp_dir().join(format!("jetl-fs-hold-{}", std::process::id()));
+        let (a, b) = (dir.join("a"), dir.join("b"));
+        assert!(!held(&a));
+        hold(&a);
+        assert!(held(&a));
+        assert!(!held(&b));
     }
 
     #[cfg(unix)]

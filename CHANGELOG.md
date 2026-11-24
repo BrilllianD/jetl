@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The documentation panel of the completion popup no longer shows a description from the previous list after the list is asked for again at the same place (Ctrl+Space); before, an item could take an older item's documentation and auto-import (yman 515).
 - A breakpoint's verified, pending or failed state no longer lands on another breakpoint when lines were inserted or deleted above it while the debugger was answering; the answer is dropped and the moved breakpoints are sent again (yman 516).
 - Toggling an exception filter in View Breakpoints reaches every running session of the debug tree, not only the selected one, and a child session that declares no filters no longer erases the saved filter choices (yman 516).
+- When the recent projects file can be neither read nor moved aside, jetl no longer writes over it; the Error notice says recent projects will not be saved until jetl restarts (yman 550).
 
 ## [0.14.0] - 2026-11-24
 
