@@ -3058,6 +3058,17 @@ impl App {
         tracing::debug!("dap: breakpoints of {}: {requested:?} answered {result:?}", source.display());
         let skip = if selected { self.debug_run_to_answered(source, requested, result) } else { None };
         let Some(marks) = self.editor.breakpoint_marks_mut(source) else { return };
+        // An edit moved the marks since the request: positions no longer match, and the next tick asks again.
+        let sent = requested.iter().filter(|l| Some(**l) != skip);
+        let enabled = marks.iter().filter(|(_, m)| m.spec.enabled).map(|(l, _)| l).filter(|l| Some(**l) != skip);
+        if !sent.eq(enabled) {
+            tracing::debug!(
+                "dap {}: breakpoints of {} answered for {requested:?}, the marks moved since; dropped",
+                session.0,
+                source.display()
+            );
+            return;
+        }
         let mut lines = Vec::new();
         for (line, bp) in requested.iter().zip(result) {
             if Some(*line) == skip {
@@ -4538,6 +4549,34 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn an_answer_after_the_marks_moved_is_dropped() {
+        let (mut app, dir, _fakes, mut fake) = live("bp-moved", Order::LaunchEarly).await;
+        let a = six(&mut app);
+        toggle(&mut app, &a, 1);
+        toggle(&mut app, &a, 2);
+        app.focus.set(PanelId::Editor);
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert_eq!(keys(&app, &a), vec![2, 3]);
+        // The answer is for the marks before the edit, and no tick registered a newer request: neither mark takes it.
+        answered(
+            &mut app,
+            &a,
+            vec![1, 2],
+            vec![bp(json!({"id": 1, "verified": true})), bp(json!({"id": 2, "verified": false, "reason": "pending"}))],
+        );
+        assert_eq!(state(&app, &a, 2), BreakpointMark::default());
+        assert_eq!(state(&app, &a, 3), BreakpointMark::default());
+        // The next tick asks again for the moved lines, and that answer lands on both.
+        app.on_tick();
+        let m = fake.recv("setBreakpoints").await;
+        assert_eq!(lines(&m), vec![3, 4]);
+        answer(&fake, &m, json!([{"id": 1, "verified": true}, {"id": 2, "verified": true}]));
+        dap_until(&mut app, |x| state(x, &a, 3).state == BpState::Verified).await;
+        assert_eq!(state(&app, &a, 2).state, BpState::Verified);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
     async fn an_answer_touches_neither_a_closed_file_nor_a_gone_mark() {
         let (mut app, dir, _fakes, _fake) = live("bp-gone", Order::LaunchEarly).await;
         let root = app.workspace.root.clone();
@@ -4545,7 +4584,7 @@ pub(crate) mod tests {
         let a = six(&mut app);
         toggle(&mut app, &a, 1);
         toggle(&mut app, &a, 2);
-        // Mark 1 went after the request for [1, 2]: the second result is still mark 2's.
+        // Mark 1 went after the request for [1, 2]: the marks no longer match it, the whole answer is dropped.
         toggle(&mut app, &a, 1);
         answered(
             &mut app,
@@ -4554,8 +4593,7 @@ pub(crate) mod tests {
             vec![bp(json!({"id": 1, "verified": true})), bp(json!({"id": 2, "verified": false, "reason": "pending"}))],
         );
         assert_eq!(keys(&app, &a), vec![2]);
-        let mark = state(&app, &a, 2);
-        assert_eq!((mark.state, mark.id), (BpState::Pending, Some(2)));
+        assert_eq!(state(&app, &a, 2), BreakpointMark::default());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -10543,7 +10581,12 @@ pub(crate) mod tests {
             ],
         );
         assert_eq!(rows(&app), want(["verified", "failed: bad thing", "pending"]));
-        answered(&mut app, &a, vec![1], vec![bp(json!({"verified": true, "line": 7}))]);
+        answered(
+            &mut app,
+            &a,
+            vec![1, 3, 4],
+            vec![bp(json!({"verified": true, "line": 7})), bp(json!({"verified": true})), bp(json!({"verified": true}))],
+        );
         assert_eq!(rows(&app)[0], row("a.log:2", "if i == 3", "verified, moved to line 7"));
         // Both texts, one line each; a failure with no message.
         app.editor.set_breakpoint_spec(
@@ -10551,7 +10594,12 @@ pub(crate) mod tests {
             4,
             BreakpointSpec { condition: Some("c\u{1b}[0m".into()), log_message: Some("m".into()), ..Default::default() },
         );
-        answered(&mut app, &a, vec![4], vec![bp(json!({"verified": false, "reason": "failed"}))]);
+        answered(
+            &mut app,
+            &a,
+            vec![1, 3, 4],
+            vec![bp(json!({"verified": true})), bp(json!({"verified": true})), bp(json!({"verified": false, "reason": "failed"}))],
+        );
         assert_eq!(rows(&app)[2], row("a.log:5", "if c · log m", "failed"));
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -12745,16 +12793,17 @@ pub(crate) mod tests {
     async fn session_tree_a_childs_pending_answer_keeps_a_verified_mark() {
         let (mut app, dir, _fakes, _root, _child, a, root, child) = two_sessions("tree-verdict-keep").await;
         let pending = || bp(json!({"id": 1, "verified": false, "reason": "pending"}));
-        answered_by(&mut app, root, &a, vec![1], vec![bp(json!({"id": 1, "verified": true, "line": 3}))]);
-        answered_by(&mut app, child, &a, vec![1], vec![pending()]);
+        let other = || bp(json!({"id": 2, "verified": true}));
+        answered_by(&mut app, root, &a, vec![1, 3], vec![bp(json!({"id": 1, "verified": true, "line": 3})), other()]);
+        answered_by(&mut app, child, &a, vec![1, 3], vec![pending(), other()]);
         let m = state(&app, &a, 1);
         assert_eq!((m.state, m.adapter_line), (BpState::Verified, Some(2)));
         assert_eq!(m.verdict(child).unwrap().state, BpState::Pending);
-        answered_by(&mut app, child, &a, vec![1], vec![bp(json!({"id": 1, "verified": true}))]);
-        answered_by(&mut app, root, &a, vec![1], vec![pending()]);
+        answered_by(&mut app, child, &a, vec![1, 3], vec![bp(json!({"id": 1, "verified": true})), other()]);
+        answered_by(&mut app, root, &a, vec![1, 3], vec![pending(), other()]);
         let m = state(&app, &a, 1);
         assert_eq!((m.state, m.adapter_line), (BpState::Verified, None), "the lowest verified session's line");
-        answered_by(&mut app, child, &a, vec![1], vec![pending()]);
+        answered_by(&mut app, child, &a, vec![1, 3], vec![pending(), other()]);
         assert_eq!(state(&app, &a, 1).state, BpState::Pending);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -12780,8 +12829,8 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn session_tree_a_childs_end_drops_its_verdicts() {
         let (mut app, dir, _fakes, _root, child_fake, a, root, child) = two_sessions("tree-verdict-end").await;
-        answered_by(&mut app, root, &a, vec![1], vec![bp(json!({"id": 1, "verified": false}))]);
-        answered_by(&mut app, child, &a, vec![1], vec![bp(json!({"id": 1, "verified": true}))]);
+        answered_by(&mut app, root, &a, vec![1, 3], vec![bp(json!({"id": 1, "verified": false})), bp(json!({"id": 2, "verified": false}))]);
+        answered_by(&mut app, child, &a, vec![1, 3], vec![bp(json!({"id": 1, "verified": true})), bp(json!({"id": 2, "verified": true}))]);
         assert_eq!(state(&app, &a, 1).state, BpState::Verified);
         child_fake.close();
         within("the child's end", dap_until(&mut app, |a| a.debug.tree().len() == 1)).await;

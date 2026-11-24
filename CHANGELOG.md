@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Accepting a completion whose text has Windows line breaks puts the caret right after the inserted text; before, it landed one character further for each line break (yman 515).
 - Files whose path holds `[`, `]`, `|` or `^` (such as Next.js routes like `app/[slug]/page.tsx`) are opened on the language server; before, they got no completion, diagnostics or navigation (yman 515).
 - The documentation panel of the completion popup no longer shows a description from the previous list after the list is asked for again at the same place (Ctrl+Space); before, an item could take an older item's documentation and auto-import (yman 515).
+- A breakpoint's verified, pending or failed state no longer lands on another breakpoint when lines were inserted or deleted above it while the debugger was answering; the answer is dropped and the moved breakpoints are sent again (yman 516).
 
 ## [0.14.0] - 2026-11-24
 
