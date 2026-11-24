@@ -25,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A hot-exit dump is flushed to disk before it replaces the previous one, so a power loss right after quitting no longer leaves empty or partial tab texts (yman 551).
 - Delete Line on the last line of a file that ends with a line break keeps that final break (yman 559).
 - Rerun Failed's refusal of a string run configuration now reads "uses shell syntax (pipes, lists, quotes or comments)", so a quoted pytest string or a trailing comment is no longer called a pipeline or command list (yman 556).
+- Move Line, Sort Lines and Reverse Lines no longer merge a line ending in a lone CR with an empty line after it (yman 560).
 
 ## [0.14.0] - 2026-11-24
 

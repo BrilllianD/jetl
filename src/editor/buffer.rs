@@ -1687,7 +1687,8 @@ impl Buffer {
     /// is the block (up to `last_line()`, so the final line break stays). A
     /// block already in order changes nothing; with no change there is no undo
     /// step. One undo step otherwise; the selections stay where they are.
-    /// Each line keeps its own line break.
+    /// Each line keeps its own line break, unless a lone `\r` would merge
+    /// with the next empty line's `\n`; then the two swap breaks.
     pub fn reorder_lines(&mut self, order: LineOrder) {
         let mut blocks: Vec<(usize, usize)> = Vec::new();
         for s in self.view.sels.iter().filter(|s| !s.is_empty()) {
@@ -1708,6 +1709,7 @@ impl Buffer {
                 LineOrder::Reverse => lines.reverse(),
             }
             keep_last_unbroken(&mut lines);
+            split_cr_lf(&mut lines);
             let new: String = lines.iter().flat_map(|(t, e)| [t.as_str(), e.as_str()]).collect();
             let start = line_range(&self.rope, l0).start;
             let end = line_range(&self.rope, l1).end;
@@ -1722,7 +1724,9 @@ impl Buffer {
     /// Swap the selected lines (or the caret line) of every caret with the
     /// line above or below; the selections move with them. No-op when any
     /// of them is at the document edge; the empty line after a final line
-    /// break does not count as a line. Each line keeps its own line break;
+    /// break does not count as a line. Each line keeps its own line break,
+    /// unless a lone `\r` would merge with the next empty line's `\n`; then
+    /// the two swap breaks;
     /// the last line of a file without a final break stays without one.
     pub fn move_lines(&mut self, up: bool) {
         let blocks = self.line_blocks();
@@ -1757,6 +1761,7 @@ impl Buffer {
                 lines.rotate_right(nb_lines);
             }
             keep_last_unbroken(&mut lines);
+            split_cr_lf(&mut lines);
             let new: String = lines.iter().flat_map(|(t, e)| [t.as_str(), e.as_str()]).collect();
             if !self.view.folds.is_empty() && !self.read_only {
                 // Folds in the span: the block's go by the neighbour's size,
@@ -1958,6 +1963,18 @@ fn keep_last_unbroken(lines: &mut [(String, String)]) {
     if let Some(i) = lines[..last].iter().position(|(_, e)| e.is_empty()) {
         let brk = std::mem::take(&mut lines[last].1);
         lines[i].1 = brk;
+    }
+}
+
+/// A lone `\r` break followed by an empty line whose break is `\n` would
+/// read as one `\r\n` break and merge the two lines: swap their breaks
+/// (`\n`, then `\r`), so the line count and the breaks stay.
+fn split_cr_lf(lines: &mut [(String, String)]) {
+    for i in 1..lines.len() {
+        if lines[i - 1].1 == "\r" && lines[i].0.is_empty() && lines[i].1 == "\n" {
+            lines[i - 1].1 = "\n".into();
+            lines[i].1 = "\r".into();
+        }
     }
 }
 
@@ -3101,6 +3118,26 @@ g()
         assert_eq!(buf.text(), "c\na\nb\nz\n");
         buf.reorder_lines(LineOrder::Reverse);
         assert_eq!(buf.text(), "b\na\nc\nz\n");
+    }
+
+    #[test]
+    fn reverse_and_move_lines_keep_a_lone_cr_line_apart() {
+        let mut buf = b("\na\r");
+        buf.goto_line(0, 0);
+        buf.reorder_lines(LineOrder::Reverse);
+        assert_eq!(buf.text(), "a\n\r");
+        assert_eq!(buf.rope.len_lines(), 3);
+        let mut buf = b("\na\r");
+        buf.goto_line(1, 0);
+        buf.move_lines(true);
+        assert_eq!(buf.text(), "a\n\r");
+        assert_eq!(buf.cursor_line_col(), (0, 0));
+        let mut buf = b("a\r\nb\r\n");
+        buf.reorder_lines(LineOrder::Reverse);
+        assert_eq!(buf.text(), "b\r\na\r\n");
+        let mut buf = b("x\ry\rz\r");
+        buf.reorder_lines(LineOrder::Reverse);
+        assert_eq!(buf.text(), "z\ry\rx\r");
     }
 
     #[test]
