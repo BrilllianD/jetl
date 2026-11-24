@@ -87,10 +87,25 @@ pub fn language_id(name: &str) -> &str {
     }
 }
 
-/// The `file://` URI of an absolute path.
+/// The `file://` URI of an absolute path. Bytes of the path that RFC 3986
+/// does not allow in it (`[`, `]`, `|`, `^`, `\`, `{`, `}`, ...) are
+/// percent-escaped, since `url` leaves them as they are and the strict `Uri`
+/// parser refuses them.
 pub fn uri(path: &Path) -> Option<Uri> {
     let url = url::Url::from_file_path(path).ok()?;
-    url.as_str().parse().ok()
+    let s = url.as_str();
+    // A file URL built from a path has no query or fragment: the path is the suffix.
+    let (head, tail) = s.split_at(s.len() - url.path().len());
+    let mut out = String::with_capacity(s.len() + 8);
+    out.push_str(head);
+    for b in tail.bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~!$&'()*+,;=:@/%".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out.parse().ok()
 }
 
 /// The path of a `file://` URI.
@@ -154,6 +169,19 @@ pub(crate) mod tests {
         assert_eq!(u.as_str(), "file:///tmp/a%20dir/%E6%97%A5%E6%9C%AC.rs");
         assert_eq!(path(&u).unwrap(), p);
         assert!(uri(Path::new("relative.rs")).is_none());
+    }
+
+    #[test]
+    fn uris_escape_reserved_path_chars() {
+        for p in ["/r/app/[slug]/page.tsx", "/r/a|b.rs", "/r/a^b.rs", "/r/a\\b.rs", "/r/{x}.rs"] {
+            let p = Path::new(p);
+            let u = uri(p).unwrap_or_else(|| panic!("no uri for {p:?}"));
+            assert_eq!(path(&u).unwrap(), p);
+        }
+        let u = uri(Path::new("/r/app/[slug]/page.tsx")).unwrap();
+        assert_eq!(u.as_str(), "file:///r/app/%5Bslug%5D/page.tsx");
+        let plain = "/r/a@b:c+d=e,f;g!h$i&j'k(l)m*n~o-p_q.rs";
+        assert_eq!(uri(Path::new(plain)).unwrap().as_str(), format!("file://{plain}"));
     }
 
     #[test]
