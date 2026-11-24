@@ -245,11 +245,8 @@ impl App {
         self.dirty_frame = true;
     }
 
-    /// Close the popup and forget the request on its way.
-    pub(super) fn completion_close(&mut self) {
-        if self.completion.take().is_some() {
-            self.dirty_frame = true;
-        }
+    /// Forget the docs request and cancel its `completionItem/resolve`.
+    fn completion_docs_forget(&mut self) {
         if let Some((seq, ..)) = self.lsp.completion.docs.take()
             && self.lsp.inflight.get(RESOLVE).is_some_and(|f| f.seq == seq)
             && let Some(old) = self.lsp.inflight.remove(RESOLVE)
@@ -257,6 +254,14 @@ impl App {
         {
             c.cancel(old.id);
         }
+    }
+
+    /// Close the popup and forget the request on its way.
+    pub(super) fn completion_close(&mut self) {
+        if self.completion.take().is_some() {
+            self.dirty_frame = true;
+        }
+        self.completion_docs_forget();
         if self.lsp.completion.request.take().is_some()
             && let Some(old) = self.lsp.inflight.remove(COMPLETION)
             && let Some(c) = self.lsp.clients.get(&old.server)
@@ -486,6 +491,7 @@ impl App {
         state.add_snippets(snippets, &mut self.lsp.completion.matcher);
         self.dirty_frame = true;
         if state.order.is_empty() && !state.incomplete {
+            self.completion_docs_forget();
             self.completion = None;
             if explicit {
                 self.lsp_hint("No suggestions");
@@ -495,6 +501,7 @@ impl App {
         self.hover = None;
         let mut popup = CompletionPopup::new(state, self.editor.focused_group().id);
         popup.armed = armed;
+        self.completion_docs_forget();
         self.completion = Some(popup);
     }
 }
@@ -967,6 +974,43 @@ mod tests {
         key(&mut app, KeyCode::Enter);
         assert_eq!(text(&app), "use a::pb;\nfn main() {\n    pb\n}\n");
         assert!(sent(&app, &mut server).await.iter().all(|m| m["method"] != "completionItem/resolve"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn docs_answer_of_a_replaced_list_is_dropped() {
+        let (mut app, mut server, dir) = setup("compl-docs-replaced", true).await;
+        typ(&mut app, "p");
+        let req = completion_req(&mut server).await;
+        reply(&mut app, &mut server, &req, two_items()).await;
+        let tick = |app: &mut App| {
+            let now = Instant::now();
+            app.completion_docs_tick(now);
+            app.completion_docs_tick(now + DOCS_DELAY);
+        };
+        tick(&mut app);
+        let res = server.recv("completionItem/resolve").await;
+        assert_eq!(res["params"]["data"], json!(1));
+        // The list is asked for again at the same caret: same origin.
+        app.handle_key(KeyEvent::new(KeyCode::Char(' '), KeyModifiers::CONTROL));
+        let req = completion_req(&mut server).await;
+        reply(&mut app, &mut server, &req, two_items()).await;
+        let docs = |text: &str| json!({"label": "pa", "documentation": {"kind": "markdown", "value": text}});
+        reply(&mut app, &mut server, &res, docs("Old")).await;
+        let p = app.completion.as_ref().expect("the popup");
+        assert!(p.docs.is_none());
+        assert!(p.resolved.is_empty());
+        assert!(p.state.items[0].documentation.is_none());
+        let cancel = server.recv("$/cancelRequest").await;
+        assert_eq!(cancel["params"]["id"], res["id"]);
+        // The new list resolves and shows its own docs.
+        tick(&mut app);
+        let res = server.recv("completionItem/resolve").await;
+        assert_eq!(res["params"]["data"], json!(1));
+        reply(&mut app, &mut server, &res, docs("New")).await;
+        let d = app.completion.as_ref().unwrap().docs.as_ref().expect("the docs");
+        assert_eq!(d.item, 0);
+        assert_eq!(d.lines[0].text, "New");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
