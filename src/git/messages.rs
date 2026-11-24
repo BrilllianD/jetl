@@ -2,7 +2,8 @@
 //! `<state>/commit_messages/<fnv hash of the repository's git dir>.json`.
 //! Worktrees of one repository share their git dir, so they share the
 //! history. Every call is blocking (run it in `spawn_blocking`). An unreadable
-//! file reads as empty; `record` first moves it aside (`util::fs::move_aside`).
+//! file reads as empty; `record` first moves it aside (`util::fs::move_aside`),
+//! and a file that cannot be moved either is held (`util::fs::hold`): never written again.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -75,12 +76,18 @@ pub fn load(dir: &Path, root: &Path) -> Vec<String> {
 /// Add a message to the history of the repository at `root`. An unreadable
 /// file is first renamed aside, so the write does not replace it; the first
 /// value is then the notice for the user. The second is the result of the write.
+/// When the move fails too, the file is held (`util::fs::hold`): this call and
+/// later ones write nothing (`Ok`) and later ones send no notice.
 pub fn record(dir: &Path, root: &Path, message: &str) -> (Option<(Level, String)>, Result<()>) {
     let Some(key) = repo_key(root) else { return (None, Ok(())) };
     let _guard = FILE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let file = file_for(dir, &key);
     let mut notice = None;
     let mut messages = read(&file, &key).unwrap_or_else(|reason| {
+        if crate::util::fs::held(&file) {
+            tracing::warn!("commit messages {}: {reason}; held, not moved aside", file.display());
+            return Vec::new();
+        }
         let n = match crate::util::fs::move_aside(&file) {
             Ok(aside) => (
                 Level::Warn,
@@ -91,7 +98,14 @@ pub fn record(dir: &Path, root: &Path, message: &str) -> (Option<(Level, String)
                 ),
             ),
             Err(e) => {
-                (Level::Error, format!("Commit message history {} could not be read ({reason}) or moved aside ({e})", file.display()))
+                crate::util::fs::hold(&file);
+                (
+                    Level::Error,
+                    format!(
+                        "Commit message history {} could not be read ({reason}) or moved aside ({e}); commit messages will not be saved until jetl restarts",
+                        file.display()
+                    ),
+                )
             }
         };
         tracing::warn!("{}", n.1);
@@ -99,6 +113,10 @@ pub fn record(dir: &Path, root: &Path, message: &str) -> (Option<(Level, String)
         Vec::new()
     });
     push(&mut messages, message);
+    if crate::util::fs::held(&file) {
+        tracing::debug!("commit messages {}: held, not written", file.display());
+        return (notice, Ok(()));
+    }
     let saved = (|| {
         std::fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
         let json = serde_json::to_string_pretty(&History { repo: key, messages })?;
@@ -133,5 +151,40 @@ mod tests {
             push(&mut list, &i.to_string());
         }
         assert_eq!((list.len(), list[0].as_str()), (MAX, "54"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_commit_message_history_that_cannot_be_moved_aside_is_never_written() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let r = TempRepo::new("messages-held");
+        let base = std::env::temp_dir().join(format!("jetl-test-messages-ro-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (ro, rw) = (base.join("ro"), base.join("rw"));
+        std::fs::create_dir_all(&ro).unwrap();
+        std::fs::create_dir_all(&rw).unwrap();
+        std::fs::write(rw.join("target.json"), "{not json").unwrap();
+        let key = repo_key(&r.dir).unwrap();
+        let file = file_for(&ro, &key);
+        symlink("../rw/target.json", &file).unwrap();
+        std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o555)).unwrap();
+        // SAFETY: geteuid has no preconditions.
+        let root = unsafe { libc::geteuid() } == 0;
+        if root || std::fs::File::create(ro.join("probe")).is_ok() {
+            std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let _ = std::fs::remove_dir_all(&base);
+            return;
+        }
+        let first = record(&ro, &r.dir, "one");
+        let second = record(&ro, &r.dir, "two");
+        std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(first.1.is_ok() && second.1.is_ok(), "{:?} {:?}", first.1, second.1);
+        assert_eq!(std::fs::read_to_string(rw.join("target.json")).unwrap(), "{not json");
+        assert!(std::fs::symlink_metadata(&file).unwrap().file_type().is_symlink());
+        let Some((Level::Error, text)) = first.0 else { panic!("first notice: {:?}", first.0) };
+        assert!(text.starts_with(&format!("Commit message history {} could not be read (", file.display())), "{text}");
+        assert!(text.ends_with("; commit messages will not be saved until jetl restarts"), "{text}");
+        assert!(second.0.is_none(), "{:?}", second.0);
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

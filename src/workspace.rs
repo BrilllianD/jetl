@@ -699,7 +699,9 @@ impl Session {
 
     /// Like [`Session::load`], but an unreadable file is renamed aside
     /// (`util::fs::move_aside`) before anything can save over it. The second
-    /// value is the notice for the user.
+    /// value is the notice for the user. When the move fails too, the file is
+    /// held (`util::fs::hold`): [`Session::save`] writes nothing, and later
+    /// calls neither retry the move nor send a notice.
     pub(crate) fn load_or_move_aside(sessions_dir: &Path, root: &Path) -> (Option<Session>, Option<(Level, String)>) {
         match Self::read(sessions_dir, root) {
             Ok(s) => (s, None),
@@ -717,6 +719,10 @@ impl Session {
             }
             Err(Unreadable::Bad(reason)) => {
                 let file = Self::file_for(sessions_dir, root);
+                if crate::util::fs::held(&file) {
+                    tracing::warn!("session {}: {reason}; held, not moved aside", file.display());
+                    return (None, None);
+                }
                 let notice = match crate::util::fs::move_aside(&file) {
                     Ok(aside) => (
                         Level::Warn,
@@ -726,7 +732,16 @@ impl Session {
                             aside.display()
                         ),
                     ),
-                    Err(e) => (Level::Error, format!("Session file {} could not be read ({reason}) or moved aside ({e})", file.display())),
+                    Err(e) => {
+                        crate::util::fs::hold(&file);
+                        (
+                            Level::Error,
+                            format!(
+                                "Session file {} could not be read ({reason}) or moved aside ({e}); the session will not be saved until jetl restarts",
+                                file.display()
+                            ),
+                        )
+                    }
                 };
                 tracing::warn!("{}", notice.1);
                 (None, Some(notice))
@@ -735,9 +750,14 @@ impl Session {
     }
 
     /// Write atomically through `util::fs::write_atomic` (a unique temp file per call, then rename).
+    /// A held file (`util::fs::hold`) is not written: `Ok(())`.
     pub fn save(&self, sessions_dir: &Path) -> Result<()> {
-        std::fs::create_dir_all(sessions_dir).with_context(|| format!("create {}", sessions_dir.display()))?;
         let file = Self::file_for(sessions_dir, &self.root);
+        if crate::util::fs::held(&file) {
+            tracing::debug!("session {}: held, not written", file.display());
+            return Ok(());
+        }
+        std::fs::create_dir_all(sessions_dir).with_context(|| format!("create {}", sessions_dir.display()))?;
         if let Ok(old) = std::fs::read_to_string(&file)
             && let Ok(p) = serde_json::from_str::<VersionProbe>(&old)
             && p.version > SESSION_VERSION
@@ -1910,6 +1930,41 @@ mod tests {
         let Some((Level::Warn, t)) = notice else { panic!("expected a Warn notice, got {notice:?}") };
         assert!(t.starts_with(&format!("Session file {} is from a newer jetl (format 999", file.display())), "{t}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_session_file_that_cannot_be_moved_aside_is_never_written() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let base = temp_dir("held");
+        let _ = std::fs::remove_dir_all(&base);
+        let (ro, rw) = (base.join("ro"), base.join("rw"));
+        std::fs::create_dir_all(&ro).unwrap();
+        std::fs::create_dir_all(&rw).unwrap();
+        std::fs::write(rw.join("target.json"), "{not json").unwrap();
+        let root = Path::new("/tmp/p");
+        let file = Session::file_for(&ro, root);
+        symlink("../rw/target.json", &file).unwrap();
+        std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o555)).unwrap();
+        // SAFETY: geteuid has no preconditions.
+        let is_root = unsafe { libc::geteuid() } == 0;
+        if is_root || std::fs::File::create(ro.join("probe")).is_ok() {
+            std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let _ = std::fs::remove_dir_all(&base);
+            return;
+        }
+        let first = Session::load_or_move_aside(&ro, root);
+        let saved = Session { root: root.into(), ..Default::default() }.save(&ro);
+        let second = Session::load_or_move_aside(&ro, root);
+        std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(saved.is_ok(), "{saved:?}");
+        assert_eq!(std::fs::read_to_string(rw.join("target.json")).unwrap(), "{not json");
+        assert!(std::fs::symlink_metadata(&file).unwrap().file_type().is_symlink());
+        let (None, Some((Level::Error, text))) = first else { panic!("first: {first:?}") };
+        assert!(text.starts_with(&format!("Session file {} could not be read (", file.display())), "{text}");
+        assert!(text.ends_with("; the session will not be saved until jetl restarts"), "{text}");
+        assert_eq!(second, (None, None));
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
