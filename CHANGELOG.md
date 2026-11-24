@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-11-24
+
 ### Changed
 
 - A debug block's `launch.env` is merged key by key over the configuration's `env` (and, under gdb, jetl's environment) instead of replacing it, so `env = { A = "1" }` no longer drops `PATH` and `HOME` from the program's environment; the block's value wins for a key both set (yman 516).
@@ -982,7 +984,8 @@ First release.
   for Phase 11).
 - No 3-pane conflict resolver; conflicted files show as `U` and are resolved in the editor.
 
-[Unreleased]: https://bitbucket.org/BrilllianD/jetl-ide/branches/compare/HEAD..v0.14.0
+[Unreleased]: https://bitbucket.org/BrilllianD/jetl-ide/branches/compare/HEAD..v0.15.0
+[0.15.0]: https://bitbucket.org/BrilllianD/jetl-ide/src/v0.15.0/
 [0.14.0]: https://bitbucket.org/BrilllianD/jetl-ide/src/v0.14.0/
 [0.13.0]: https://bitbucket.org/BrilllianD/jetl-ide/src/v0.13.0/
 [0.12.0]: https://bitbucket.org/BrilllianD/jetl-ide/src/v0.12.0/
