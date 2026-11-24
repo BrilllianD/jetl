@@ -297,11 +297,6 @@ impl App {
         }
     }
 
-    /// `git push -u <remote> <branch>`.
-    pub(super) fn push_upstream(&mut self, branch: String, remote: String) {
-        self.git.run_cli(GitOp::PushUpstream(branch.clone()), vec!["push".into(), "-u".into(), remote, branch]);
-    }
-
     pub(super) fn git_op_done(&mut self, op: GitOp, label: String, ok: bool, output: String) {
         self.git_panel.log_op(&label, ok, &output);
         if self.worktree_op_done(&op, ok, &output) {

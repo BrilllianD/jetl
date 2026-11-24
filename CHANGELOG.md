@@ -28,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Move Line, Sort Lines and Reverse Lines no longer merge a line ending in a lone CR with an empty line after it (yman 560).
 - Word motion, double-click, word delete and the highlighted occurrences keep combining marks with the letter before them, so é written as e plus U+0301 is one word (yman 561).
 - Left over a very long run of flag emoji no longer splits a flag in two (yman 561).
+- Push with upstream (the "Branch has no upstream" dialogs) now runs through the same request path as every other git operation; what it runs is unchanged (yman 562).
 
 ## [0.14.0] - 2026-11-24
 

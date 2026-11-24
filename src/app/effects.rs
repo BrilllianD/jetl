@@ -267,6 +267,9 @@ impl App {
             GitRequest::Push => {
                 self.git.run_cli(GitOp::Push, vec!["push".into()]);
             }
+            GitRequest::PushUpstream { branch, remote } => {
+                self.git.run_cli(GitOp::PushUpstream(branch.clone()), vec!["push".into(), "-u".into(), remote, branch]);
+            }
             GitRequest::PushDialog => self.push_dialog(false, false, 0),
             GitRequest::PushWith { tags, force_lease } => {
                 self.git.run_cli_steps(GitOp::Push, crate::git::cli::push_steps(force_lease, tags));

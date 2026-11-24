@@ -381,10 +381,12 @@ impl App {
                 self.git_request(crate::git::GitRequest::ApplyPatch { patch, cached: false, reverse: true, op })
             }
             (DialogId::GitDiscard(items), DialogResult::Button(0)) => self.git_request(crate::git::GitRequest::Discard(items)),
-            (DialogId::PushSetUpstream { branch, remote }, DialogResult::Button(0)) => self.push_upstream(branch, remote),
+            (DialogId::PushSetUpstream { branch, remote }, DialogResult::Button(0)) => {
+                self.git_request(crate::git::GitRequest::PushUpstream { branch, remote })
+            }
             (DialogId::PushUpstreamRemote { branch, remotes }, DialogResult::Choice(i)) => {
                 if let Some(remote) = remotes.get(i) {
-                    self.push_upstream(branch, remote.clone());
+                    self.git_request(crate::git::GitRequest::PushUpstream { branch, remote: remote.clone() });
                 }
             }
             (DialogId::SwitchRootDirty(root), DialogResult::Button(0)) => self.save_then(AfterSave::SwitchRoot(root)),

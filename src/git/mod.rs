@@ -372,6 +372,11 @@ pub enum GitRequest {
         op: GitOp,
     },
     Push,
+    /// git push -u <remote> <branch> (the set-upstream dialogs answered).
+    PushUpstream {
+        branch: String,
+        remote: String,
+    },
     /// Git > Push…: the dialog with tags and force with lease.
     PushDialog,
     PushWith {
@@ -1275,6 +1280,7 @@ mod tests {
             GitRequest::Refresh,
             GitRequest::Stage(vec![]),
             GitRequest::Fetch,
+            GitRequest::PushUpstream { branch: "b".into(), remote: "o".into() },
             GitRequest::Progress(ProgressAction::Abort),
             GitRequest::LoadShelf,
             GitRequest::ShelfDelete { id: 1, name: "n".into() },
