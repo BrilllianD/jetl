@@ -29,6 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Word motion, double-click, word delete and the highlighted occurrences keep combining marks with the letter before them, so é written as e plus U+0301 is one word (yman 561).
 - Left over a very long run of flag emoji no longer splits a flag in two (yman 561).
 - Push with upstream (the "Branch has no upstream" dialogs) now runs through the same request path as every other git operation; what it runs is unchanged (yman 562).
+- A commit whose hook rewrites files now reloads the clean tabs of those files without a file watcher, and Local History keeps their content from before the commit (yman 563).
 
 ## [0.14.0] - 2026-11-24
 

@@ -106,6 +106,7 @@ impl GitOp {
                 | GitOp::Stash
                 | GitOp::Shelve(_)
                 | GitOp::Unshelve(_)
+                | GitOp::Commit { .. }
                 | GitOp::Checkout(_)
                 | GitOp::CherryPick(_)
                 | GitOp::Revert(_)
@@ -1223,6 +1224,8 @@ mod tests {
             GitOp::Stash,
             GitOp::Shelve("n".into()),
             GitOp::Unshelve("n".into()),
+            GitOp::Commit { push: false, amend: false },
+            GitOp::Commit { push: true, amend: true },
             GitOp::Checkout("x".into()),
             GitOp::CherryPick("x".into()),
             GitOp::Revert("x".into()),
@@ -1239,7 +1242,6 @@ mod tests {
         let no = [
             GitOp::Stage,
             GitOp::Unstage,
-            GitOp::Commit { push: false, amend: false },
             GitOp::Push,
             GitOp::PushUpstream("b".into()),
             GitOp::Fetch,

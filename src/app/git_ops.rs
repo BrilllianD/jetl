@@ -1084,6 +1084,26 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn a_commit_hook_that_rewrites_a_file_reloads_and_snapshots_it() {
+        let (mut app, dir) = test_app("commit-hook-rewrites");
+        with_history(&mut app);
+        staged(&app);
+        let root = app.workspace.root.clone();
+        let a = root.join("a.txt");
+        app.editor.open_text(a.clone(), "b\n", false, &app.theme);
+        hook(&root, "pre-commit", "printf 'hooked\\n' > a.txt");
+        let (ok, output) = commit_done(&mut app, "m", false).await;
+        assert!(ok, "{output}");
+        assert_eq!(git_out(&root, &["show", "HEAD:a.txt"]), "b");
+        assert_eq!(std::fs::read_to_string(&a).unwrap(), "hooked\n");
+        assert_eq!(app.editor.active_buffer().unwrap().text(), "hooked\n");
+        let snaps = crate::app::history::tests::snapshots(&app, &a);
+        assert!(snaps.contains(&("Before commit: m".to_string(), "b\n".to_string())), "{snaps:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn commit_honours_commit_gpg_sign() {
         let (mut app, dir) = test_app("commit-gpg-sign");
         let head = staged(&app);

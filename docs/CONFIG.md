@@ -1061,7 +1061,7 @@ folder, git or not, scratch files included. A snapshot is taken on every
 save (Ctrl+S, Save All, autosave, Save As, the saves of closing and
 quitting) of the text written, and before jetl overwrites or deletes a
 file: a git operation that rewrites the work tree (switch, checkout, pull,
-merge, rebase, cherry-pick, revert, stash, discard of files or changes,
+commit (whose hooks may rewrite files), merge, rebase, cherry-pick, revert, stash, discard of files or changes,
 taking one side of a conflict) first stores every changed or untracked file
 of the repository (at most 500), Force remove of a worktree in the
 Worktrees window stores the changed and untracked files of that worktree
