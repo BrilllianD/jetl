@@ -542,7 +542,9 @@ fn drop_jest_name_pattern_in_shell(s: &str) -> Option<String> {
     Some(words.join(" "))
 }
 
-const NEEDS_SINGLE_COMMAND: &str = "Rerun Failed needs a single command; this run configuration is a shell pipeline or command list";
+/// Shared refusal for a compound shell string and a pytest string with a quote or backslash.
+const NEEDS_SINGLE_COMMAND: &str =
+    "Rerun Failed needs a single command; this run configuration uses shell syntax (pipes, lists, quotes or comments)";
 
 /// Whether `s` holds a pipeline or command list: any of `|`, `;`, `&`, `<`, `>`, `#`, a backtick, a
 /// line break or `$(`. A raw scan: quotes and backslashes are not interpreted, so a quoted
@@ -954,6 +956,20 @@ mod tests {
             rerun_failed(&task(argv(&["make", "test"]), &[]), &lt).unwrap_err(),
             "Rerun Failed needs a cargo test, pytest, vitest or jest command"
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rerun_failed_refusal_names_quotes_and_comments() {
+        let root = project("rerun-wording");
+        let lt = parse(&root, LIBTEST);
+        for s in ["pytest -k 'not slow'", "cargo test # note"] {
+            assert_eq!(
+                rerun_failed(&task(TaskCommand::Shell(s.into()), &[]), &lt).err().as_deref(),
+                Some("Rerun Failed needs a single command; this run configuration uses shell syntax (pipes, lists, quotes or comments)"),
+                "{s}"
+            );
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 

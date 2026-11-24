@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - When the recent projects file can be neither read nor moved aside, jetl no longer writes over it; the Error notice says recent projects will not be saved until jetl restarts (yman 550).
 - When the commit message history or the session file can be neither read nor moved aside, jetl no longer writes over it; the Error notice says it will not be saved until jetl restarts (yman 550).
 - A hot-exit dump is flushed to disk before it replaces the previous one, so a power loss right after quitting no longer leaves empty or partial tab texts (yman 551).
+- Rerun Failed's refusal of a string run configuration now reads "uses shell syntax (pipes, lists, quotes or comments)", so a quoted pytest string or a trailing comment is no longer called a pipeline or command list (yman 556).
 
 ## [0.14.0] - 2026-11-24
 
