@@ -1146,7 +1146,8 @@ impl Buffer {
 
     /// Delete the lines of every selection (a selection ending at column 0
     /// does not include that line) or caret line; each caret
-    /// lands at its column on the line that took their place.
+    /// lands at its column on the line that took their place. The final line
+    /// break of the text stays.
     pub fn delete_line(&mut self) {
         let sels: Vec<Selection> = self.view.sels.iter().copied().collect();
         let primary = self.view.sels.primary_index();
@@ -1155,8 +1156,9 @@ impl Buffer {
             .iter()
             .map(|&(l0, l1)| {
                 let mut range = line_range(&self.rope, l0).start..line_range(&self.rope, l1).end;
-                if range.end == self.rope.len_chars() && range.start > 0 && self.rope.char(range.start - 1) == '\n' {
-                    // Last line: also remove the preceding line break.
+                let own_break = range.end > range.start && matches!(self.rope.char(range.end - 1), '\n' | '\r');
+                if range.end == self.rope.len_chars() && range.start > 0 && self.rope.char(range.start - 1) == '\n' && !own_break {
+                    // Last line with no break of its own: also remove the preceding line break.
                     let mut s = range.start - 1;
                     if s > 0 && self.rope.char(s - 1) == '\r' {
                         s -= 1;
@@ -2730,6 +2732,32 @@ g()
         buf.view.set_sel(Selection::new(0, 5));
         buf.delete_line();
         assert_eq!(buf.text(), "d\n");
+    }
+
+    #[test]
+    fn delete_line_on_the_last_line_keeps_the_final_break() {
+        let mut buf = b("a\nb\n");
+        buf.goto_line(1, 0);
+        buf.delete_line();
+        assert_eq!(buf.text(), "a\n");
+        assert_eq!(buf.cursor_line_col(), (1, 0));
+        let mut buf = b("a\r\nb\r\n");
+        buf.goto_line(1, 0);
+        buf.delete_line();
+        assert_eq!(buf.text(), "a\r\n");
+        let mut buf = b("a\rb\r");
+        buf.goto_line(1, 0);
+        buf.delete_line();
+        assert_eq!(buf.text(), "a\r");
+        let mut buf = b("a\nb");
+        buf.goto_line(1, 0);
+        buf.delete_line();
+        assert_eq!(buf.text(), "a");
+        assert_eq!(buf.cursor_line_col(), (0, 0));
+        let mut buf = b("a\n");
+        buf.goto_line(1, 0);
+        buf.delete_line();
+        assert_eq!(buf.text(), "a");
     }
 
     #[test]
