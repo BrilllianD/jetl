@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- A debug block's `launch.env` is merged key by key over the configuration's `env` (and, under gdb, jetl's environment) instead of replacing it, so `env = { A = "1" }` no longer drops `PATH` and `HOME` from the program's environment; the block's value wins for a key both set (yman 516).
+
 ### Fixed
 
 - A context action chosen after the file was edited, or after the caret moved, while its list was open is no longer applied; a hint asks for the actions again (yman 515).

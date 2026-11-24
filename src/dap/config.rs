@@ -414,7 +414,7 @@ pub fn test_block(t: &RustTest) -> DebugBlock {
     }
 }
 
-/// The `launch` arguments for a session. Later wins, by top-level key: the adapter's `launch`; `cwd`
+/// The `launch` arguments for a session. Later wins, by top-level key, except `env`: a block's `env` object merges per key over the one before it. The order: the adapter's `launch`; `cwd`
 /// (the task's, with the variables replaced, joined to the root, so an absolute result replaces the root; else the root); `env` (the task's, with jetl's beneath it when the adapter
 /// takes the exact environment; left out when empty); the block's `launch`. Then `${workspaceFolder}`,
 /// `${file}` and `${artifact}` are replaced in every string; an unset one stays as written. The task's
@@ -442,7 +442,12 @@ pub fn resolve_launch(
     if !merged.is_empty() {
         out.insert("env".into(), json!(merged));
     }
+    let inherited = out.get("env").and_then(Value::as_object).cloned();
     extend(&mut out, &block.launch);
+    if let (Some(mut env), Some(own)) = (inherited, block.launch.get("env").and_then(Value::as_object)) {
+        env.extend(own.iter().map(|(k, v)| (k.clone(), v.clone())));
+        out.insert("env".into(), Value::Object(env));
+    }
     let mut v = Value::Object(out);
     substitute(&mut v, &pairs);
     v
@@ -799,7 +804,7 @@ mod tests {
         assert_eq!(v, json!({"a": "adapter", "b": "block", "cwd": "/w/sub", "env": {"E": "task"}}));
         let v = resolve_launch(&a, &block(None, None, json!({"cwd": "/own", "env": {"Z": "1"}})), &t, &vars(), &no_env);
         assert_eq!(v["cwd"], "/own");
-        assert_eq!(v["env"], json!({"Z": "1"}));
+        assert_eq!(v["env"], json!({"E": "task", "Z": "1"}));
         for (cwd, want) in
             [(None, "/w"), (Some(""), "/w"), (Some("/abs"), "/abs"), (Some("${workspaceFolder}/sub"), "/w/sub"), (Some("sub"), "/w/sub")]
         {
@@ -875,6 +880,23 @@ mod tests {
         }
         let v = resolve_launch(&pick("lldb-dap"), &empty, &task(None, &[]), &vars(), &no_env);
         assert!(v.get("env").is_none());
+    }
+
+    #[test]
+    fn a_block_env_merges_per_key_over_the_inherited_one() {
+        let c = DebugConfig::default();
+        let found = finder(ALL);
+        let own = || BTreeMap::from([("PATH".to_string(), "/bin".to_string()), ("E".to_string(), "jetl".to_string())]);
+        let pick = |name: &str| choose_adapter(&c, &block(Some(name), Some("c"), Value::Null), None, &found).unwrap();
+        let with = |env: Value| block(None, None, json!({ "env": env }));
+        let v = resolve_launch(&pick("gdb"), &with(json!({"A": "1", "E": "block"})), &task(None, &[("E", "task")]), &vars(), &own);
+        assert_eq!(v["env"], json!({"PATH": "/bin", "E": "block", "A": "1"}));
+        let v = resolve_launch(&pick("lldb-dap"), &with(json!({"Z": "1"})), &task(None, &[("E", "task")]), &vars(), &no_env);
+        assert_eq!(v["env"], json!({"E": "task", "Z": "1"}));
+        let v = resolve_launch(&pick("lldb-dap"), &with(json!({"Z": "1"})), &task(None, &[]), &vars(), &no_env);
+        assert_eq!(v["env"], json!({"Z": "1"}));
+        let v = resolve_launch(&pick("lldb-dap"), &with(json!("x")), &task(None, &[("E", "task")]), &vars(), &no_env);
+        assert_eq!(v["env"], json!("x"));
     }
 
     #[test]

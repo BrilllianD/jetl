@@ -619,9 +619,10 @@ configuration's `cwd`, with the variables below replaced, under the project root
 unless that makes it absolute, else the root); `env` (the
 configuration's `env`; for gdb also jetl's environment beneath it, since gdb
 takes `env` as the exact environment and a user-defined adapter does not get
-this); the block's `launch`. So a block's `env` replaces the whole of it, and
-with gdb it is the debuggee's whole environment: `env = { A = "1" }` drops
-`PATH` and `HOME`. Then `${workspaceFolder}`, `${file}` and `${artifact}` are replaced in every
+this); the block's `launch`. A block's `env` table is merged key by key over the `env` built so far, its
+value winning for a key both have, so under gdb `env = { A = "1" }` adds `A`
+and keeps `PATH` and `HOME`; a block cannot remove an inherited variable. Any
+other key of the block's `launch` still replaces the key whole. Then `${workspaceFolder}`, `${file}` and `${artifact}` are replaced in every
 string value, not in keys; one with no value stays as written, and the adapter
 reports it, except `${artifact}`, which Debug fills from the build or refuses (below). Values go in as they are, unquoted, so a file name with odd
 characters reaches a debugger command as written when a block puts `${file}`
