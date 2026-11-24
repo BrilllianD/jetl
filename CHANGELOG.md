@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-11-24
+
 ### Changed
 
 - Commit and Amend run `git commit`, so commit hooks run and `commit.gpgSign` signs the commit; a failing hook or signature stops the commit, its output in the Git console. Signing needs a graphical pinentry or a passphrase cached in gpg-agent; a hook still running after 120 s is stopped with everything it started and the commit fails; a missing `user.name` shows git's error (yman 513).
@@ -955,7 +957,8 @@ First release.
   for Phase 11).
 - No 3-pane conflict resolver; conflicted files show as `U` and are resolved in the editor.
 
-[Unreleased]: https://bitbucket.org/BrilllianD/jetl-ide/branches/compare/HEAD..v0.13.0
+[Unreleased]: https://bitbucket.org/BrilllianD/jetl-ide/branches/compare/HEAD..v0.14.0
+[0.14.0]: https://bitbucket.org/BrilllianD/jetl-ide/src/v0.14.0/
 [0.13.0]: https://bitbucket.org/BrilllianD/jetl-ide/src/v0.13.0/
 [0.12.0]: https://bitbucket.org/BrilllianD/jetl-ide/src/v0.12.0/
 [0.11.0]: https://bitbucket.org/BrilllianD/jetl-ide/src/v0.11.0/
