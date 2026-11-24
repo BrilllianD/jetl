@@ -107,14 +107,26 @@ pub fn plan(rope: &Rope, edits: &[CharEdit]) -> Result<Plan, Overlap> {
 }
 
 /// `text` with `\n` line breaks as `\r\n` when `crlf` (a server's new text
-/// for a CRLF buffer), and the char offset `at` in it moved along.
+/// for a CRLF buffer), and the char offset `at` (counted in the input `text`)
+/// moved along.
 pub fn line_breaks(text: &str, at: usize, crlf: bool) -> (String, usize) {
-    let text = text.replace("\r\n", "\n");
-    if !crlf {
-        return (text, at);
+    let mut out = String::with_capacity(text.len());
+    let mut moved = at;
+    let mut chars = text.chars().enumerate().peekable();
+    while let Some((i, c)) = chars.next() {
+        if c == '\r' && chars.peek().is_some_and(|&(_, n)| n == '\n') {
+            if i < at {
+                moved -= 1;
+            }
+            continue;
+        }
+        out.push(c);
     }
-    let before = text.chars().take(at).filter(|&c| c == '\n').count();
-    (text.replace('\n', "\r\n"), at + before)
+    if !crlf {
+        return (out, moved);
+    }
+    let before = out.chars().take(moved).filter(|&c| c == '\n').count();
+    (out.replace('\n', "\r\n"), moved + before)
 }
 
 /// Where char position `p` is after `changes` (as [`plan`] makes them:
@@ -1328,7 +1340,10 @@ mod tests {
 
     #[test]
     fn line_breaks_follow_the_buffer() {
-        assert_eq!(line_breaks("a\nb\r\nc", 4, false), ("a\nb\nc".to_string(), 4));
+        assert_eq!(line_breaks("a\nb\r\nc", 4, false), ("a\nb\nc".to_string(), 3));
         assert_eq!(line_breaks("a\nb\nc", 4, true), ("a\r\nb\r\nc".to_string(), 6));
+        assert_eq!(line_breaks("a\r\nb", 4, false), ("a\nb".to_string(), 3));
+        assert_eq!(line_breaks("a\r\nb", 4, true), ("a\r\nb".to_string(), 4));
+        assert_eq!(line_breaks("a\r\nb", 0, true), ("a\r\nb".to_string(), 0));
     }
 }

@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - A context action chosen after the file was edited, or after the caret moved, while its list was open is no longer applied; a hint asks for the actions again (yman 515).
 - A language server's workspace edit whose file step fails no longer leaves the open files edited; open files change only after every file step succeeded (yman 515).
+- Accepting a completion whose text has Windows line breaks puts the caret right after the inserted text; before, it landed one character further for each line break (yman 515).
 - Files whose path holds `[`, `]`, `|` or `^` (such as Next.js routes like `app/[slug]/page.tsx`) are opened on the language server; before, they got no completion, diagnostics or navigation (yman 515).
 
 ## [0.14.0] - 2026-11-24

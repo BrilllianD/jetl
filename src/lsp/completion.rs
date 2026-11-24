@@ -1033,6 +1033,16 @@ mod tests {
     }
 
     #[test]
+    fn plain_text_with_crlf_breaks_puts_the_caret_after_it() {
+        let it = CompletionItem { insert_text: Some("a\r\nb".into()), ..item("ab") };
+        assert_eq!(accept("x| y", "", &it), "a\nb| y");
+        assert_eq!(accept("z\r\nx| y", "", &it), "z\r\na\r\nb| y");
+        let it = CompletionItem { insert_text: Some("a\nb".into()), ..item("ab") };
+        assert_eq!(accept("x| y", "", &it), "a\nb| y");
+        assert_eq!(accept("z\r\nx| y", "", &it), "z\r\na\r\nb| y");
+    }
+
+    #[test]
     fn text_edits_follow_the_typing_since_the_request() {
         // The server's range covers the word up to the request position.
         let it = CompletionItem {
