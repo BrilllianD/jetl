@@ -120,9 +120,17 @@ pub fn instance_name() -> String {
 
 /// Write `snap` into `dir`: each buffer to `<id>.txt` (through a `.tmp`
 /// and a rename; one that fails is skipped), then the manifest the same
-/// way. No fsync: this runs in a dying process. Returns the number of
+/// way. No fsync: this is the crash dump, written by a dying process
+/// (hot exit goes through `write_dump_to` with fsync). Returns the number of
 /// buffers written; `Ok(0)` without creating anything when `snap` is empty.
 pub fn write_dump(dir: &Path, snap: &RecoverySnapshot, pid: u32, time: u64) -> std::io::Result<usize> {
+    write_dump_to(dir, snap, pid, time, false)
+}
+
+/// [`write_dump`]; with `durable` every file goes through
+/// `util::fs::write_atomic` (fsync before the rename), else through the
+/// no-fsync `write_rope` and `write_manifest`.
+fn write_dump_to(dir: &Path, snap: &RecoverySnapshot, pid: u32, time: u64, durable: bool) -> std::io::Result<usize> {
     if snap.buffers.is_empty() {
         return Ok(0);
     }
@@ -130,7 +138,16 @@ pub fn write_dump(dir: &Path, snap: &RecoverySnapshot, pid: u32, time: u64) -> s
     let mut buffers = Vec::with_capacity(snap.buffers.len());
     for b in &snap.buffers {
         let file = format!("{}.txt", b.id);
-        if let Err(e) = write_rope(&dir.join(&file), &b.text) {
+        let written = if durable {
+            crate::util::fs::write_atomic(&dir.join(&file), &b.text.to_string()).map(|perm| {
+                if let Some(e) = perm {
+                    tracing::debug!("recovery: permissions of {}: {e}", b.name);
+                }
+            })
+        } else {
+            write_rope(&dir.join(&file), &b.text)
+        };
+        if let Err(e) = written {
             tracing::warn!("recovery: writing {}: {e}", b.name);
             continue;
         }
@@ -144,7 +161,14 @@ pub fn write_dump(dir: &Path, snap: &RecoverySnapshot, pid: u32, time: u64) -> s
     }
     let n = buffers.len();
     let manifest = Manifest { version: VERSION, pid, root: snap.root.clone(), time, buffers };
-    write_manifest(dir, &manifest)?;
+    if durable {
+        let json = serde_json::to_string_pretty(&manifest).map_err(std::io::Error::other)?;
+        if let Some(e) = crate::util::fs::write_atomic(&dir.join(MANIFEST), &json)? {
+            tracing::debug!("recovery: permissions of {MANIFEST}: {e}");
+        }
+    } else {
+        write_manifest(dir, &manifest)?;
+    }
     Ok(n)
 }
 
@@ -244,7 +268,8 @@ pub fn root_key(root: &Path) -> String {
 }
 
 /// Keep `snap` for the next session of its root (hot exit): the dump goes
-/// into `hot_dir/<root_key>/` in the [`write_dump`] layout, written whole
+/// into `hot_dir/<root_key>/` in the [`write_dump`] layout (every file
+/// fsynced through `util::fs::write_atomic`), written whole
 /// into a staging directory and renamed over, so a failure leaves any
 /// existing dump untouched. Returns the number of buffers written;
 /// `Ok(0)` and nothing touched when `snap` is empty; an error when not
@@ -267,7 +292,7 @@ pub fn write_hot_exit(hot_dir: &Path, recovery_dir: &Path, snap: &RecoverySnapsh
     let staging = hot_dir.join(format!(".{key}-{pid}.tmp"));
     remove_dumps(std::slice::from_ref(&staging));
     remove_stale_staging(hot_dir, &key, time);
-    let n = match write_dump(&staging, snap, pid, time) {
+    let n = match write_dump_to(&staging, snap, pid, time, true) {
         Ok(n) if n == snap.buffers.len() => n,
         Ok(n) => {
             remove_dumps(std::slice::from_ref(&staging));

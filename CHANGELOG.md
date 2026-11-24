@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Toggling an exception filter in View Breakpoints reaches every running session of the debug tree, not only the selected one, and a child session that declares no filters no longer erases the saved filter choices (yman 516).
 - When the recent projects file can be neither read nor moved aside, jetl no longer writes over it; the Error notice says recent projects will not be saved until jetl restarts (yman 550).
 - When the commit message history or the session file can be neither read nor moved aside, jetl no longer writes over it; the Error notice says it will not be saved until jetl restarts (yman 550).
+- A hot-exit dump is flushed to disk before it replaces the previous one, so a power loss right after quitting no longer leaves empty or partial tab texts (yman 551).
 
 ## [0.14.0] - 2026-11-24
 
