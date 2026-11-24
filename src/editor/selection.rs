@@ -346,12 +346,24 @@ impl Selections {
 }
 
 /// Chars a grapheme step may look at around the caret; a longer cluster is split.
+/// A backward window cut inside a run of regional indicators is moved back to
+/// the run's start, so the flag pairs stay as the grapheme rules count them.
 const CLUSTER_WINDOW: usize = 1024;
+
+fn is_regional_indicator(c: char) -> bool {
+    ('\u{1F1E6}'..='\u{1F1FF}').contains(&c)
+}
 
 /// Start of the grapheme cluster that ends at `pos` (`pos > 0`), within its line.
 fn prev_cluster_start(rope: &Rope, pos: usize) -> usize {
     let l = rope.char_to_line(pos - 1);
-    let from = rope.line_to_char(l).max(pos.saturating_sub(CLUSTER_WINDOW));
+    let start = rope.line_to_char(l);
+    let mut from = start.max(pos.saturating_sub(CLUSTER_WINDOW));
+    // A cut inside a run of regional indicators would pair them from the wrong
+    // one, so the window goes back to the run's start (the line start at most).
+    while from > start && is_regional_indicator(rope.char(from - 1)) && is_regional_indicator(rope.char(from)) {
+        from -= 1;
+    }
     let text = String::from(rope.slice(from..pos));
     text.graphemes(true).next_back().map_or(pos - 1, |g| pos - g.chars().count())
 }
@@ -898,6 +910,28 @@ mod tests {
         let t = "x\ne\u{301}\u{302}";
         assert_eq!(step(t, 5, Motion::Left, false).head, 2);
         assert_eq!(step(t, 2, Motion::Right, false).head, 5);
+    }
+
+    #[test]
+    fn left_right_step_over_zwj_emoji_and_flags() {
+        let t = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}x";
+        assert_eq!(step(t, 0, Motion::Right, false).head, 5);
+        assert_eq!(step(t, 5, Motion::Left, false).head, 0);
+        let t = "\u{1F1E9}\u{1F1EA}\u{1F1EB}\u{1F1F7}";
+        assert_eq!(step(t, 0, Motion::Right, false).head, 2);
+        assert_eq!(step(t, 2, Motion::Right, false).head, 4);
+        assert_eq!(step(t, 4, Motion::Left, false).head, 2);
+        assert_eq!(step(t, 2, Motion::Left, false).head, 0);
+    }
+
+    #[test]
+    fn left_over_a_long_regional_indicator_run_keeps_flag_pairs() {
+        let t = "\u{1F1E6}".repeat(1025) + "\nz";
+        assert_eq!(step(&t, 1025, Motion::Left, false).head, 1024);
+        assert_eq!(step(&t, 1024, Motion::Left, false).head, 1022);
+        assert_eq!(step(&t, 1024, Motion::Right, false).head, 1025);
+        let t = "\u{1F1E6}".repeat(1026);
+        assert_eq!(step(&t, 1026, Motion::Left, false).head, 1024);
     }
 
     #[test]
