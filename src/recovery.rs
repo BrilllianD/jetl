@@ -272,7 +272,8 @@ pub fn root_key(root: &Path) -> String {
 /// fsynced through `util::fs::write_atomic`), written whole
 /// into a staging directory (itself fsynced) and renamed over, then `hot_dir`
 /// (and `recovery_dir` after a demotion) fsynced, so a failure leaves any
-/// existing dump untouched. Returns the number of buffers written;
+/// existing dump untouched; a failed fsync of `hot_dir` after the rename is
+/// logged, not returned. Returns the number of buffers written;
 /// `Ok(0)` and nothing touched when `snap` is empty; an error when not
 /// every buffer was written.
 ///
@@ -304,11 +305,15 @@ pub fn write_hot_exit(hot_dir: &Path, recovery_dir: &Path, snap: &RecoverySnapsh
             return Err(e);
         }
     };
-    let published =
-        demote_earlier(&target, recovery_dir, pid, time).and_then(|()| std::fs::rename(&staging, &target)).and_then(|()| sync_dir(hot_dir));
+    let published = demote_earlier(&target, recovery_dir, pid, time).and_then(|()| std::fs::rename(&staging, &target));
     if let Err(e) = published {
         remove_dumps(std::slice::from_ref(&staging));
         return Err(e);
+    }
+    // The dump is published and its files are fsynced: a failed fsync of
+    // `hot_dir` only risks the rename itself, so it is not a failed write.
+    if let Err(e) = sync_dir(hot_dir) {
+        tracing::warn!("hot exit: fsync of {} failed after the dump was published: {e}", hot_dir.display());
     }
     Ok(n)
 }
