@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A context action chosen after the file was edited, or after the caret moved, while its list was open is no longer applied; a hint asks for the actions again (yman 515).
+
 ## [0.14.0] - 2026-11-24
 
 ### Changed

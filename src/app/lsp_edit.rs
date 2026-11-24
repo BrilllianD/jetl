@@ -971,9 +971,15 @@ impl App {
 
     /// Item `i` of the context actions dialog was chosen: its edit is made
     /// and its command run (resolving it first when the server left both
-    /// out and resolves), all by the server that offered it.
+    /// out and resolves), all by the server that offered it. A choice made
+    /// after the buffer, the caret or the focus moved since the request
+    /// does nothing but show a hint: an unversioned edit would land on
+    /// changed text.
     pub(super) fn lsp_code_action_chosen(&mut self, t: DocTag, i: usize) {
         let Some((_, items)) = self.lsp.edit.actions.take_if(|a| a.0 == t.seq) else { return };
+        if !self.doc_tag_current(&t) {
+            return self.lsp_hint("The file changed; ask for the actions again");
+        }
         match items.into_iter().nth(i) {
             Some((server, CodeActionOrCommand::Command(c))) => self.lsp_execute_on(&server, c),
             Some((server, CodeActionOrCommand::CodeAction(a))) if a.edit.is_none() && (a.command.is_none() || a.data.is_some()) => {
@@ -1485,6 +1491,25 @@ mod tests {
 
     fn edit(l0: u32, c0: u32, l1: u32, c1: u32, text: &str) -> Value {
         json!({"range": range(l0, c0, l1, c1), "newText": text})
+    }
+
+    #[tokio::test]
+    async fn a_context_action_chosen_after_an_edit_does_nothing() {
+        let (mut app, dir) = test_app("lsp-actions-stale");
+        let mut servers = with_fake_servers(&mut app, caps());
+        let mut server = open_on_server(&mut app, &mut servers, "a.rs", A).await;
+        let a = app.workspace.root.join("a.rs");
+        app.editor.active_buffer_mut().unwrap().goto_line(1, 19);
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT));
+        let fix = json!({"title": "Import old", "kind": "quickfix", "edit": {"changes": {uri(&a): [edit(0, 0, 0, 0, "use m::old;\n")]}}});
+        answer(&mut app, &mut server, "textDocument/codeAction", json!([fix])).await;
+        let d = app.dialog.take().expect("the actions");
+        app.perform(Action::Editor(EditorAction::InsertText("x".into())));
+        let before = text(&app);
+        app.finish_dialog(d.id, DialogResult::Choice(0));
+        assert_eq!(text(&app), before, "the stale choice must not edit");
+        assert!(toasts(&app).iter().any(|t| t.contains("The file changed; ask for the actions again")), "{:?}", toasts(&app));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn uri(path: &Path) -> String {
