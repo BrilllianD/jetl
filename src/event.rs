@@ -23,6 +23,20 @@ pub struct LayoutDone {
     pub clear_current: bool,
 }
 
+/// An open buffer's share of a workspace edit with disk steps, made after
+/// them (`AppMsg::EditsApplied::open`).
+#[derive(Debug)]
+pub struct OpenEdit {
+    pub id: crate::editor::buffer::BufferId,
+    /// `Buffer::name` at planning, for the notice.
+    pub name: String,
+    pub plan: crate::lsp::edits::Plan,
+    /// The `n` of `WorkspacePlan::open`.
+    pub edits: usize,
+    /// `Buffer::version` at planning.
+    pub version: u64,
+}
+
 #[derive(Debug)]
 pub enum AppMsg {
     /// SIGHUP (`true`) or SIGTERM (`false`), from the listener in `main.rs`; the loop ends with no dialog.
@@ -367,8 +381,9 @@ pub enum AppMsg {
     /// file operations) were made in order (`App::apply_workspace_edit`):
     /// how many changed, what failed, with what was done in the open
     /// buffers before; the file operations made, in order, each with whether it
-    /// was on a folder (read before it ran); and the
-    /// `documentChanges` index of the step that failed and stopped the rest.
+    /// was on a folder (read before it ran); the
+    /// `documentChanges` index of the step that failed and stopped the rest;
+    /// and the open buffers' edits, made after the disk steps when none failed.
     EditsApplied {
         generation: u64,
         origin: crate::lsp::EditOrigin,
@@ -376,6 +391,7 @@ pub enum AppMsg {
         errors: Vec<String>,
         ops: Vec<(crate::files::ops::FsOp, bool)>,
         failed: Option<u32>,
+        open: Vec<OpenEdit>,
     },
     /// A local history list, stored snapshot, diff or label change
     /// (`history::HistoryMsg`); no generation: the store is global.

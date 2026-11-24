@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - A context action chosen after the file was edited, or after the caret moved, while its list was open is no longer applied; a hint asks for the actions again (yman 515).
+- A language server's workspace edit whose file step fails no longer leaves the open files edited; open files change only after every file step succeeded (yman 515).
 
 ## [0.14.0] - 2026-11-24
 

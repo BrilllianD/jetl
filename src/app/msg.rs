@@ -130,8 +130,8 @@ impl App {
                 self.quick_definition_loaded(generation, tag, heading, code, lang)
             }
             AppMsg::RecentLocations { generation, items } => self.recent_locations_loaded(generation, items),
-            AppMsg::EditsApplied { generation, origin, done, errors, ops, failed } if generation == self.workspace.generation => {
-                self.edits_applied(origin, done, errors, ops, failed)
+            AppMsg::EditsApplied { generation, origin, done, errors, ops, failed, open } if generation == self.workspace.generation => {
+                self.edits_applied(origin, done, errors, ops, failed, open)
             }
             // As for FsOpDone: only the global history store follows.
             AppMsg::EditsApplied { ops, .. } => {

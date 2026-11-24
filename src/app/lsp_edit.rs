@@ -19,11 +19,13 @@
 //! the project, inside `.git`) or an open tab (unsaved, or edited and then
 //! deleted or replaced) do not allow refuse the whole edit, so nothing
 //! changes. Then clean tabs of deleted or replaced files close, each open
-//! buffer gets one transaction (one undo step, left unsaved), and the disk
+//! buffer's edit waits, and the disk
 //! steps (files that are not open edited, files created, renamed and
 //! deleted) run in order off the main thread, stopping at the first that
-//! fails (`AppMsg::EditsApplied`). Renamed files' tabs follow them, with
-//! their local history; created files are not opened.
+//! fails (`AppMsg::EditsApplied`). Only when none failed does each open buffer
+//! get one transaction (one undo step, left unsaved), unless it changed
+//! meanwhile: then it is skipped and reported. Renamed files' tabs follow them,
+//! with their local history; created files are not opened.
 //!
 //! A server's rename is not applied at once (`[lsp] rename_preview`, on by
 //! default): its answer is built into Find results, one per text edit
@@ -74,7 +76,7 @@ use super::lsp_nav::{CODE_ACTION, CODE_ACTION_RESOLVE, DOCUMENT_SYMBOL, EXECUTE_
 use super::{App, Ctx};
 use crate::editor::buffer::{Buffer, BufferId, LineEnding};
 use crate::editor::undo::TxKind;
-use crate::event::{AppMsg, Effect, Level};
+use crate::event::{AppMsg, Effect, Level, OpenEdit};
 use crate::files::find::{Hit, MAX_HITS};
 use crate::files::ops::FsOp;
 use crate::files::rename_preview::{
@@ -1233,22 +1235,17 @@ impl App {
         // Clean tabs of files deleted or replaced: closed now, before they
         // can become dirty.
         self.editor.force_close_ids(&plan.close);
-        let mut done = EditCounts::default();
-        for (id, plan, n) in plan.open {
+        let mut rows = Vec::new();
+        for (id, plan, edits) in plan.open {
             let Some(i) = self.editor.index_of_id(id) else { continue };
-            if n == 0 {
+            if edits == 0 {
                 continue;
             }
-            let b = &mut self.editor.buffers[i];
-            let mut sels = b.view.sels.clone();
-            sels.map(|p| edits::map_pos(&plan.changes, p));
-            b.apply(plan.changes, sels, TxKind::Other);
-            done.files += 1;
-            done.edits += n;
+            let b = &self.editor.buffers[i];
+            rows.push(OpenEdit { id, name: b.name.clone(), plan, edits, version: b.version });
         }
-        self.dirty_frame = true;
         if plan.disk.is_empty() {
-            self.edits_applied(origin, done, Vec::new(), Vec::new(), None);
+            self.edits_applied(origin, EditCounts::default(), Vec::new(), Vec::new(), None, rows);
             return true;
         }
         // Local history snapshots of what is deleted or replaced, queued in
@@ -1269,6 +1266,7 @@ impl App {
         }
         let (tx, generation, root) = (self.bus_tx.clone(), self.workspace.generation, self.workspace.root.clone());
         tokio::task::spawn_blocking(move || {
+            let mut done = EditCounts::default();
             let (mut errors, mut ops, mut failed) = (Vec::new(), Vec::new(), None);
             let total = plan.disk.len();
             for (i, (step, ack)) in plan.disk.into_iter().zip(acks).enumerate() {
@@ -1304,7 +1302,7 @@ impl App {
                     break;
                 }
             }
-            let _ = tx.send(AppMsg::EditsApplied { generation, origin, done, errors, ops, failed });
+            let _ = tx.send(AppMsg::EditsApplied { generation, origin, done, errors, ops, failed, open: rows });
         });
         true
     }
@@ -1337,10 +1335,11 @@ impl App {
     pub(super) fn edits_applied(
         &mut self,
         origin: EditOrigin,
-        done: EditCounts,
+        mut done: EditCounts,
         mut errors: Vec<String>,
         ops: Vec<(FsOp, bool)>,
         failed: Option<u32>,
+        open: Vec<OpenEdit>,
     ) {
         for (op, _) in &ops {
             match op {
@@ -1356,12 +1355,33 @@ impl App {
                 FsOp::Create { .. } => {}
             }
         }
+        // The open buffers, only when every disk step succeeded.
+        let held_back = !errors.is_empty() && !open.is_empty();
+        if errors.is_empty() {
+            for row in open {
+                let i = self.editor.index_of_id(row.id).filter(|&i| self.editor.buffers[i].version == row.version);
+                let Some(i) = i else {
+                    errors.push(format!("{} changed while the edit was written; its changes were not made", row.name));
+                    continue;
+                };
+                let b = &mut self.editor.buffers[i];
+                let mut sels = b.view.sels.clone();
+                sels.map(|p| edits::map_pos(&row.plan.changes, p));
+                b.apply(row.plan.changes, sels, TxKind::Other);
+                done.files += 1;
+                done.edits += row.edits;
+            }
+            self.dirty_frame = true;
+        }
         let title = Self::edit_title(&origin);
         let s = |n: usize| if n == 1 { "" } else { "s" };
         if done.skipped > 0
             && let Some(first) = errors.first_mut()
         {
             first.push_str(&format!("; {} later change{} not made", done.skipped, s(done.skipped)));
+        }
+        if held_back && let Some(first) = errors.first_mut() {
+            first.push_str("; the open files were not changed");
         }
         for e in errors.iter().take(3) {
             self.notify(Level::Error, format!("{title}: {e}"));
@@ -1590,12 +1610,14 @@ mod tests {
         let req = answer(&mut app, &mut server, "textDocument/rename", we).await;
         assert_eq!(req["params"]["newName"], "renamed");
         assert!(app.dialog.is_none(), "no confirmation for an unreferenced annotation");
-        // The open buffer changed at once, unsaved, the caret on the name.
+        // The open buffer waits for the disk steps.
+        assert_eq!(text(&app), A);
+        // The closed one on disk, off the main thread.
+        handle_next(&mut app, applied).await;
+        // Then the open buffer changes, unsaved, the caret on the name.
         assert_eq!(text(&app), "fn main() {\n    let s = \"😀\"; renamed(s);\n}\n");
         assert!(app.editor.active_buffer().unwrap().dirty());
         assert_eq!(caret(&app), (1, 18));
-        // The closed one on disk, off the main thread.
-        handle_next(&mut app, applied).await;
         assert_eq!(std::fs::read_to_string(&b).unwrap(), "pub fn renamed(s: &str) {}\n// 日本 renamed\n");
         assert!(toasts(&app).contains(&"Renamed to renamed: 3 occurrences in 2 files".to_string()), "{:?}", toasts(&app));
         assert_eq!(std::fs::read_to_string(&a).unwrap(), A, "the open file is not saved");
@@ -2788,8 +2810,9 @@ mod tests {
         ]});
         answer(&mut app, &mut server, "textDocument/rename", we).await;
         let edited = "fn main() {\n    let s = \"😀\"; renamed(s);\n}\n";
-        assert_eq!(text(&app), edited, "the open buffer is edited at once");
+        assert_eq!(text(&app), A, "the open buffer waits for the disk steps");
         handle_next(&mut app, applied).await;
+        assert_eq!(text(&app), edited);
         // On disk: moved with its saved text, the other file edited.
         assert!(!a.exists());
         assert_eq!(std::fs::read_to_string(&c).unwrap(), A, "unsaved edits are not written");
@@ -2991,6 +3014,80 @@ mod tests {
         assert!(y.exists(), "the step after is not made");
         let errors: Vec<&str> = app.notifications.iter().filter(|n| n.level == Level::Error).map(|n| n.text.as_str()).collect();
         assert!(errors.iter().any(|e| e.ends_with("; 1 later change not made")), "{errors:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn open_edit_with_create(a: &Path, x: &Path) -> Value {
+        json!({"edit": {"documentChanges": [
+            {"textDocument": {"uri": uri(a), "version": null}, "edits": [edit(0, 0, 0, 0, "// x\n")]},
+            {"kind": "create", "uri": uri(x)},
+        ]}})
+    }
+
+    #[tokio::test]
+    async fn a_failed_disk_step_leaves_the_open_buffer_unchanged() {
+        let (mut app, dir) = test_app("lsp-open-after-disk-fail");
+        let mut servers = with_fake_servers(&mut app, caps());
+        let mut server = open_on_server(&mut app, &mut servers, "a.rs", A).await;
+        let root = app.workspace.root.clone();
+        let (a, bin) = (root.join("a.rs"), root.join("bin.rs"));
+        std::fs::write(&bin, b"\xff\xfe not text").unwrap();
+        server.request(
+            71,
+            "workspace/applyEdit",
+            json!({"edit": {"documentChanges": [
+                {"textDocument": {"uri": uri(&a), "version": null}, "edits": [edit(0, 0, 0, 0, "// x\n")]},
+                {"textDocument": {"uri": uri(&bin), "version": null}, "edits": [edit(0, 0, 0, 0, "x")]},
+            ]}}),
+        );
+        handle_next(&mut app, is_lsp).await;
+        handle_next(&mut app, applied).await;
+        let r = server.response(71).await["result"].clone();
+        assert_eq!((r["applied"].clone(), r["failedChange"].clone()), (json!(false), json!(1)), "{r}");
+        assert_eq!(text(&app), A, "no open buffer is edited when a disk step failed");
+        let errors: Vec<&str> = app.notifications.iter().filter(|n| n.level == Level::Error).map(|n| n.text.as_str()).collect();
+        assert!(errors.iter().any(|e| e.ends_with("; the open files were not changed")), "{errors:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn an_open_buffer_is_edited_after_its_disk_steps() {
+        let (mut app, dir) = test_app("lsp-open-after-disk");
+        let mut servers = with_fake_servers(&mut app, caps());
+        let mut server = open_on_server(&mut app, &mut servers, "a.rs", A).await;
+        let root = app.workspace.root.clone();
+        let (a, x) = (root.join("a.rs"), root.join("x.rs"));
+        server.request(71, "workspace/applyEdit", open_edit_with_create(&a, &x));
+        handle_next(&mut app, is_lsp).await;
+        assert_eq!(text(&app), A, "deferred until the disk steps end");
+        handle_next(&mut app, applied).await;
+        let r = server.response(71).await["result"].clone();
+        assert_eq!(r["applied"], json!(true), "{r}");
+        assert_eq!(text(&app), format!("// x\n{A}"));
+        assert!(x.exists());
+        app.perform(Action::Editor(EditorAction::Undo));
+        assert_eq!(text(&app), A, "one undo step");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn an_open_buffer_edited_meanwhile_is_skipped() {
+        let (mut app, dir) = test_app("lsp-open-stale");
+        let mut servers = with_fake_servers(&mut app, caps());
+        let mut server = open_on_server(&mut app, &mut servers, "a.rs", A).await;
+        let root = app.workspace.root.clone();
+        let (a, x) = (root.join("a.rs"), root.join("x.rs"));
+        server.request(71, "workspace/applyEdit", open_edit_with_create(&a, &x));
+        handle_next(&mut app, is_lsp).await;
+        app.perform(Action::Editor(EditorAction::InsertText("y".into())));
+        handle_next(&mut app, applied).await;
+        let r = server.response(71).await["result"].clone();
+        assert_eq!(r["applied"], json!(false), "{r}");
+        assert!(r["failureReason"].as_str().unwrap().contains("a.rs changed while the edit was written"), "{r}");
+        assert!(text(&app).contains('y') && !text(&app).contains("// x"), "{}", text(&app));
+        assert!(x.exists());
+        let errors: Vec<&str> = app.notifications.iter().filter(|n| n.level == Level::Error).map(|n| n.text.as_str()).collect();
+        assert!(errors.iter().any(|e| e.ends_with("a.rs changed while the edit was written; its changes were not made")), "{errors:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -3209,8 +3306,8 @@ mod tests {
         let d = fx.replace_all();
         assert_eq!(d.title, "Rename");
         assert!(d.message.starts_with("Rename old to renamed: 2 occurrences in 2 files; 1 excluded.\n"), "{}", d.message);
-        assert_eq!(text(&fx.app), "fn main() {\n    let s = \"😀\"; renamed(s);\n}\n");
         handle_next(&mut fx.app, applied).await;
+        assert_eq!(text(&fx.app), "fn main() {\n    let s = \"😀\"; renamed(s);\n}\n");
         assert_eq!(std::fs::read_to_string(&fx.b).unwrap(), "pub fn renamed(s: &str) {}\n// 日本 old\n");
         let want = "Renamed to renamed: 2 occurrences in 2 files";
         assert!(toasts(&fx.app).contains(&want.to_string()), "{:?}", toasts(&fx.app));
@@ -3369,6 +3466,7 @@ mod tests {
         let we = rename_edit(&fx.a, &fx.b);
         let ok = fx.ask(we).await;
         assert_eq!(ok, "Refactor");
+        handle_next(&mut fx.app, applied).await;
         assert_eq!(text(&fx.app), "fn main() {\n    let s = \"😀\"; renamed(s);\n}\n");
         assert!(fx.app.find.rename_preview().is_none());
         let _ = std::fs::remove_dir_all(&fx.dir);
@@ -3446,6 +3544,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&fx.b).unwrap(), B);
         // The preview still asks for its own confirmation.
         fx.replace_all();
+        handle_next(&mut fx.app, applied).await;
         assert_ne!(text(&fx.app), A);
         let _ = std::fs::remove_dir_all(&fx.dir);
     }
