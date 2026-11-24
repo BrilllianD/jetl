@@ -1705,30 +1705,38 @@ impl App {
             .collect()
     }
 
-    /// The adapter declared its capabilities: its saved exception filters follow the declaration, keeping the user's choices.
-    fn debug_started(&mut self, capabilities: &Capabilities) {
-        let Some(adapter) = self.debug.session.as_ref().map(|l| l.adapter.clone()) else { return };
-        let saved = self.debug.exception_filters.get(&adapter).map(Vec::as_slice).unwrap_or_default();
-        let merged = merge_filters(saved, &capabilities.exception_breakpoint_filters);
-        if merged.is_empty() {
-            self.debug.exception_filters.remove(&adapter);
-        } else {
-            self.debug.exception_filters.insert(adapter, merged);
+    /// A session declared its capabilities. The root's declaration rewrites its adapter's saved exception filters, keeping
+    /// the user's choices; a child's start leaves the saved list, its spec already carries the choices. The selected
+    /// session's declaration sets whether disassembly is offered.
+    fn debug_started(&mut self, session: SessionId, capabilities: &Capabilities) {
+        if self.debug.session.as_ref().is_some_and(|l| l.id == session) {
+            self.debug_panel.set_can_disassemble(capabilities.supports_disassemble_request);
         }
-        self.debug_panel.set_can_disassemble(capabilities.supports_disassemble_request);
+        if let Some(live) = self.debug.live(session)
+            && live.parent.is_none()
+        {
+            let adapter = live.adapter.clone();
+            let saved = self.debug.exception_filters.get(&adapter).map(Vec::as_slice).unwrap_or_default();
+            let merged = merge_filters(saved, &capabilities.exception_breakpoint_filters);
+            if merged.is_empty() {
+                self.debug.exception_filters.remove(&adapter);
+            } else {
+                self.debug.exception_filters.insert(adapter, merged);
+            }
+        }
         self.debug_refresh_breakpoint_list();
     }
 
-    /// Space or Enter on an exception filter row of View Breakpoints: the choice flips and a live session of that adapter
-    /// is told the full set at once.
+    /// Space or Enter on an exception filter row of View Breakpoints: the choice flips and every live session of the tree
+    /// with that adapter is told the full set at once.
     pub(super) fn debug_toggle_exception_filter(&mut self, adapter: String, filter: String) {
         if let Some(list) = self.debug.exception_filters.get_mut(&adapter)
             && let Some(f) = list.iter_mut().find(|f| f.filter == filter)
         {
             f.on = !f.on;
             let choices = filter_choices(list);
-            if self.debug.active() && self.debug.session.as_ref().is_some_and(|l| l.adapter == adapter) {
-                self.debug.send(Command::SetExceptionFilters { choices });
+            for live in self.debug.lives().filter(|l| l.adapter == adapter && l.phase != Phase::Ended) {
+                live.client.send(Command::SetExceptionFilters { choices: choices.clone() });
             }
         }
         self.debug_refresh_breakpoint_list();
@@ -1945,7 +1953,7 @@ impl App {
                     }
                 }
             }
-            DapBody::Started { capabilities } => self.debug_started(&capabilities),
+            DapBody::Started { capabilities } => self.debug_started(m.session, &capabilities),
         }
     }
 
@@ -1981,7 +1989,7 @@ impl App {
             DapBody::Error(e) => self.notify(Level::Error, e),
             DapBody::Info(e) => self.notify(Level::Info, e),
             DapBody::Warning(e) => self.notify(Level::Warn, e),
-            DapBody::Started { capabilities } => self.debug_started(&capabilities),
+            DapBody::Started { capabilities } => self.debug_started(id, &capabilities),
             DapBody::BreakpointChanged(e) => self.debug_breakpoint_changed(id, &e),
             DapBody::Breakpoints { source, requested, result } => {
                 self.debug_apply_breakpoints_answer(id, &source, &requested, &result, false);
@@ -10871,6 +10879,47 @@ pub(crate) mod tests {
         assert_eq!(filter_state(&app, "other"), [("x".to_string(), true)]);
         app.on_tick();
         assert_quiet(&mut app, &mut fake, "q1.log").await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A selected root and a parked, configured child of the same adapter, both with the filter list declared.
+    async fn filter_tree(name: &str) -> (App, PathBuf, FakeAdapter, FakeAdapter) {
+        let (mut app, dir, _fakes) = setup(name, Order::LaunchEarly);
+        let mut fakes = with_fake_adapters(&mut app, filters(), Order::LaunchEarly);
+        let a = six(&mut app);
+        let (mut root, _) = running_with_filters(&mut app, &mut fakes).await;
+        fake_listen(&mut app);
+        within("the stop", stop_at(&mut app, &mut root, 7, &a, 3)).await;
+        within("suspended", dap_until(&mut app, |x| x.debug.suspended())).await;
+        let mut child = child_of(&mut app, &mut fakes, &root, json!({"name": "kid"})).await;
+        within("configured", child.recv("configurationDone")).await;
+        assert_eq!(selected_id(&app), tree_rows(&app)[0].0, "the root is selected");
+        (app, dir, root, child)
+    }
+
+    #[tokio::test]
+    async fn a_filter_toggle_reaches_a_parked_child() {
+        let (mut app, dir, mut root, mut child) = filter_tree("ef-child-toggle").await;
+        app.debug_toggle_exception_filter("fake".into(), "throw".into());
+        assert_eq!(sent_filters(&within("root", root.recv("setExceptionBreakpoints")).await), json!(["throw", "dflt"]));
+        assert_eq!(sent_filters(&within("child", child.recv("setExceptionBreakpoints")).await), json!(["throw", "dflt"]));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_parked_childs_start_keeps_the_saved_filters() {
+        let (mut app, dir, _root, _child) = filter_tree("ef-child-start").await;
+        app.debug_toggle_exception_filter("fake".into(), "throw".into());
+        let before = filter_state(&app, "fake");
+        assert_eq!(before.len(), 6);
+        assert!(before.contains(&("throw".to_string(), true)));
+        let child_id = SessionId(tree_rows(&app)[1].0);
+        app.dap_msg(DapMsg {
+            generation: app.workspace.generation,
+            session: child_id,
+            body: DapBody::Started { capabilities: Box::default() },
+        });
+        assert_eq!(filter_state(&app, "fake"), before);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
