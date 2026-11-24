@@ -392,6 +392,8 @@ pub enum AppMsg {
         ops: Vec<(crate::files::ops::FsOp, bool)>,
         failed: Option<u32>,
         open: Vec<OpenEdit>,
+        /// A code action's command, run on its server once the open buffers' part is made and no step failed.
+        then: Option<(String, lsp_types::Command)>,
     },
     /// A local history list, stored snapshot, diff or label change
     /// (`history::HistoryMsg`); no generation: the store is global.

@@ -705,7 +705,7 @@ impl App {
         }
         let steps = rename_preview::included_steps(&preview, &hits);
         self.lsp_sync();
-        if self.apply_steps_now(steps, EditOrigin::Rename(preview.new.clone())) {
+        if self.apply_steps_now(steps, EditOrigin::Rename(preview.new.clone()), None) {
             self.find.finish_preview();
         } else {
             self.find.restore_preview(preview);
@@ -1142,14 +1142,11 @@ impl App {
         self.apply_or_confirm(edit, origin, None)
     }
 
-    /// `apply_workspace_edit`; `then` (a code action's command) runs after the edit was made.
+    /// `apply_workspace_edit`; `then` (a code action's command) runs once the edit was made, the
+    /// open buffers' part included (`edits_applied`), and not when a step failed.
     fn apply_or_confirm(&mut self, edit: WorkspaceEdit, origin: EditOrigin, then: Option<(String, Command)>) -> bool {
         let Some((rows, total)) = edits::confirmation(&edit) else {
-            let ok = self.apply_workspace_edit_now(edit, origin);
-            if ok && let Some((server, c)) = then {
-                self.lsp_execute_on(&server, c);
-            }
-            return ok;
+            return self.apply_workspace_edit_now(edit, origin, then);
         };
         if self.dialog.is_some() {
             self.edits_refused(origin, "another dialog is open".into());
@@ -1173,10 +1170,7 @@ impl App {
         if !apply {
             return self.edits_refused(p.origin, "declined".into());
         }
-        let ok = self.apply_workspace_edit_now(p.edit, p.origin);
-        if ok && let Some((server, c)) = p.then {
-            self.lsp_execute_on(&server, c);
-        }
+        self.apply_workspace_edit_now(p.edit, p.origin, p.then);
     }
 
     /// Refuses a parked edit whose dialog was replaced, so its file operation or server answer is not lost.
@@ -1192,7 +1186,7 @@ impl App {
 
     /// Apply a server's workspace edit (see the module docs). Returns false
     /// when it was refused and nothing changed.
-    fn apply_workspace_edit_now(&mut self, edit: WorkspaceEdit, origin: EditOrigin) -> bool {
+    fn apply_workspace_edit_now(&mut self, edit: WorkspaceEdit, origin: EditOrigin, then: Option<(String, Command)>) -> bool {
         // The documents' versions as the server knows them.
         self.lsp_sync();
         let steps = match edits::workspace_steps(edit) {
@@ -1202,12 +1196,12 @@ impl App {
                 return false;
             }
         };
-        self.apply_steps_now(steps, origin)
+        self.apply_steps_now(steps, origin, then)
     }
 
     /// Plan and apply `steps` (see the module docs). Returns false when they were refused and nothing changed.
     /// The caller has run `lsp_sync`, so the documents' versions are current.
-    pub(super) fn apply_steps_now(&mut self, steps: Vec<edits::Step>, origin: EditOrigin) -> bool {
+    pub(super) fn apply_steps_now(&mut self, steps: Vec<edits::Step>, origin: EditOrigin, then: Option<(String, Command)>) -> bool {
         // Every buffer with a path: operations on folders touch tabs under them.
         let open: Vec<OpenDoc> = self
             .editor
@@ -1245,7 +1239,7 @@ impl App {
             rows.push(OpenEdit { id, name: b.name.clone(), plan, edits, version: b.version });
         }
         if plan.disk.is_empty() {
-            self.edits_applied(origin, EditCounts::default(), Vec::new(), Vec::new(), None, rows);
+            self.edits_applied(origin, EditCounts::default(), Vec::new(), Vec::new(), None, rows, then);
             return true;
         }
         // Local history snapshots of what is deleted or replaced, queued in
@@ -1302,7 +1296,7 @@ impl App {
                     break;
                 }
             }
-            let _ = tx.send(AppMsg::EditsApplied { generation, origin, done, errors, ops, failed, open: rows });
+            let _ = tx.send(AppMsg::EditsApplied { generation, origin, done, errors, ops, failed, open: rows, then });
         });
         true
     }
@@ -1332,6 +1326,7 @@ impl App {
     /// A workspace edit was made (`AppMsg::EditsApplied` for one with disk
     /// steps): tabs, local history and the language servers follow its file
     /// operations; report it, answer the server that asked for it.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn edits_applied(
         &mut self,
         origin: EditOrigin,
@@ -1340,6 +1335,7 @@ impl App {
         ops: Vec<(FsOp, bool)>,
         failed: Option<u32>,
         open: Vec<OpenEdit>,
+        then: Option<(String, Command)>,
     ) {
         for (op, _) in &ops {
             match op {
@@ -1357,6 +1353,7 @@ impl App {
         }
         // The open buffers, only when every disk step succeeded.
         let held_back = !errors.is_empty() && !open.is_empty();
+        let mut open_made = false;
         if errors.is_empty() {
             for row in open {
                 let i = self.editor.index_of_id(row.id).filter(|&i| self.editor.buffers[i].version == row.version);
@@ -1370,6 +1367,7 @@ impl App {
                 b.apply(row.plan.changes, sels, TxKind::Other);
                 done.files += 1;
                 done.edits += row.edits;
+                open_made = true;
             }
             self.dirty_frame = true;
         }
@@ -1392,8 +1390,8 @@ impl App {
                 tracing::error!("{title}: {e}");
             }
         }
-        if !ops.is_empty() {
-            // The renamed documents: didClose of the old URI, didOpen of the new.
+        if !ops.is_empty() || open_made {
+            // The renamed documents: didClose of the old URI, didOpen of the new; the edited ones: didChange.
             self.lsp_sync();
         }
         // After the sync, before any `workspace/applyEdit` answer below.
@@ -1447,6 +1445,13 @@ impl App {
                     c.respond(id, Ok(answer));
                 }
             }
+        }
+        // The code action's command: after the open buffers are edited and synced, so the versions
+        // its guard records include them; not after a failed step.
+        if errors.is_empty()
+            && let Some((server, c)) = then
+        {
+            self.lsp_execute_on(&server, c);
         }
         if done.files > 0 || !ops.is_empty() {
             self.apply_effects(vec![Effect::GitRefresh]);
@@ -3067,6 +3072,86 @@ mod tests {
         assert!(x.exists());
         app.perform(Action::Editor(EditorAction::Undo));
         assert_eq!(text(&app), A, "one undo step");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_code_actions_command_runs_after_the_open_buffer_is_edited() {
+        let (mut app, dir) = test_app("lsp-action-cmd-after-disk");
+        let mut servers = with_fake_servers(&mut app, caps());
+        let mut server = open_on_server(&mut app, &mut servers, "a.rs", A).await;
+        let root = app.workspace.root.clone();
+        let (a, x) = (root.join("a.rs"), root.join("x.rs"));
+        app.editor.active_buffer_mut().unwrap().goto_line(1, 19);
+        app.perform(Action::Lsp(LspAction::Refactoring(Refactoring::ExtractMethod)));
+        let mut row = open_edit_with_create(&a, &x);
+        row["title"] = json!("Extract into function");
+        row["kind"] = json!("refactor.extract");
+        row["command"] = json!({"title": "fix", "command": "fix.all"});
+        answer(&mut app, &mut server, "textDocument/codeAction", json!([row])).await;
+        assert_eq!(text(&app), A, "deferred until the disk steps end");
+        let sent = server.sent_so_far(&app.lsp.clients["rust-analyzer"]).await;
+        assert!(sent.iter().all(|m| m["method"] != "workspace/executeCommand"), "the command waits: {sent:?}");
+        handle_next(&mut app, applied).await;
+        assert_eq!(text(&app), format!("// x\n{A}"));
+        let exec = server.recv("workspace/executeCommand").await;
+        assert_eq!(exec["params"]["command"], "fix.all");
+        // The command's own edit of that buffer is not refused as a change made meanwhile.
+        server.request(81, "workspace/applyEdit", json!({"edit": {"changes": {uri(&a): [edit(0, 0, 0, 0, "// two\n")]}}}));
+        handle_next(&mut app, is_lsp).await;
+        assert_eq!(server.response(81).await["result"], json!({"applied": true}));
+        assert!(text(&app).starts_with("// two\n// x\n"), "{}", text(&app));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_code_actions_command_does_not_run_after_a_failed_disk_step() {
+        let (mut app, dir) = test_app("lsp-action-cmd-disk-fail");
+        let mut servers = with_fake_servers(&mut app, caps());
+        let mut server = open_on_server(&mut app, &mut servers, "a.rs", A).await;
+        let root = app.workspace.root.clone();
+        let (a, bin) = (root.join("a.rs"), root.join("bin.rs"));
+        std::fs::write(&bin, b"\xff\xfe not text").unwrap();
+        app.editor.active_buffer_mut().unwrap().goto_line(1, 19);
+        app.perform(Action::Lsp(LspAction::Refactoring(Refactoring::ExtractMethod)));
+        let row = json!({"title": "Extract into function", "kind": "refactor.extract",
+        "command": {"title": "fix", "command": "fix.all"},
+        "edit": {"documentChanges": [
+            {"textDocument": {"uri": uri(&a), "version": null}, "edits": [edit(0, 0, 0, 0, "// x\n")]},
+            {"textDocument": {"uri": uri(&bin), "version": null}, "edits": [edit(0, 0, 0, 0, "x")]},
+        ]}});
+        answer(&mut app, &mut server, "textDocument/codeAction", json!([row])).await;
+        handle_next(&mut app, applied).await;
+        assert_eq!(text(&app), A);
+        let sent = server.sent_so_far(&app.lsp.clients["rust-analyzer"]).await;
+        assert!(sent.iter().all(|m| m["method"] != "workspace/executeCommand"), "{sent:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn did_change_goes_out_before_the_apply_edit_answer() {
+        let (mut app, dir) = test_app("lsp-open-edit-sync-before-answer");
+        let mut servers = with_fake_servers(&mut app, caps());
+        let mut server = open_on_server(&mut app, &mut servers, "a.rs", A).await;
+        let root = app.workspace.root.clone();
+        let (a, b) = (root.join("a.rs"), root.join("b.rs"));
+        std::fs::write(&b, B).unwrap();
+        server.request(
+            72,
+            "workspace/applyEdit",
+            json!({"edit": {"documentChanges": [
+                {"textDocument": {"uri": uri(&a), "version": null}, "edits": [edit(0, 0, 0, 0, "// x\n")]},
+                {"textDocument": {"uri": uri(&b), "version": null}, "edits": [edit(0, 0, 0, 0, "// y\n")]},
+            ]}}),
+        );
+        handle_next(&mut app, is_lsp).await;
+        handle_next(&mut app, applied).await;
+        assert_eq!(text(&app), format!("// x\n{A}"));
+        let sent = server.sent_so_far(&app.lsp.clients["rust-analyzer"]).await;
+        let at = |pred: &dyn Fn(&Value) -> bool| sent.iter().position(pred);
+        let change = at(&|m| m["method"] == "textDocument/didChange").expect("a didChange");
+        let answer = at(&|m| m.get("method").is_none() && m["id"] == 72).expect("the answer");
+        assert!(change < answer, "didChange before the answer: {sent:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

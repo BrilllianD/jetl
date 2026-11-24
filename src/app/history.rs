@@ -1376,6 +1376,7 @@ pub(crate) mod tests {
             ops: vec![(FsOp::Rename { from: b.clone(), to: e.clone(), overwrite: false }, false)],
             failed: None,
             open: Vec::new(),
+            then: None,
         });
         assert!(snapshots(&app, &e)[0].0.starts_with("Renamed from"));
         assert_eq!(app.editor.active_buffer().unwrap().path.as_deref(), Some(b.as_path()), "the tab is not retargeted");
