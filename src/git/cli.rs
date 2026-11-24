@@ -140,11 +140,20 @@ async fn run_command_within(
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
     let work = async {
-        if let (Some(input), Some(mut stdin)) = (input, stdin) {
-            // Small inputs (patches); dropping stdin ends the input.
-            stdin.write_all(&input).await?;
-        }
-        let (status, out, err) = tokio::join!(child.wait(), read_pipe(stdout), read_pipe(stderr));
+        // Written beside the reads so a large input cannot stall against a full
+        // stdout pipe. BrokenPipe means git exited without reading it all: its
+        // status and stderr are the answer then. Dropping stdin ends the input.
+        let feed = async {
+            if let (Some(input), Some(mut stdin)) = (input, stdin) {
+                match stdin.write_all(&input).await {
+                    Err(e) if e.kind() != std::io::ErrorKind::BrokenPipe => return Err(e),
+                    _ => {}
+                }
+            }
+            Ok(())
+        };
+        let (fed, status, out, err) = tokio::join!(feed, child.wait(), read_pipe(stdout), read_pipe(stderr));
+        fed?;
         Ok::<_, std::io::Error>(CliOutput { ok: status?.success(), stdout: out?, stderr: String::from_utf8_lossy(&err?).into_owned() })
     };
     // Bound first: matching on the `.await` would keep `work`'s borrow of `child` alive in the arms.
@@ -829,6 +838,18 @@ mod tests {
         assert!(crate::util::process_gone(sh).await, "sh {sh} lives on");
         assert!(crate::util::process_gone(sleep).await, "sleep {sleep} lives on");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn exit_before_reading_input_keeps_git_status_and_stderr() {
+        let dir = std::env::temp_dir();
+        let a = args(&["-c", "alias.quit=!echo quitting >&2; exit 3", "quit"]);
+        let mut cmd = tokio::process::Command::from(test_git());
+        prepare_command(&mut cmd, &dir, &a, true);
+        let out = run_command_within(cmd, &a, Some(vec![b'x'; 1 << 20]), Duration::from_secs(10)).await.unwrap();
+        assert!(!out.ok);
+        assert!(out.stderr.contains("quitting"), "{}", out.stderr);
     }
 
     #[cfg(target_os = "linux")]
