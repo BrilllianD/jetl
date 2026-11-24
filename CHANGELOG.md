@@ -30,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Left over a very long run of flag emoji no longer splits a flag in two (yman 561).
 - Push with upstream (the "Branch has no upstream" dialogs) now runs through the same request path as every other git operation; what it runs is unchanged (yman 562).
 - A commit whose hook rewrites files now reloads the clean tabs of those files without a file watcher, and Local History keeps their content from before the commit (yman 563).
+- The git gutter of a file checked out through a filter (`eol=crlf`, `core.autocrlf=true`, `ident`, a smudge driver) marks only the edited lines; before, the base was the stored blob and every line of a CRLF file showed as changed (yman 564).
 
 ## [0.14.0] - 2026-11-24
 

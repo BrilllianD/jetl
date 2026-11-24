@@ -259,22 +259,52 @@ fn read_blob(repo: &Repository, which: BlobWhich, rel: &str) -> Option<Vec<u8>> 
     }
 }
 
-/// A stored version of the file at `abs` as text. `None` when the file is
+/// A stored version of the file at `abs` as text: the raw blob, no filters;
+/// the gutter uses `git::blob_text_filtered`. `None` when the file is
 /// not in that version, is binary, or the root is not a repository.
 /// When HEAD has no file at `abs` and `fallback` is given (a renamed file
 /// not yet committed), HEAD's version at `fallback` is read instead.
 pub fn blob_text(root: &Path, abs: &Path, which: BlobWhich, fallback: Option<&Path>) -> Option<String> {
+    blob_source(root, abs, which, fallback).map(|(b, _)| String::from_utf8_lossy(&b).into_owned())
+}
+
+/// `(work-tree top, spec)` for `cli::smudged_blob`.
+pub type SmudgeTarget = (PathBuf, String);
+
+/// The raw bytes `blob_text` reads, and, when the buffer's path has filter
+/// attributes or `core.autocrlf` is true, where to read the blob through
+/// git's smudge filters (`HEAD:<rel>` or `:<rel>` of the rel that was read).
+pub fn blob_source(root: &Path, abs: &Path, which: BlobWhich, fallback: Option<&Path>) -> Option<(Vec<u8>, Option<SmudgeTarget>)> {
     let (repo, wd) = open(root).ok()?;
     let rel = rel_path(&wd, abs)?;
     let found = read_blob(&repo, which, &rel);
-    let bytes = match (found, fallback) {
-        (None, Some(old)) if which == BlobWhich::Head => read_blob(&repo, which, &rel_path(&wd, old)?)?,
-        (found, _) => found?,
+    let (bytes, read_rel) = match (found, fallback) {
+        (None, Some(old)) if which == BlobWhich::Head => {
+            let old_rel = rel_path(&wd, old)?;
+            (read_blob(&repo, which, &old_rel)?, old_rel)
+        }
+        (found, _) => (found?, rel.clone()),
     };
     if super::diff::is_binary(&bytes) {
         return None;
     }
-    Some(String::from_utf8_lossy(&bytes).into_owned())
+    let target = needs_smudge(&repo, &rel).then(|| {
+        let spec = match which {
+            BlobWhich::Head => format!("HEAD:{read_rel}"),
+            BlobWhich::Index => format!(":{read_rel}"),
+        };
+        (wd, spec)
+    });
+    Some((bytes, target))
+}
+
+/// Whether the work file at `rel` is checked out through a filter: an
+/// attribute that changes checkout is specified, or `core.autocrlf` is true
+/// (`input` is not a bool and changes nothing on checkout).
+fn needs_smudge(repo: &Repository, rel: &str) -> bool {
+    const ATTRS: [&str; 6] = ["filter", "eol", "text", "crlf", "ident", "working-tree-encoding"];
+    ATTRS.iter().any(|name| matches!(repo.get_attr_bytes(Path::new(rel), name, git2::AttrCheckFlags::FILE_THEN_INDEX), Ok(Some(_))))
+        || repo.config().and_then(|c| c.get_bool("core.autocrlf")).unwrap_or(false)
 }
 
 /// Old and new contents for a working tree change; `old` is the path

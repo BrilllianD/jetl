@@ -4876,6 +4876,28 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn filtered_file_gutter_marks_only_the_edited_line() {
+        use crate::editor::gutter::MarkKind;
+        let (mut app, dir) = test_app("crlf-gutter");
+        let text = "one\r\ntwo\r\nthree\r\n";
+        init_repo(&app, &[(".gitattributes", "*.txt text eol=crlf\n"), ("a.txt", text)]);
+        let root = app.workspace.root.clone();
+        let a = root.join("a.txt");
+        assert_eq!(crate::git::repo::blob_text(&root, &a, crate::git::BlobWhich::Head, None).as_deref(), Some("one\ntwo\nthree\n"));
+        feed_status(&mut app, 1);
+        load(&mut app, "a.txt", text);
+        let want = a.clone();
+        handle_next(&mut app, |m| matches!(m, AppMsg::Git(GitMsg::Blob { path, .. }) if *path == want)).await;
+        app.editor.active_buffer_mut().unwrap().goto_line(1, 0);
+        type_text(&mut app, "x ");
+        app.editor.update_gutters();
+        let buf = &app.editor.buffers[0];
+        assert_eq!(buf.diff_base.as_deref(), Some(text));
+        assert_eq!(buf.gutter.iter().map(|m| (m.line, m.kind)).collect::<Vec<_>>(), vec![(1, MarkKind::Modified)]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
     async fn log_filters_file_history_and_commit_actions() {
         use crate::actions::GitAction;
         use crate::git::{LogFilter, LogRev};

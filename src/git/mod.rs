@@ -550,10 +550,11 @@ impl GitService {
     pub fn load_blob(&self, path: PathBuf, which: BlobWhich, fallback: Option<PathBuf>) {
         let p = path.clone();
         let seq = self.blob_seq.fetch_add(1, Ordering::SeqCst) + 1;
-        self.blocking(
-            move |root| repo::blob_text(root, &p, which, fallback.as_deref()),
-            move |generation, text| GitMsg::Blob { generation, seq, path, which, text },
-        );
+        let (root, generation, tx) = (self.root.clone(), self.generation, self.tx.clone());
+        tokio::spawn(async move {
+            let text = blob_text_filtered(root, p, which, fallback).await;
+            let _ = tx.send(AppMsg::Git(GitMsg::Blob { generation, seq, path, which, text }));
+        });
     }
 
     pub fn load_conflict(&self, path: PathBuf) {
@@ -988,6 +989,25 @@ pub(crate) async fn unstaged_texts(root: PathBuf, rel: String, old: Option<Strin
         None => Vec::new(),
     };
     Ok((base, new))
+}
+
+/// A stored version of the file at `abs` in work-tree form: the blob goes
+/// through git's smudge filters when the file has any (`repo::blob_source`),
+/// else it is the raw git2 blob. A failing `git` leaves the raw text.
+pub(crate) async fn blob_text_filtered(root: PathBuf, abs: PathBuf, which: BlobWhich, fallback: Option<PathBuf>) -> Option<String> {
+    let found = tokio::task::spawn_blocking(move || repo::blob_source(&root, &abs, which, fallback.as_deref())).await.ok()??;
+    let raw = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+    match found {
+        (bytes, None) => Some(raw(&bytes)),
+        (bytes, Some((top, spec))) => match cli::smudged_blob(&top, &spec).await {
+            Ok(Some(smudged)) => (!diff::is_binary(&smudged)).then(|| raw(&smudged)),
+            Ok(None) => None,
+            Err(e) => {
+                tracing::debug!("smudged blob {spec}: {e:#}");
+                Some(raw(&bytes))
+            }
+        },
+    }
 }
 
 #[cfg(test)]
