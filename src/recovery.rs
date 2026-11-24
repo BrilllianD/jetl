@@ -270,7 +270,8 @@ pub fn root_key(root: &Path) -> String {
 /// Keep `snap` for the next session of its root (hot exit): the dump goes
 /// into `hot_dir/<root_key>/` in the [`write_dump`] layout (every file
 /// fsynced through `util::fs::write_atomic`), written whole
-/// into a staging directory and renamed over, so a failure leaves any
+/// into a staging directory (itself fsynced) and renamed over, then `hot_dir`
+/// (and `recovery_dir` after a demotion) fsynced, so a failure leaves any
 /// existing dump untouched. Returns the number of buffers written;
 /// `Ok(0)` and nothing touched when `snap` is empty; an error when not
 /// every buffer was written.
@@ -292,7 +293,7 @@ pub fn write_hot_exit(hot_dir: &Path, recovery_dir: &Path, snap: &RecoverySnapsh
     let staging = hot_dir.join(format!(".{key}-{pid}.tmp"));
     remove_dumps(std::slice::from_ref(&staging));
     remove_stale_staging(hot_dir, &key, time);
-    let n = match write_dump_to(&staging, snap, pid, time, true) {
+    let n = match write_dump_to(&staging, snap, pid, time, true).and_then(|n| sync_dir(&staging).map(|()| n)) {
         Ok(n) if n == snap.buffers.len() => n,
         Ok(n) => {
             remove_dumps(std::slice::from_ref(&staging));
@@ -303,12 +304,19 @@ pub fn write_hot_exit(hot_dir: &Path, recovery_dir: &Path, snap: &RecoverySnapsh
             return Err(e);
         }
     };
-    let published = demote_earlier(&target, recovery_dir, pid, time).and_then(|()| std::fs::rename(&staging, &target));
+    let published =
+        demote_earlier(&target, recovery_dir, pid, time).and_then(|()| std::fs::rename(&staging, &target)).and_then(|()| sync_dir(hot_dir));
     if let Err(e) = published {
         remove_dumps(std::slice::from_ref(&staging));
         return Err(e);
     }
     Ok(n)
+}
+
+/// fsync the directory `dir`, so the entries created, renamed or removed in
+/// it survive a power loss.
+fn sync_dir(dir: &Path) -> std::io::Result<()> {
+    std::fs::File::open(dir)?.sync_all()
 }
 
 /// Clear `target` for a new hot-exit dump: another process's dump moves to
@@ -332,6 +340,7 @@ fn demote_earlier(target: &Path, recovery_dir: &Path, pid: u32, now: u64) -> std
             continue;
         }
         std::fs::rename(target, &to)?;
+        sync_dir(recovery_dir)?;
         tracing::info!("hot exit: an earlier dump moved to {}", to.display());
         return Ok(());
     }
