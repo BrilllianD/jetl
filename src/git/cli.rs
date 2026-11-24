@@ -1,5 +1,5 @@
 //! The `git` command line, for network, branch switching, log/show and
-//! worktree operations, and clean work-tree content for diffs. Never prompts: no controlling terminal, ssh in batch
+//! worktree operations, clean work-tree content for diffs, and smudged blobs for the editor gutter. Never prompts: no controlling terminal, ssh in batch
 //! mode, no editor (and no sequence editor of the user's), no `GPG_TTY` (a gpg passphrase prompt cannot target
 //! jetl's terminal), stdin closed; after a timeout its whole process group (hooks, ssh) is ended, SIGTERM then SIGKILL. Git's messages are
 //! in the C locale (`LC_MESSAGES=C`), so they are the English ones jetl
@@ -429,6 +429,26 @@ async fn clean_file_in(base: &Path, cache: &CleanCache, top: &Path, rel: &str, o
         *cache.lock().unwrap_or_else(|e| e.into_inner()) = Some((key, bytes.clone()));
     }
     Ok(bytes)
+}
+
+/// The bytes git would check out for `spec` (`HEAD:<rel>` or `:<rel>`, `rel` relative to the
+/// work-tree top): `git cat-file --filters`, so `eol`, `autocrlf`, `ident` and smudge drivers
+/// apply. `spec` must start with `HEAD:` or `:` (never `-`, so it cannot be read as an option).
+/// `GIT_LFS_SKIP_SMUDGE=1` makes git-lfs give the pointer instead of downloading. Writes no
+/// object. Costs one git process, two when the object is missing (`Ok(None)`); a failing
+/// required driver is an `Err` with git's stderr.
+pub async fn smudged_blob(top: &Path, spec: &str) -> Result<Option<Vec<u8>>> {
+    let a = args(&["cat-file", "--filters", spec]);
+    let env: [(&str, &OsStr); 1] = [("GIT_LFS_SKIP_SMUDGE", OsStr::new("1"))];
+    let out = git_with_env(top, &a, &env).await?;
+    if out.ok {
+        return Ok(Some(out.stdout));
+    }
+    let probe = args(&["cat-file", "-e", spec]);
+    if !git_with_env(top, &probe, &env).await?.ok {
+        return Ok(None);
+    }
+    exit_ok(out, &a).map(|o| Some(o.stdout))
 }
 
 /// `git stash pop` or `apply` of the stash whose commit is `oid` (looked
@@ -1190,6 +1210,35 @@ mod tests {
         assert_eq!(got, b"one\ntwo\n");
         assert_eq!(loose_objects(&objects), before);
         assert_eq!(std::fs::read_dir(&*base).unwrap().count(), 0);
+    }
+
+    #[tokio::test]
+    async fn smudged_blob_converts_eol_and_runs_a_driver() {
+        let repo = crate::git::repo::tests::TempRepo::new("smudge");
+        repo.write(".gitattributes", "*.txt text eol=crlf\n*.up filter=up\n*.bad filter=bad\n");
+        set_local(&repo, "filter.up.smudge", "tr a-z A-Z");
+        set_local(&repo, "filter.up.clean", "cat");
+        set_local(&repo, "filter.bad.clean", "cat");
+        repo.write("a.txt", "one\ntwo\n");
+        repo.write("b.md", "plain\r\nx\n");
+        repo.write("c.up", "low\n");
+        repo.write("d.bad", "x\n");
+        let git = |args: &[&str]| {
+            let out = test_git().args(args).current_dir(&repo.dir).output().unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        };
+        git(&["add", "."]);
+        git(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "c"]);
+        set_local(&repo, "filter.bad.smudge", "false");
+        set_local(&repo, "filter.bad.required", "true");
+        let top = &repo.dir;
+        assert_eq!(smudged_blob(top, "HEAD:a.txt").await.unwrap().as_deref(), Some(&b"one\r\ntwo\r\n"[..]));
+        assert_eq!(smudged_blob(top, ":a.txt").await.unwrap().as_deref(), Some(&b"one\r\ntwo\r\n"[..]));
+        assert_eq!(smudged_blob(top, "HEAD:b.md").await.unwrap().as_deref(), Some(&b"plain\r\nx\n"[..]));
+        assert_eq!(smudged_blob(top, "HEAD:c.up").await.unwrap().as_deref(), Some(&b"LOW\n"[..]));
+        assert_eq!(smudged_blob(top, "HEAD:none.txt").await.unwrap(), None);
+        assert!(smudged_blob(top, "HEAD:d.bad").await.is_err());
+        let _ = std::fs::remove_dir_all(&repo.dir);
     }
 
     #[tokio::test]
