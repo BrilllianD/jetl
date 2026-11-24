@@ -6,7 +6,7 @@ use std::ops::Range;
 use regex::Regex;
 use ropey::Rope;
 
-use super::selection::{Selection, is_word_char, word_at};
+use super::selection::{Selection, is_word_at, word_at};
 use crate::ui::widgets::text_input::TextInput;
 
 /// Live search keeps at most this many matches.
@@ -305,7 +305,7 @@ pub fn caret_word(rope: &Rope, sel: &Selection) -> Option<Range<usize>> {
     if !sel.is_empty() {
         return None;
     }
-    let is_word = |p: usize| p < rope.len_chars() && is_word_char(rope.char(p));
+    let is_word = |p: usize| is_word_at(rope, p);
     let at = if is_word(sel.head) {
         sel.head
     } else if sel.head > 0 && is_word(sel.head - 1) {
@@ -361,7 +361,8 @@ impl DocHighlights {
 
 /// Case-sensitive, non-overlapping occurrences of `target` within `lines`
 /// (line indices, end exclusive), as char ranges. With `whole_word` a match
-/// must not touch a word char on either side.
+/// must not touch a char of the word class on either side (a combining mark
+/// counts as its letter's class).
 pub fn occurrences(rope: &Rope, lines: Range<usize>, target: &str, whole_word: bool) -> Vec<Range<usize>> {
     let mut out = Vec::new();
     let end_line = lines.end.min(rope.len_lines());
@@ -375,15 +376,12 @@ pub fn occurrences(rope: &Rope, lines: Range<usize>, target: &str, whole_word: b
     let text: Cow<str> = rope.slice(start..end).into();
     let (mut byte, mut ch) = (0usize, start);
     for (b, m) in text.match_indices(target) {
-        if whole_word {
-            let before = text[..b].chars().next_back();
-            let after = text[b + m.len()..].chars().next();
-            if before.is_some_and(is_word_char) || after.is_some_and(is_word_char) {
-                continue;
-            }
-        }
         ch += text[byte..b].chars().count();
+        byte = b;
         let len = m.chars().count();
+        if whole_word && ((ch > 0 && is_word_at(rope, ch - 1)) || is_word_at(rope, ch + len)) {
+            continue;
+        }
         out.push(ch..ch + len);
         byte = b + m.len();
         ch += len;
@@ -536,6 +534,16 @@ mod tests {
         assert_eq!(occurrence_target(&rope, &Selection::new(10, 13)), Some(("a.b".into(), false)));
         assert_eq!(occurrence_target(&rope, &Selection::new(14, 17)), None, "spans a line break");
         assert_eq!(occurrence_target(&rope, &Selection::new(15, 17)), None, "whitespace only");
+    }
+
+    #[test]
+    fn caret_word_and_whole_words_take_combining_marks() {
+        let rope = Rope::from_str("cafe\u{301} cafe");
+        assert_eq!(caret_word(&rope, &Selection::point(5)), Some(0..5));
+        assert_eq!(occurrences(&rope, 0..1, "cafe", true), vec![6..10]);
+        let rope = Rope::from_str("e\u{301}x x");
+        assert_eq!(occurrences(&rope, 0..1, "x", true), vec![4..5]);
+        assert_eq!(occurrences(&rope, 0..1, "x", false), vec![2..3, 4..5]);
     }
 
     #[test]

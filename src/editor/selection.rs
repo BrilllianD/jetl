@@ -416,6 +416,36 @@ fn class(c: char) -> Class {
     }
 }
 
+/// Whether the char at `i` joins the one before it: neither a word char nor
+/// whitespace, the previous char is no line break, and the two form one
+/// extended grapheme cluster (a combining mark after its letter).
+fn joins_previous(rope: &Rope, i: usize) -> bool {
+    if i == 0 || i >= rope.len_chars() {
+        return false;
+    }
+    let (p, c) = (rope.char(i - 1), rope.char(i));
+    if is_word_char(c) || c.is_whitespace() || p == '\n' || p == '\r' {
+        return false;
+    }
+    format!("{p}{c}").graphemes(true).nth(1).is_none()
+}
+
+/// Class of the char at `i`; a joining char takes the class of the char
+/// before it (bounded by `CLUSTER_WINDOW` steps).
+fn class_at(rope: &Rope, i: usize) -> Class {
+    let mut j = i;
+    while i - j < CLUSTER_WINDOW && joins_previous(rope, j) {
+        j -= 1;
+    }
+    class(rope.char(j))
+}
+
+/// Whether the char at `i` is of the word class, combining marks counting as
+/// the class of their letter.
+pub fn is_word_at(rope: &Rope, i: usize) -> bool {
+    i < rope.len_chars() && class_at(rope, i) == Class::Word
+}
+
 pub fn next_word_boundary(rope: &Rope, pos: usize) -> usize {
     let len = rope.len_chars();
     if pos >= len {
@@ -426,12 +456,12 @@ pub fn next_word_boundary(rope: &Rope, pos: usize) -> usize {
     if c == '\n' {
         return i + 1;
     }
-    let k = class(c);
-    while i < len && class(rope.char(i)) == k && rope.char(i) != '\n' {
+    let k = class_at(rope, i);
+    while i < len && rope.char(i) != '\n' && (class(rope.char(i)) == k || joins_previous(rope, i)) {
         i += 1;
     }
     if k != Class::Space {
-        while i < len && class(rope.char(i)) == Class::Space && rope.char(i) != '\n' {
+        while i < len && rope.char(i) != '\n' && (class(rope.char(i)) == Class::Space || joins_previous(rope, i)) {
             i += 1;
         }
     }
@@ -446,7 +476,7 @@ pub fn prev_word_boundary(rope: &Rope, pos: usize) -> usize {
     if rope.char(i - 1) == '\n' {
         return i - 1;
     }
-    while i > 0 && class(rope.char(i - 1)) == Class::Space && rope.char(i - 1) != '\n' {
+    while i > 0 && class_at(rope, i - 1) == Class::Space && rope.char(i - 1) != '\n' {
         i -= 1;
     }
     if i == 0 {
@@ -455,27 +485,28 @@ pub fn prev_word_boundary(rope: &Rope, pos: usize) -> usize {
     if rope.char(i - 1) == '\n' {
         return i;
     }
-    let k = class(rope.char(i - 1));
-    while i > 0 && class(rope.char(i - 1)) == k && rope.char(i - 1) != '\n' {
+    let k = class_at(rope, i - 1);
+    while i > 0 && class_at(rope, i - 1) == k && rope.char(i - 1) != '\n' {
         i -= 1;
     }
     i
 }
 
-/// Word under `pos` for double-click selection.
+/// Word under `pos` for double-click selection. Marks that join a char
+/// belong to its word.
 pub fn word_at(rope: &Rope, pos: usize) -> Range<usize> {
     let len = rope.len_chars();
     if len == 0 {
         return 0..0;
     }
     let p = pos.min(len - 1);
-    let k = class(rope.char(p));
+    let k = class_at(rope, p);
     let mut s = p;
-    while s > 0 && class(rope.char(s - 1)) == k && rope.char(s - 1) != '\n' {
+    while s > 0 && class_at(rope, s - 1) == k && rope.char(s - 1) != '\n' {
         s -= 1;
     }
     let mut e = p;
-    while e < len && class(rope.char(e)) == k && rope.char(e) != '\n' {
+    while e < len && rope.char(e) != '\n' && (class(rope.char(e)) == k || joins_previous(rope, e)) {
         e += 1;
     }
     s..e
@@ -724,6 +755,21 @@ mod tests {
         assert_eq!(prev_word_boundary(&r, 13), 4);
         assert_eq!(prev_word_boundary(&r, 4), 0);
         assert_eq!(word_at(&r, 5), 4..11);
+    }
+
+    #[test]
+    fn word_motion_keeps_combining_marks_with_their_letter() {
+        let r = Rope::from_str("e\u{301}x y");
+        assert_eq!(next_word_boundary(&r, 0), 4, "past the whole word and its space");
+        assert_eq!(prev_word_boundary(&r, 3), 0, "back over the mark to the word start");
+        let r = Rope::from_str("cafe\u{301} z");
+        assert_eq!(word_at(&r, 2), 0..5);
+        assert_eq!(word_at(&r, 4), 0..5, "on the mark");
+        assert_eq!(next_word_boundary(&r, 0), 6);
+        let r = Rope::from_str("a.\u{301}b");
+        assert_eq!(word_at(&r, 2), 1..3, "the mark joins the punctuation before it");
+        let r = Rope::from_str(" \u{301}x");
+        assert_eq!(next_word_boundary(&r, 0), 2, "the mark joins the space before it");
     }
 
     fn ranges(s: &Selections) -> Vec<(usize, usize)> {
