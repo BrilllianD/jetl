@@ -4,11 +4,13 @@
 //! Each batch becomes an `AppMsg::FsChanged` tagged with the workspace
 //! generation; the app refreshes the tree, git state and open buffers.
 
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use notify_debouncer_full::notify::event::{AccessKind, AccessMode, EventKind, ModifyKind, RenameMode};
-use notify_debouncer_full::notify::{RecommendedWatcher, RecursiveMode};
+use notify_debouncer_full::notify::{Event, RecommendedWatcher, RecursiveMode};
 use notify_debouncer_full::{DebounceEventResult, Debouncer, RecommendedCache, new_debouncer};
 use tokio::sync::mpsc::UnboundedSender;
 
@@ -56,16 +58,10 @@ pub enum FileChange {
 pub fn start(root: &Path, generation: u64, tx: UnboundedSender<AppMsg>) -> anyhow::Result<Watcher> {
     let git_dirs = git_dirs(root);
     let (root_c, dirs_c) = (root.to_path_buf(), git_dirs.clone());
+    let ignored = ignore_matcher(root);
     let mut debouncer = new_debouncer(DEBOUNCE, None, move |res: DebounceEventResult| match res {
         Ok(events) => {
-            let mut changes = classify(&root_c, &dirs_c, events.iter().filter(|e| changes_content(&e.kind)).flat_map(|e| e.paths.iter()));
-            changes.renames =
-                renames_of(&root_c, &dirs_c, events.iter().filter(|e| changes_content(&e.kind)).map(|e| (&e.kind, e.paths.as_slice())));
-            changes.events = events_of(
-                Some(&root_c),
-                &dirs_c,
-                events.iter().filter(|e| changes_content(&e.kind)).map(|e| (&e.kind, e.paths.as_slice())),
-            );
+            let changes = batch_changes(&root_c, &dirs_c, &ignored, events.iter().map(|e| &e.event));
             if !changes.paths.is_empty() || changes.git || !changes.renames.is_empty() {
                 let _ = tx.send(AppMsg::FsChanged { generation, changes });
             }
@@ -94,7 +90,12 @@ pub fn start(root: &Path, generation: u64, tx: UnboundedSender<AppMsg>) -> anyho
 pub fn start_outside(dirs: &[(PathBuf, bool)], generation: u64, tx: UnboundedSender<AppMsg>) -> anyhow::Result<Watcher> {
     let mut debouncer = new_debouncer(DEBOUNCE, None, move |res: DebounceEventResult| match res {
         Ok(events) => {
-            let events = events_of(None, &[], events.iter().filter(|e| changes_content(&e.kind)).map(|e| (&e.kind, e.paths.as_slice())));
+            let events = events_of(
+                None,
+                &[],
+                &HashSet::new(),
+                events.iter().filter(|e| changes_content(&e.kind)).map(|e| (&e.kind, e.paths.as_slice())),
+            );
             if !events.is_empty() {
                 let _ = tx.send(AppMsg::LspWatched { generation, events });
             }
@@ -121,6 +122,42 @@ pub fn start_outside(dirs: &[(PathBuf, bool)], generation: u64, tx: UnboundedSen
         Some(e) if watched == 0 => Err(e.into()),
         _ => Ok(Watcher { _debouncer: debouncer }),
     }
+}
+
+/// The root `.gitignore` and `.git/info/exclude` as one matcher.
+fn ignore_matcher(root: &Path) -> Gitignore {
+    let mut b = GitignoreBuilder::new(root);
+    // A missing file is not an error.
+    let _ = b.add(root.join(".gitignore"));
+    let _ = b.add(root.join(".git").join("info").join("exclude"));
+    b.build().unwrap_or_else(|_| Gitignore::empty())
+}
+
+/// One debounced batch to `Changes`. Paths under a directory `ignored`
+/// matches are dropped before the classifiers run.
+fn batch_changes<'a>(root: &Path, git_dirs: &[PathBuf], ignored: &Gitignore, events: impl Iterator<Item = &'a Event> + Clone) -> Changes {
+    let content = || events.clone().filter(|e| changes_content(&e.kind));
+    let mut verdict: HashMap<&Path, bool> = HashMap::new();
+    let mut dropped: HashSet<&Path> = HashSet::new();
+    for p in content().flat_map(|e| e.paths.iter()) {
+        if !p.starts_with(root) || git_dirs.iter().any(|d| p.starts_with(d)) {
+            continue;
+        }
+        // The matcher panics for a path outside its root; only a parent
+        // strictly below the root is asked.
+        let Some(parent) = p.parent().filter(|d| *d != root && d.starts_with(root)) else {
+            continue;
+        };
+        let hit = *verdict.entry(parent).or_insert_with(|| ignored.matched_path_or_any_parents(parent, true).is_ignore());
+        if hit {
+            dropped.insert(p.as_path());
+        }
+    }
+    let kept = || content().filter(|e| !e.paths.iter().any(|p| dropped.contains(p.as_path())));
+    let mut changes = classify(root, git_dirs, content().flat_map(|e| e.paths.iter()).filter(|p| !dropped.contains(p.as_path())));
+    changes.renames = renames_of(root, git_dirs, kept().map(|e| (&e.kind, e.paths.as_slice())));
+    changes.events = events_of(Some(root), git_dirs, &dropped, content().map(|e| (&e.kind, e.paths.as_slice())));
+    changes
 }
 
 /// The change one path of an event stands for; `i` is its index in the event.
@@ -154,24 +191,30 @@ fn change_of(kind: &EventKind, i: usize, path: &Path) -> FileChange {
 fn events_of<'a>(
     root: Option<&Path>,
     git_dirs: &[PathBuf],
+    dropped: &HashSet<&Path>,
     events: impl Iterator<Item = (&'a EventKind, &'a [PathBuf])>,
 ) -> Vec<(PathBuf, FileChange)> {
     use FileChange::{Changed, Created, Deleted};
-    let mut out: Vec<(PathBuf, FileChange)> = Vec::new();
+    let mut out: Vec<Option<(PathBuf, FileChange)>> = Vec::new();
+    let mut slot: HashMap<PathBuf, usize> = HashMap::new();
     for (kind, paths) in events {
         for (i, p) in paths.iter().enumerate() {
             let keep = match root {
                 Some(r) => p.starts_with(r) && !git_dirs.iter().any(|d| p.starts_with(d)),
                 None => !p.components().any(|c| c.as_os_str() == ".git"),
             };
-            if !keep {
+            if !keep || dropped.contains(p.as_path()) {
                 continue;
             }
             let new = change_of(kind, i, p);
-            match out.iter().position(|(q, _)| q == p) {
-                None => out.push((p.clone(), new)),
+            match slot.get(p).copied() {
+                None => {
+                    slot.insert(p.clone(), out.len());
+                    out.push(Some((p.clone(), new)));
+                }
                 Some(at) => {
-                    let merged = match (out[at].1, new) {
+                    let Some((_, old)) = out[at].as_ref() else { continue };
+                    let merged = match (*old, new) {
                         (Created, Changed) => Some(Created),
                         (Created, Deleted) => None,
                         (Deleted, Created) | (Deleted, Changed) => Some(Changed),
@@ -179,16 +222,17 @@ fn events_of<'a>(
                         (_, k) => Some(k),
                     };
                     match merged {
-                        Some(k) => out[at].1 = k,
+                        Some(k) => out[at] = Some((p.clone(), k)),
                         None => {
-                            out.remove(at);
+                            out[at] = None;
+                            slot.remove(p);
                         }
                     }
                 }
             }
         }
     }
-    out
+    out.into_iter().flatten().collect()
 }
 
 /// Whether an event can change what a file holds. inotify also reports
@@ -291,6 +335,7 @@ fn git_dirs(root: &Path) -> Vec<PathBuf> {
 /// worktree list count; objects, logs and lock files do not.
 fn classify<'a>(root: &Path, git_dirs: &[PathBuf], paths: impl Iterator<Item = &'a PathBuf>) -> Changes {
     let mut out = Changes::default();
+    let mut seen: HashSet<&Path> = HashSet::new();
     for p in paths {
         if let Some(rel) = git_dirs.iter().find_map(|d| p.strip_prefix(d).ok()) {
             let s = rel.to_string_lossy();
@@ -302,7 +347,7 @@ fn classify<'a>(root: &Path, git_dirs: &[PathBuf], paths: impl Iterator<Item = &
             // mutations also move `refs/yman/local`, which does count.
             let yman_index = s == "worktrees/-yman/index";
             out.git |= interesting && !yman_index && !s.ends_with(".lock");
-        } else if p.starts_with(root) && !out.paths.contains(p) {
+        } else if p.starts_with(root) && seen.insert(p.as_path()) {
             out.paths.push(p.clone());
         }
     }
@@ -387,7 +432,7 @@ mod tests {
         let root = Path::new("/p");
         let dirs = [root.join(".git")];
         let a = vec![PathBuf::from("/p/a")];
-        let run = |root: Option<&Path>, seq: &[(&EventKind, &[PathBuf])]| events_of(root, &dirs, seq.iter().copied());
+        let run = |root: Option<&Path>, seq: &[(&EventKind, &[PathBuf])]| events_of(root, &dirs, &HashSet::new(), seq.iter().copied());
         let one = |first: &EventKind, second: &EventKind| run(Some(root), &[(first, &a), (second, &a)]);
         let at = |k| vec![(PathBuf::from("/p/a"), k)];
         assert_eq!(run(Some(root), &[(&modify, &a)]), at(Changed));
@@ -561,5 +606,73 @@ mod tests {
             }
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ignored_directories_are_dropped_before_classification() {
+        use notify_debouncer_full::notify::event::CreateKind;
+        let root = std::env::temp_dir().join(format!("jetl-test-watch-ignored-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let dirs = [root.join(".git")];
+        let at = |rel: &str| root.join(rel);
+        let events = [
+            Event::new(EventKind::Create(CreateKind::File)).add_path(at("target/debug/a.o")),
+            Event::new(EventKind::Create(CreateKind::Folder)).add_path(at("target")),
+            Event::new(EventKind::Modify(ModifyKind::Any)).add_path(at("src/x.log")),
+            Event::new(EventKind::Modify(ModifyKind::Any)).add_path(at("src/main.rs")),
+            Event::new(EventKind::Modify(ModifyKind::Any)).add_path(at(".git/index")),
+            Event::new(EventKind::Modify(ModifyKind::Name(RenameMode::Both))).add_path(at("target/y")).add_path(at("src/y")),
+        ];
+        // No .gitignore: nothing is dropped.
+        let none = batch_changes(&root, &dirs, &ignore_matcher(&root), events.iter());
+        assert_eq!(none.paths.len(), 6, "{:?}", none.paths);
+        assert_eq!(none.renames, vec![(at("target/y"), at("src/y"))]);
+        std::fs::write(root.join(".gitignore"), "target/\n*.log\n").unwrap();
+        let got = batch_changes(&root, &dirs, &ignore_matcher(&root), events.iter());
+        let want_paths = vec![at("target"), at("src/x.log"), at("src/main.rs"), at("src/y")];
+        assert_eq!(
+            got,
+            Changes {
+                events: vec![
+                    (at("target"), FileChange::Created),
+                    (at("src/x.log"), FileChange::Changed),
+                    (at("src/main.rs"), FileChange::Changed),
+                    (at("src/y"), FileChange::Created),
+                ],
+                paths: want_paths,
+                git: true,
+                renames: vec![],
+            }
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    #[ignore]
+    fn watch_cargo_build_batch_timing() {
+        use notify_debouncer_full::notify::event::CreateKind;
+        let root = std::env::temp_dir().join(format!("jetl-test-watch-batch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join(".gitignore"), "target/\n").unwrap();
+        let mut events: Vec<Event> = (0..20_000)
+            .map(|i| Event::new(EventKind::Create(CreateKind::File)).add_path(root.join(format!("target/debug/deps/f{i:05}.o"))))
+            .collect();
+        events.extend((0..10).map(|i| Event::new(EventKind::Modify(ModifyKind::Any)).add_path(root.join(format!("src/s{i}.rs")))));
+        let dirs = [root.join(".git")];
+        let ignored = ignore_matcher(&root);
+        let mut times = Vec::new();
+        let mut last = Changes::default();
+        for _ in 0..5 {
+            let t = std::time::Instant::now();
+            last = batch_changes(&root, &dirs, &ignored, events.iter());
+            times.push(t.elapsed().as_secs_f64() * 1000.0);
+        }
+        times.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        eprintln!("batch_changes: {:.1} ms (median of 5; runs {times:.1?})", times[2]);
+        assert_eq!(last.paths.len(), 10);
+        assert_eq!(last.events.len(), 10);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
