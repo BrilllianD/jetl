@@ -15,6 +15,8 @@ pub struct TextInput {
     pub scroll: usize,
     /// Single line only: char index of the first visible char.
     hscroll: usize,
+    /// Multi-line only: display cells hidden left of every row.
+    hcells: u16,
     /// The whole of `text` is selected (`select_all`; only input dialogs bind it). Typing, paste and
     /// deleting replace the text; any motion drops the flag.
     all_selected: bool,
@@ -39,12 +41,14 @@ impl TextInput {
         self.text = s.to_string();
         self.cursor = self.text.chars().count();
         self.hscroll = 0;
+        self.hcells = 0;
         self.all_selected = false;
     }
     pub fn clear(&mut self) {
         self.text.clear();
         self.cursor = 0;
         self.hscroll = 0;
+        self.hcells = 0;
         self.all_selected = false;
     }
     /// Select the whole text, the cursor at its end. Does nothing visible on an empty text.
@@ -210,6 +214,7 @@ impl TextInput {
         let lines: Vec<&str> = self.text.split('\n').collect();
         let row = row.min(lines.len().saturating_sub(1));
         let skip = if self.multiline { 0 } else { self.hscroll.min(lines[row].chars().count()) };
+        let col = if self.multiline { col + self.hcells as usize } else { col };
         let mut w = 0;
         let mut ci = 0;
         for c in lines[row].chars().skip(skip) {
@@ -249,6 +254,16 @@ impl TextInput {
                 self.hscroll -= 1;
             }
         }
+        if self.multiline {
+            let cur = self.caret_cells();
+            let mut h = self.hcells as usize;
+            if cur < h {
+                h = cur;
+            } else if cur + 1 > h + w {
+                h = cur + 1 - w;
+            }
+            self.hcells = h.min(u16::MAX as usize) as u16;
+        }
         if self.text.is_empty() {
             buf.set_stringn(area.x, area.y, placeholder, area.width as usize, placeholder_style);
         } else if !self.multiline {
@@ -257,12 +272,31 @@ impl TextInput {
         } else {
             let lines: Vec<&str> = self.text.split('\n').collect();
             for (i, line) in lines.iter().skip(self.scroll).take(area.height as usize).enumerate() {
-                buf.set_stringn(area.x, area.y + i as u16, line, area.width as usize, style);
+                let hidden = self.hcells as usize;
+                let mut consumed = 0;
+                let rest = line.chars().skip_while(|c| {
+                    let skip = consumed < hidden;
+                    if skip {
+                        consumed += c.width().unwrap_or(1);
+                    }
+                    skip
+                });
+                let shown: String = rest.collect();
+                let pad = consumed.saturating_sub(hidden);
+                if pad < w {
+                    buf.set_stringn(area.x + pad as u16, area.y + i as u16, &shown, w - pad, style);
+                }
             }
         }
         if focused && let Some(cell) = self.cursor_cell(area) {
             frame.set_cursor_position(cell);
         }
+    }
+
+    /// Cells of the caret line before the caret.
+    fn caret_cells(&self) -> usize {
+        let (cline, ccol) = self.line_col();
+        self.text.split('\n').nth(cline).map(|l| l.chars().take(ccol).map(|c| c.width().unwrap_or(1)).sum()).unwrap_or(0)
     }
 
     /// The cell `render` puts the terminal cursor on, `None` for an empty `area`.
@@ -271,10 +305,9 @@ impl TextInput {
         if area.width == 0 || area.height == 0 {
             return None;
         }
-        let (cline, ccol) = self.line_col();
+        let (cline, _) = self.line_col();
         let cw: usize = if self.multiline {
-            let lines: Vec<&str> = self.text.split('\n').collect();
-            lines.get(cline).map(|l| l.chars().take(ccol).map(|c| c.width().unwrap_or(1)).sum()).unwrap_or(0)
+            self.caret_cells().saturating_sub(self.hcells as usize)
         } else {
             let chars: Vec<char> = self.text.chars().collect();
             cells(chars.get(self.hscroll..self.cursor)?)
@@ -397,12 +430,35 @@ mod tests {
     }
 
     #[test]
-    fn multiline_does_not_scroll_sideways() {
-        let mut t = term(5);
-        let mut i = TextInput::new(true).with_text("abcdefghij");
-        draw(&mut i, &mut t);
-        assert_eq!(row(&t), "abcde");
-        assert_eq!(i.hscroll, 0);
+    fn multiline_scrolls_sideways_to_the_caret() {
+        let area = Rect::new(0, 0, 5, 2);
+        let mut t = Terminal::new(TestBackend::new(5, 2)).unwrap();
+        let mut i = TextInput::new(true).with_text("short\nabcdefghij");
+        let draw2 = |i: &mut TextInput, t: &mut Terminal<TestBackend>| {
+            t.draw(|f| i.render(f, area, Style::default(), "", Style::default(), true)).unwrap();
+        };
+        let line = |t: &Terminal<TestBackend>, y: u16| -> String {
+            let buf = t.backend().buffer();
+            (0..5).map(|x| buf[(x, y)].symbol().to_string()).collect()
+        };
+        draw2(&mut i, &mut t);
+        assert_eq!(line(&t, 0), "     ");
+        assert_eq!(line(&t, 1), "ghij ");
+        assert_eq!(t.get_cursor_position().unwrap(), (4, 1).into());
+        assert_eq!(i.cursor_cell(area), Some((4, 1)));
+        i.click(area, 0, 1);
+        assert_eq!(i.cursor, 6 + 6);
+        i.home();
+        draw2(&mut i, &mut t);
+        assert_eq!(line(&t, 0), "short");
+        assert_eq!(line(&t, 1), "abcde");
+        assert_eq!(t.get_cursor_position().unwrap(), (0, 1).into());
+
+        let mut i = TextInput::new(true).with_text("a日本語日本語");
+        draw2(&mut i, &mut t);
+        let (cx, cy) = i.cursor_cell(area).unwrap();
+        assert!(cx < 5 && cy < 2);
+        assert_eq!(t.get_cursor_position().unwrap(), (cx, cy).into());
     }
 
     #[test]
