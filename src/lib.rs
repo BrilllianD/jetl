@@ -14,6 +14,7 @@ pub mod http;
 pub mod layouts;
 pub mod lsp;
 pub mod macros;
+pub mod query;
 pub mod recent_projects;
 pub mod recovery;
 pub mod run;
