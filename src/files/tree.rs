@@ -85,7 +85,7 @@ fn read_children(dir: &Path, show_hidden: bool, show_ignored: bool) -> Vec<Node>
         }
         let path = entry.path().to_path_buf();
         let name = entry.file_name().to_string_lossy().into_owned();
-        let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
+        let is_dir = entry.file_type().is_some_and(|t| t.is_dir() || (t.is_symlink() && entry.path().is_dir()));
         out.push(Node { path, name, is_dir, expanded: false, children: None });
     }
     out.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
@@ -724,6 +724,25 @@ mod tests {
 
     fn names(p: &ProjectPanel) -> Vec<String> {
         p.rows.iter().map(|r| format!("{}{}", "  ".repeat(r.depth), r.name)).collect()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn directory_symlinks_list_as_directories() {
+        use std::os::unix::fs::symlink;
+        let root = tmp_tree("symlinks");
+        symlink(root.join("b"), root.join("link")).unwrap();
+        symlink(root.join("z.txt"), root.join("zlink.txt")).unwrap();
+        symlink(root.join("missing"), root.join("dangling")).unwrap();
+        let mut p = ProjectPanel::new(root.clone(), false, false);
+        assert_eq!(names(&p), ["a", "b", "c", "link", "dangling", "z.txt", "zlink.txt"]);
+        assert!(p.rows.iter().find(|r| r.name == "link").unwrap().is_dir);
+        assert!(!p.rows.iter().any(|r| r.name == "dangling" && r.is_dir));
+        assert!(!p.rows.iter().any(|r| r.name == "zlink.txt" && r.is_dir));
+        assert!(p.select_path(&root.join("link/two.txt")));
+        let n = names(&p);
+        let i = n.iter().position(|s| s == "link").unwrap();
+        assert_eq!(n[i + 1], "  two.txt");
     }
 
     #[test]
