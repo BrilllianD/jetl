@@ -35,6 +35,20 @@ work into W ≤ 3 tasks, each its own implementer and commit, inside its slice. 
 the pieces of one former W 6-8 task may exceed ΣW 5; every other slice keeps ΣW ≤ 5. M-size
 tasks (W 5) are where subagent sessions compacted in runs 26-27; no S-size task did.
 
+## Reading code
+
+Ask jetl before reading files. `jetl-agent --query` answers from the project's symbol index;
+put several requests in one call. Grammar and caps: `docs/AGENT_QUERY.md`.
+
+    jetl-agent --query 'outline src/app/symbols.rs' 'body App::save_symbol_cache' 'refs take_cache'
+
+- A file over ~200 lines: `outline PATH` first, then `body` of what you need; `Read` the
+  whole file only when you need most of it.
+- A function or type by name: `body NAME` or `body PATH:LINE`; its text is exact, use it
+  for `Edit`.
+- Where something is defined or used: `defs NAME`, `refs NAME`, `grep REGEX` (rows carry the
+  enclosing definition).
+
 ## Conventions
 
 - All buffer mutation goes through `Buffer::apply(Transaction)`; never touch the rope directly.
