@@ -252,15 +252,16 @@ fn body_in(src: &mut dyn Source, header: String, path: &str, name: &str) -> Resp
         [] => failed(header, "none".into()),
         _ => {
             let hits: Vec<(String, usize)> = matches_in(&file.symbols, name).into_iter().map(|i| (path.to_string(), i)).collect();
-            several(src, header, &hits)
+            let rows = rows_from(src, &hits, DEFS_MAX_ROWS, &|_| Some(&file.symbols[..]));
+            several(header, hits.len(), rows)
         }
     }
 }
 
 /// The ambiguous-body answer: how many definitions, then one row each.
-fn several(src: &mut dyn Source, header: String, hits: &[(String, usize)]) -> Response {
-    let mut lines = vec![format!("{} definitions, pick one with body PATH:LINE", hits.len())];
-    lines.extend(defs_rows(src, hits, DEFS_MAX_ROWS));
+fn several(header: String, n: usize, rows: Vec<String>) -> Response {
+    let mut lines = vec![format!("{n} definitions, pick one with body PATH:LINE")];
+    lines.extend(rows);
     Response { header, lines }
 }
 
@@ -290,21 +291,49 @@ fn body_named(src: &mut dyn Source, header: String, name: &str) -> Response {
     match &hits[..] {
         [] => failed(header, "none".into()),
         [(path, i)] => {
-            let (Some(text), Some(file)) = (src.text(path), src.file(path)) else { return failed(header, "none".into()) };
-            body_of(&text, path, &file.symbols[*i], header)
+            let (Some(text), Some(sym)) = (src.text(path), snap.file(path).and_then(|f| f.symbols.get(*i))) else {
+                return failed(header, "none".into());
+            };
+            body_of(&text, path, sym, header)
         }
-        _ => several(src, header, &hits),
+        _ => {
+            let rows = defs_rows(src, &snap, &hits, DEFS_MAX_ROWS);
+            several(header, hits.len(), rows)
+        }
     }
 }
 
+/// One row per project definition, symbols taken from the snapshot the hits were found in.
+fn defs_rows(src: &mut dyn Source, snap: &IndexSnapshot, hits: &[(String, usize)], cap: usize) -> Vec<String> {
+    rows_from(src, hits, cap, &|path| snap.file(path).map(|f| &f.symbols[..]))
+}
+
 /// One row per definition: `PATH:RANGE  SIG`, plus `  (in ENC)` when it is nested; cut at `cap`.
-fn defs_rows(src: &mut dyn Source, hits: &[(String, usize)], cap: usize) -> Vec<String> {
+/// `symbols_of` is the list the hit indexes refer to. A row is always emitted; missing text leaves
+/// SIG empty, missing symbols leave `PATH  (unavailable)`.
+fn rows_from<'a>(
+    src: &mut dyn Source,
+    hits: &[(String, usize)],
+    cap: usize,
+    symbols_of: &dyn Fn(&str) -> Option<&'a [Symbol]>,
+) -> Vec<String> {
     let mut out = Vec::new();
+    let mut cached: Option<(&str, Option<Arc<str>>)> = None;
     for (path, i) in hits.iter().take(cap) {
-        let (Some(text), Some(file)) = (src.text(path), src.file(path)) else { continue };
-        let sym = &file.symbols[*i];
-        let sig = signature(&Lines::new(&text), sym);
-        let outer = enclosing(&file.symbols, sym.start_line).into_iter().rfind(|e| e.depth < sym.depth);
+        if cached.as_ref().is_none_or(|(p, _)| p != path) {
+            cached = Some((path.as_str(), src.text(path)));
+        }
+        let text = cached.as_ref().and_then(|(_, t)| t.clone());
+        let Some(symbols) = symbols_of(path) else {
+            out.push(format!("{path}  (unavailable)"));
+            continue;
+        };
+        let Some(sym) = symbols.get(*i) else {
+            out.push(format!("{path}  (unavailable)"));
+            continue;
+        };
+        let sig = text.map(|t| signature(&Lines::new(&t), sym)).unwrap_or_default();
+        let outer = enclosing(symbols, sym.start_line).into_iter().rfind(|e| e.depth < sym.depth);
         let tail = outer.map(|e| format!("  (in {})", e.name)).unwrap_or_default();
         out.push(format!("{path}:{}  {sig}{tail}", range(sym.start_line, sym.end_line)));
     }
@@ -334,7 +363,8 @@ fn defs(src: &mut dyn Source, header: String, name: &str) -> Response {
     if hits.is_empty() {
         return failed(header, "none".into());
     }
-    Response { header, lines: defs_rows(src, &hits, DEFS_MAX_ROWS) }
+    let lines = defs_rows(src, &snap, &hits, DEFS_MAX_ROWS);
+    Response { header, lines }
 }
 
 /// One answer row of `refs`/`grep`: source line `line0` of `rel`, inside definition `enc`.
@@ -569,6 +599,10 @@ mod tests {
         files: BTreeMap<String, Arc<str>>,
         snap: Option<IndexSnapshot>,
         greps: usize,
+        /// `file()` answers with at most this many symbols (the snapshot keeps them all).
+        file_cap: Option<usize>,
+        /// `text()` answers `None` for these paths.
+        no_text: Vec<String>,
     }
 
     fn mem(files: &[(&str, &str)]) -> Mem {
@@ -577,19 +611,13 @@ mod tests {
             files: files.iter().map(|(p, t)| (p.to_string(), Arc::from(*t))).collect(),
             snap: None,
             greps: 0,
+            file_cap: None,
+            no_text: Vec::new(),
         }
     }
 
-    impl Source for Mem {
-        fn root(&self) -> &Path {
-            &self.root
-        }
-
-        fn text(&mut self, rel: &str) -> Option<Arc<str>> {
-            self.files.get(rel).cloned()
-        }
-
-        fn file(&mut self, rel: &str) -> Option<Arc<FileSymbols>> {
+    impl Mem {
+        fn parsed(&self, rel: &str) -> Option<Arc<FileSymbols>> {
             let text = self.files.get(rel)?;
             if !indexable(Path::new(rel)) {
                 return None;
@@ -599,13 +627,34 @@ mod tests {
             let (symbols, refs) = extract_text_all(def, &mut parser, text);
             Some(Arc::new(FileSymbols { mtime: None, size: text.len() as u64, symbols, refs, imports: vec![] }))
         }
+    }
+
+    impl Source for Mem {
+        fn root(&self) -> &Path {
+            &self.root
+        }
+
+        fn text(&mut self, rel: &str) -> Option<Arc<str>> {
+            if self.no_text.iter().any(|p| p == rel) {
+                return None;
+            }
+            self.files.get(rel).cloned()
+        }
+
+        fn file(&mut self, rel: &str) -> Option<Arc<FileSymbols>> {
+            let mut fs = self.parsed(rel)?;
+            if let (Some(cap), Some(f)) = (self.file_cap, Arc::get_mut(&mut fs)) {
+                f.symbols.truncate(cap);
+            }
+            Some(fs)
+        }
 
         fn index(&mut self) -> &IndexSnapshot {
             if self.snap.is_none() {
                 let rels: Vec<String> = self.files.keys().cloned().collect();
                 let mut files = Vec::new();
                 for rel in rels {
-                    if let Some(fs) = self.file(&rel) {
+                    if let Some(fs) = self.parsed(&rel) {
                         files.push((rel, Some((*fs).clone())));
                     }
                 }
@@ -920,6 +969,31 @@ mod tests {
         let want = "# body run\n2 definitions, pick one with body PATH:LINE\na.rs:1  fn run() {}\nb.rs:3  fn run(&self) {}  (in App)\n";
         assert_eq!(ask("body run", &files), want);
         assert_eq!(ask("body App::run", &files), "# body App::run  b.rs:3\n3\t    fn run(&self) {}\n");
+    }
+
+    #[cfg(feature = "lang-rust")]
+    #[test]
+    fn defs_and_body_use_snapshot_symbols_when_file_differs() {
+        let files = [("a.rs", "fn run() {}\n"), ("b.rs", "fn x() {}\nfn run() {}\n")];
+        let mut m = mem(&files);
+        m.file_cap = Some(1);
+        let want = "# defs run (2)\na.rs:1  fn run() {}\nb.rs:2  fn run() {}\n";
+        assert_eq!(section("defs run", &mut m).unwrap(), want);
+        let want = "# body run\n2 definitions, pick one with body PATH:LINE\na.rs:1  fn run() {}\nb.rs:2  fn run() {}\n";
+        assert_eq!(section("body run", &mut m).unwrap(), want);
+        let one = [("b.rs", "fn x() {}\nfn run() {}\n")];
+        let mut m = mem(&one);
+        m.file_cap = Some(1);
+        assert_eq!(section("body run", &mut m).unwrap(), "# body run  b.rs:2\n2\tfn run() {}\n");
+    }
+
+    #[cfg(feature = "lang-rust")]
+    #[test]
+    fn defs_keeps_row_when_text_is_gone() {
+        let files = [("a.rs", "fn run() {}\n"), ("b.rs", "fn run() {}\n")];
+        let mut m = mem(&files);
+        m.no_text.push(s("a.rs"));
+        assert_eq!(section("defs run", &mut m).unwrap(), "# defs run (2)\na.rs:1  \nb.rs:1  fn run() {}\n");
     }
 
     #[cfg(feature = "lang-rust")]
