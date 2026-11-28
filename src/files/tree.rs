@@ -794,6 +794,7 @@ mod tests {
             assert_eq!(p.row_names().len(), 20_200);
         }
         eprintln!("reroot 20k: median {:.2} ms", median_ms(runs));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// Prints the main-thread cost of `reload_dir` and of a visibility
@@ -833,6 +834,7 @@ mod tests {
         }
         eprintln!("reload_dir 20k: off loop median {:.2} ms", median_ms(reload));
         eprintln!("visibility 20k: off loop median {:.2} ms", median_ms(visibility));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[cfg(unix)]

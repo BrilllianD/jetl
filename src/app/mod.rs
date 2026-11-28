@@ -3329,6 +3329,24 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[tokio::test]
+    async fn create_in_a_collapsed_opened_folder_selects_at_once() {
+        let (mut app, dir) = test_app("tree-collapsed-create");
+        let root = app.workspace.root.clone();
+        std::fs::create_dir(root.join("src")).unwrap();
+        std::fs::write(root.join("src/a.txt"), "").unwrap();
+        app.project.refresh();
+        assert!(app.project.select_path(&root.join("src/a.txt")));
+        app.perform(Action::Tree(TreeAction::Collapse));
+        app.perform(Action::Tree(TreeAction::Collapse));
+        assert!(app.project.selected_row().is_some_and(|r| r.path == root.join("src") && !r.expanded));
+        let path = root.join("src/b.txt");
+        std::fs::write(&path, "").unwrap();
+        app.fs_op_done(crate::files::ops::FsOp::Create { path: path.clone(), is_dir: false, overwrite: false }, false, Ok(()));
+        assert_eq!(app.project.selected_row().map(|r| r.path.clone()), Some(path), "selected without waiting for the walk");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     fn write_template(dir: &std::path::Path, name: &str, body: &str) {
         std::fs::create_dir_all(dir).unwrap();
         std::fs::write(dir.join(name), body).unwrap();

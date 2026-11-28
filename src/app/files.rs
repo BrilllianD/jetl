@@ -221,9 +221,13 @@ impl App {
         self.lsp_did_file_op(&op, is_dir);
         match &op {
             FsOp::Create { path, is_dir, .. } => {
-                // Before the refresh is asked for: its seq is the one the selection waits for.
+                // Collapsed folders drop their cache first (so the selection reads them afresh),
+                // the selection goes before the refresh is asked for: its seq is the one it waits for.
+                let listed = self.reload_dirs(path);
                 self.project.select_when_listed(path);
-                self.reload_parents(path);
+                if listed {
+                    self.refresh_tree();
+                }
                 if !is_dir {
                     self.open_file(path.clone(), true);
                 }
@@ -231,10 +235,11 @@ impl App {
             FsOp::Rename { from, to, .. } => {
                 // Before the tabs follow: snapshots of the old path queued until now are carried.
                 self.history_renamed(from, to);
-                // Before the refresh is asked for: its seq is the one the selection waits for.
+                let listed = self.reload_dirs(from) | self.reload_dirs(to);
                 self.project.select_when_listed(to);
-                self.reload_parents(from);
-                self.reload_parents(to);
+                if listed {
+                    self.refresh_tree();
+                }
                 self.editor.retarget(from, to, &self.theme);
                 let name = to.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 self.notify(Level::Info, format!("Renamed to {name}"));
@@ -289,6 +294,13 @@ impl App {
     /// Re-read the tree directories from the root down to `path`'s parent,
     /// so folders created on the way show too.
     pub(super) fn reload_parents(&mut self, path: &Path) {
+        if self.reload_dirs(path) {
+            self.refresh_tree();
+        }
+    }
+
+    /// [`Self::reload_parents`] without the refresh: true when one is due.
+    fn reload_dirs(&mut self, path: &Path) -> bool {
         let root = self.workspace.root.clone();
         let mut dirs: Vec<&Path> = path.ancestors().skip(1).take_while(|d| d.starts_with(&root)).collect();
         dirs.reverse();
@@ -296,9 +308,7 @@ impl App {
         for d in dirs {
             listed |= self.project.reload_dir(d);
         }
-        if listed {
-            self.refresh_tree();
-        }
+        listed
     }
 }
 
