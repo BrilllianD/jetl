@@ -460,7 +460,7 @@ impl Config {
 
     /// [`Config::warnings`] of `text`, each prefixed with `file`; none when
     /// the file is missing or unreadable.
-    pub fn file_warnings(text: &FileText, file: &Path) -> Vec<String> {
+    pub(crate) fn file_warnings(text: &FileText, file: &Path) -> Vec<String> {
         match text {
             FileText::Text(t) => Self::warnings(t).into_iter().map(|w| format!("{}: {w}", file.display())).collect(),
             _ => Vec::new(),
@@ -606,6 +606,10 @@ mod tests {
         let cfg = Config::parse("[editor]\ncjk_ambiguous_wide = true\ntab_width = 2\n").unwrap();
         assert_eq!(cfg.editor.tab_width, 2);
         assert_eq!(Config::parse("[editor]\ntab_width = 3\n").unwrap().editor.tab_width, 3);
+        assert_eq!(
+            Config::warnings("[editor]\ncjk_ambiguous_wide = true\ntab_width = 2\n"),
+            [r#"unknown key "editor.cjk_ambiguous_wide" (ignored)"#]
+        );
     }
 
     #[test]
@@ -693,6 +697,19 @@ mod tests {
         let (cfg, msg) = Config::load(&paths);
         assert!(msg.unwrap().contains("using defaults"));
         assert_eq!(cfg.editor.tab_width, 4);
+        std::fs::write(paths.config_file(), "[editor]\ntab_widht = 2\n").unwrap();
+        let (cfg, msg) = Config::load(&paths);
+        assert_eq!(cfg.editor.tab_width, 4);
+        let msg = msg.unwrap();
+        assert!(msg.ends_with(r#"config.toml: unknown key "editor.tab_widht" (ignored)"#), "{msg}");
+        assert!(msg.contains(&dir.display().to_string()), "{msg}");
+        std::fs::write(paths.config_file(), "[editor]\nautosave = \"Idle\"\nnope = 1\n").unwrap();
+        let (_, msg) = Config::load(&paths);
+        let msg = msg.unwrap();
+        assert!(msg.contains("using defaults; "), "{msg}");
+        let (head, tail) = msg.split_once("using defaults; ").unwrap();
+        assert!(!head.contains("editor.nope"), "{msg}");
+        assert!(tail.contains(r#"unknown key "editor.nope" (ignored)"#), "{msg}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
