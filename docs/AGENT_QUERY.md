@@ -1,0 +1,147 @@
+# Agent queries: `jetl --query`
+
+`jetl --query` answers questions about a project's code from a terminal, without starting the IDE. It is headless and read-only: it opens no TUI and writes no file. Definitions and references come from the same tree-sitter symbol index the TUI uses, warm from the TUI's cache file when one exists, so only files that changed since the last TUI run are parsed. It is meant for coding agents, which can ask for the outline of a file or the body of one function instead of reading whole files.
+
+## Invocation
+
+    jetl --query [--root DIR] REQUEST [REQUEST...]
+
+- Each `REQUEST` is one shell argument holding one request line: `jetl --query 'outline src/a.rs' 'body App::run'`.
+- With no `REQUEST` arguments, request lines are read from stdin, one per line; blank lines are skipped.
+- `--root DIR` sets the project root. It is recognised only as the first two arguments after `--query`; any later argument is a request line. Without it the root is the git work tree containing the current directory, else the current directory. The root is canonicalised.
+- Everything after `--query` belongs to the query, so a request such as `grep -h` is never read as a jetl flag. Arguments before `--query` are ignored.
+- Only `files.show_hidden`, `files.show_ignored` and the cache directory are read from the configuration.
+- Output: one section per request on stdout, in request order, separated by one blank line. Each section starts with a `# ` header that repeats the request. Line numbers are 1-based.
+- Exit code 0 when every request line ran (an empty answer is an answer). Exit code 2 when a request is a usage error (unknown verb, wrong argument count), when there are no requests, or when `--root` is missing its value or cannot be opened. Each error is one line on stderr starting `jetl --query: `; the sections of the valid requests are still printed.
+
+## Requests
+
+A request line is split on ASCII whitespace; the first token is the verb.
+
+| Line | Meaning |
+|---|---|
+| `outline PATH` | definitions of one file |
+| `outline PATH NAME` | the subtree of the definition NAME in that file |
+| `body PATH:LINE` | the innermost definition containing 1-based LINE |
+| `body PATH NAME` | the definition NAME in that file |
+| `body NAME` | the definition NAME anywhere in the project |
+| `defs NAME` | where NAME is defined, project-wide |
+| `refs NAME` | where NAME is used, project-wide (`@reference.*` tags, by name) |
+| `grep REGEX...` | regex search over the project |
+| `grep PATH REGEX...` | regex search under a file or directory |
+
+PATH is relative to the root and `/`-separated; an absolute path under the root is accepted. A path with a `..` component, or an absolute path outside the root, is treated as missing.
+
+NAME is `seg` or `seg::seg...` (`.` also separates). The last segment must equal the symbol's name exactly; each earlier segment must equal the name of a symbol in its enclosing chain, in order, not necessarily adjacent. So `SymbolIndex::take_cache` matches the method inside `impl SymbolIndex`.
+
+Disambiguation:
+
+- `body` with one token is `PATH:LINE` when the part before the last `:` names an existing file and the part after is all digits; otherwise it is NAME.
+- `grep` with two or more tokens: the first token is PATH when it names an existing file or directory under the root; the remaining tokens joined by one space are the regex. The syntax is the `regex` crate's, case-sensitive.
+- Empty and failed answers are one line under the header: `none`, `no such file: PATH`, `not indexable: PATH` (no tags query for the language), `invalid regex: <message>`.
+
+## Examples
+
+Output below is from the release binary on this repository; `...` lines are cuts made in this document.
+
+### outline
+
+    $ jetl --query 'outline src/symbols/index.rs'
+    # outline src/symbols/index.rs (940 lines, 77 symbols)
+    26       pub const MAX_FILE_BYTES: u64 = 256 * 1024;
+    28       pub const MAX_FILES: usize = 5000;
+    30       const BATCH_FILES: usize = 64;
+    31       const BATCH_EVERY: Duration = Duration::from_millis(200);
+    33       const EDGES_LOST_AFTER: Duration = Duration::from_secs(10);
+    37-46    pub struct FileSymbols {
+    ...
+    310-319    pub fn take_cache(&mut self) -> Option<Vec<(String, FileSymbols)>> {
+    ...
+
+A row is the line range (one number for a one-line symbol), then the signature, indented two spaces per nesting depth.
+
+### body
+
+    $ jetl --query 'body SymbolIndex::take_cache'
+    # body SymbolIndex::take_cache  src/symbols/index.rs:307-319
+    307	    /// The entries to write to the cache file, once a run is done and
+    308	    /// something changed since the last call; sorted by path, without files
+    309	    /// that have no mtime.
+    310	    pub fn take_cache(&mut self) -> Option<Vec<(String, FileSymbols)>> {
+    311	        if self.running || !self.dirty {
+    312	            return None;
+    313	        }
+    314	        self.dirty = false;
+    315	        let mut out: Vec<(String, FileSymbols)> =
+    316	            self.data.files.iter().filter(|(_, f)| f.mtime.is_some()).map(|(p, f)| (p.to_string(), (**f).clone())).collect();
+    317	        out.sort_by(|a, b| a.0.cmp(&b.0));
+    318	        Some(out)
+    319	    }
+
+Each text line is `LINE<TAB>TEXT`. The range starts at the doc comment and attribute lines directly above the definition.
+
+### defs
+
+    $ jetl --query 'defs take_cache'
+    # defs take_cache (1)
+    src/symbols/index.rs:310-319  pub fn take_cache(&mut self) -> Option<Vec<(String, FileSymbols)>> {  (in SymbolIndex)
+
+### refs
+
+    $ jetl --query 'refs take_cache'
+    # refs take_cache (13)
+    src/app/symbols.rs
+      203  save_symbol_cache  let Some(files) = self.symbols.take_cache() else { return };
+    ...
+    src/symbols/cache.rs
+    ...
+      444  invalidated_file_that_stops_parsing_marks_the_index_dirty  assert!(idx.take_cache().is_none());
+
+Rows are `LINE  ENCLOSING  TEXT`, grouped by file in path order. ENCLOSING is the innermost enclosing definition, or `-`.
+
+### grep
+
+    $ jetl --query 'grep src/symbols fn take_cache'
+    # grep src/symbols fn take_cache (1 hit, 1 file)
+    src/symbols/index.rs
+      310  take_cache  pub fn take_cache(&mut self) -> Option<Vec<(String, FileSymbols)>> {
+
+### Requests from stdin
+
+    $ printf 'outline src/query/cli.rs\n' | jetl --query
+    # outline src/query/cli.rs (385 lines, 31 symbols)
+    17       pub const QUERY_MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
+    21-29    pub struct HeadlessSource {
+    31-45    impl HeadlessSource {
+    33-35      pub fn new(root: PathBuf, show_hidden: bool, show_ignored: bool, cache: Option<PathBuf>) -> Self {
+    ...
+
+## Caps
+
+A cut answer ends with one line starting `… `, such as `… 212 more lines` or `… 37 more in 12 files`.
+
+| Answer | Cap |
+|---|---|
+| `body` | 400 lines |
+| `outline` | 400 rows |
+| `defs` | 50 rows |
+| `refs` | 100 rows |
+| `grep` | 100 rows |
+
+An outline over its cap is reduced by depth instead of cut: the deepest level whose rows fit is shown, and the last line is `… depth > D hidden (N symbols); outline PATH NAME shows one subtree`. If depth 0 alone exceeds the cap, the first 400 rows are shown and `… N more`.
+
+`body NAME` with several matches (an `impl` block counts) prints `N definitions, pick one with body PATH:LINE` and the `defs` rows.
+
+## Rules for agents
+
+1. Run `outline` before reading a file over about 200 lines, then ask for the parts you need.
+2. Get a function by name with `body` instead of `Read`.
+3. Put several requests in one call: `jetl --query 'outline a.rs' 'body A::f' 'refs f'`.
+
+## Limits
+
+- `refs` matches by name, not by meaning: two unrelated symbols with one name give one list.
+- `body` text is exact and line-numbered. Strip the `LINE<TAB>` prefix before pasting a line into an `Edit`.
+- `grep` counts stop at `files::find::MAX_HITS`; a count for a search with more matches is a lower bound.
+- Files over 2 MiB are not in the index, so `defs`, `refs` and project-wide `body NAME` do not see them. `outline` and `body PATH ...` read the file directly and have no size limit.
+- Only languages with a tags query are indexable; others answer `not indexable: PATH`.

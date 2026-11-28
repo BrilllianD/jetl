@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `jetl --query` answers outline, body, defs, refs and grep requests headless for coding agents (docs/AGENT_QUERY.md) (yman 567).
+
 ## [0.15.0] - 2026-11-24
 
 ### Changed
