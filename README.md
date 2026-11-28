@@ -133,6 +133,7 @@ Files in a language whose grammar is not compiled in open as plain text.
 
 ```
 Usage: jetl [PATH[:LINE[:COL]]]
+       jetl --query [--root DIR] REQUEST...
 
 Opens a terminal IDE rooted at PATH (default: current directory). A file
 opens at LINE and COL, rooted at its git repository (else its directory).
@@ -143,6 +144,7 @@ Options:
   -V, --version      Show the version
       --dump-keymap  Print the default key bindings as Markdown (docs/KEYMAP.md)
       --doctor       Check the optional tools jetl uses (language servers, debug adapters, formatters, clipboard, grammars, terminal)
+      --query REQ... Answer code-reading requests without the TUI: outline, body, defs, refs, grep (docs/AGENT_QUERY.md)
 
 Config: $XDG_CONFIG_HOME/jetl/{config,keymap,theme}.toml (see docs/CONFIG.md)
 Log:    $XDG_STATE_HOME/jetl/jetl.log
