@@ -211,6 +211,8 @@ pub struct LayoutState {
     mode: std::collections::HashMap<ToolWindowId, ViewMode>,
     /// `Focus::moves` as of the last `keep_unpinned`.
     seen_moves: u64,
+    /// Left width, bottom height and right width as the last `compute` laid them out.
+    fitted: (u16, u16, u16),
 }
 
 impl LayoutState {
@@ -239,6 +241,7 @@ impl LayoutState {
             maximized: None,
             mode: std::collections::HashMap::new(),
             seen_moves: 0,
+            fitted: (left_w, bottom_h, left_w),
         }
     }
 
@@ -749,57 +752,62 @@ impl LayoutState {
         let (bottom, bottom2) = (carved(self.bottom), carved(self.bottom2));
         let (right, right2) = (carved(self.right), carved(self.right2));
 
+        // Clamped sizes live in locals: a small frame must not shrink the stored
+        // preference (`resize` and `drag_splitter` fit it on purpose).
+        let (mut left_w, mut bottom_h, mut right_w) = (self.left_w, self.bottom_h, self.right_w);
+
         // Bottom tool window across the full content width.
         let mut upper = content;
         if bottom.is_some() || bottom2.is_some() {
             let max_h = content.height.saturating_sub(MIN_CENTER_H + 1);
-            self.bottom_h = self.bottom_h.clamp(MIN_BOTTOM_H.min(max_h.max(1)), max_h.max(1));
-            if content.height > self.bottom_h + 1 {
-                r.bottom = Rect::new(content.x, content.bottom() - self.bottom_h, content.width, self.bottom_h);
+            bottom_h = bottom_h.clamp(MIN_BOTTOM_H.min(max_h.max(1)), max_h.max(1));
+            if content.height > bottom_h + 1 {
+                r.bottom = Rect::new(content.x, content.bottom() - bottom_h, content.width, bottom_h);
                 let split = Rect::new(content.x, r.bottom.y - 1, content.width, 1);
                 r.splitters.push((SplitterId::Bottom, split));
                 let (a, b, sp) = split_side(r.bottom, bottom.is_some(), bottom2.is_some(), self.bottom2_w, true);
                 (r.bottom, r.bottom2) = (a, b);
                 r.splitters.extend(sp.map(|sp| (SplitterId::BottomSplit, sp)));
-                upper = Rect::new(content.x, content.y, content.width, content.height - self.bottom_h - 1);
+                upper = Rect::new(content.x, content.y, content.width, content.height - bottom_h - 1);
             }
         }
 
         let mut center = upper;
         if left.is_some() || left2.is_some() {
             let max_w = upper.width.saturating_sub(MIN_CENTER_W + 1);
-            self.left_w = self.left_w.clamp(MIN_LEFT_W.min(max_w.max(1)), max_w.max(1));
-            if upper.width > self.left_w + 1 {
-                r.left = Rect::new(upper.x, upper.y, self.left_w, upper.height);
-                let split = Rect::new(upper.x + self.left_w, upper.y, 1, upper.height);
+            left_w = left_w.clamp(MIN_LEFT_W.min(max_w.max(1)), max_w.max(1));
+            if upper.width > left_w + 1 {
+                r.left = Rect::new(upper.x, upper.y, left_w, upper.height);
+                let split = Rect::new(upper.x + left_w, upper.y, 1, upper.height);
                 r.splitters.push((SplitterId::Left, split));
                 let (a, b, sp) = split_side(r.left, left.is_some(), left2.is_some(), self.left2_h, false);
                 (r.left, r.left2) = (a, b);
                 r.splitters.extend(sp.map(|sp| (SplitterId::LeftSplit, sp)));
-                center = Rect::new(split.x + 1, upper.y, upper.width - self.left_w - 1, upper.height);
+                center = Rect::new(split.x + 1, upper.y, upper.width - left_w - 1, upper.height);
             }
         }
         if right.is_some() || right2.is_some() {
             // No room beside the left window and the editor's minimum: not drawn.
             let max_w = center.width.saturating_sub(MIN_CENTER_W + 1);
             if max_w > 0 {
-                self.right_w = self.right_w.clamp(MIN_LEFT_W.min(max_w), max_w);
+                right_w = right_w.clamp(MIN_LEFT_W.min(max_w), max_w);
             }
-            if max_w > 0 && center.width > self.right_w + 1 {
-                r.right = Rect::new(center.right() - self.right_w, center.y, self.right_w, center.height);
+            if max_w > 0 && center.width > right_w + 1 {
+                r.right = Rect::new(center.right() - right_w, center.y, right_w, center.height);
                 let split = Rect::new(r.right.x - 1, center.y, 1, center.height);
                 r.splitters.push((SplitterId::Right, split));
                 let (a, b, sp) = split_side(r.right, right.is_some(), right2.is_some(), self.right2_h, false);
                 (r.right, r.right2) = (a, b);
                 r.splitters.extend(sp.map(|sp| (SplitterId::RightSplit, sp)));
-                center = Rect::new(center.x, center.y, center.width - self.right_w - 1, center.height);
+                center = Rect::new(center.x, center.y, center.width - right_w - 1, center.height);
             }
         }
         r.tabs = Rect::new(center.x, center.y, center.width, 1.min(center.height));
         r.editor = Rect::new(center.x, center.y + r.tabs.height, center.width, center.height.saturating_sub(r.tabs.height));
         if let Some(tw) = ov {
-            r.overlay = overlay_rect(self.dock_of(tw).side, center, self.left_w, self.bottom_h, self.right_w);
+            r.overlay = overlay_rect(self.dock_of(tw).side, center, left_w, bottom_h, right_w);
         }
+        self.fitted = (left_w, bottom_h, right_w);
         self.rects = r;
     }
 
@@ -859,11 +867,28 @@ impl LayoutState {
             SplitterId::RightSplit => self.right2_h = self.rects.right2.bottom().saturating_sub(y + 1).max(MIN_SPLIT_H),
             SplitterId::BottomSplit => self.bottom2_w = self.rects.bottom2.right().saturating_sub(x + 1).max(MIN_LEFT_W),
         }
+        self.fit_stored(id);
+    }
+
+    /// Lay out the last area and store what the splitter `id` was fitted to.
+    fn fit_stored(&mut self, id: SplitterId) {
+        if self.rects.area.is_empty() {
+            return;
+        }
+        self.compute(self.rects.area);
+        match id {
+            SplitterId::Left => self.left_w = self.fitted.0,
+            SplitterId::Bottom => self.bottom_h = self.fitted.1,
+            SplitterId::Right => self.right_w = self.fitted.2,
+            SplitterId::LeftSplit | SplitterId::RightSplit | SplitterId::BottomSplit => {}
+        }
     }
 
     /// Keyboard resize: move a splitter by `delta` cells, bounded below like
     /// a drag and then fitted to the terminal the way a frame would.
     pub fn resize(&mut self, id: SplitterId, delta: i16) {
+        // Start from the size on screen, not from a preference a small frame cut down.
+        self.fit_stored(id);
         match id {
             SplitterId::Left => self.left_w = self.left_w.saturating_add_signed(delta).max(MIN_LEFT_W),
             SplitterId::Bottom => self.bottom_h = self.bottom_h.saturating_add_signed(delta).max(MIN_BOTTOM_H),
@@ -881,9 +906,7 @@ impl LayoutState {
                 self.bottom2_w = cur.saturating_add_signed(delta).max(MIN_LEFT_W);
             }
         }
-        if !self.rects.area.is_empty() {
-            self.compute(self.rects.area);
-        }
+        self.fit_stored(id);
     }
 
     /// The strip button under a point, with its rect.
@@ -1118,6 +1141,25 @@ mod tests {
         l.show(ToolWindowId::Project);
         assert!(l.zen.is_none());
         assert_eq!((l.left, l.bottom), (Some(ToolWindowId::Project), Some(ToolWindowId::Find)));
+    }
+
+    #[test]
+    fn small_frame_keeps_tool_window_sizes() {
+        let mut l = LayoutState::new(30, 10);
+        l.show(ToolWindowId::Find);
+        l.move_to(Git, Side::Right);
+        l.show(Git);
+        let big = Rect::new(0, 0, 120, 40);
+        l.compute(big);
+        let sizes = |l: &LayoutState| (l.rects.left.width, l.rects.bottom.height, l.rects.right.width);
+        let before = sizes(&l);
+        assert!(before.0 > 0 && before.1 > 0 && before.2 > 0, "left, bottom and right are carved");
+        l.compute(Rect::new(0, 0, 50, 14));
+        let small = sizes(&l);
+        assert!(small.0 < before.0 && small.1 < before.1 && small.2 < before.2, "{small:?} vs {before:?}");
+        assert_eq!((l.left_w, l.bottom_h, l.right_w), (30, 10, 30));
+        l.compute(big);
+        assert_eq!(sizes(&l), before);
     }
 
     #[test]

@@ -6979,7 +6979,7 @@ mod strip_tests {
         assert_eq!((app.layout.right, app.layout.bottom), (Some(ToolWindowId::Git), None));
         assert!(app.focus.is(PanelId::Git));
         draw(&mut app);
-        let w = app.layout.right_w;
+        let w = app.layout.rects.right.width;
         // Ctrl+Shift+Right pulls the right window's edge in; the editor has no room to give.
         app.perform(Action::App(AppAction::ResizeToolWindow(Dir::Right)));
         assert_eq!(app.layout.right_w, w - 2);
