@@ -235,7 +235,8 @@ pub fn load(file: &Path, root: &Path) -> HashMap<String, FileSymbols> {
 #[cfg(all(test, feature = "lang-rust"))]
 mod tests {
     use super::*;
-    use crate::symbols::index::SymbolIndex;
+    use crate::symbols::index::{CACHE_SAVE_EVERY, SymbolIndex};
+    use std::time::{Duration, Instant};
 
     fn tmp(what: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("jetl-symcache-{what}-{}", std::process::id()));
@@ -340,7 +341,7 @@ mod tests {
         std::fs::write(root.join("b.rs"), "fn beta() {}\n").unwrap();
         let (mut cold, changed) = run(&root, &cache);
         assert!(changed.contains(&true));
-        let files = cold.take_cache().expect("a cold run changed things");
+        let files = cold.take_cache(Instant::now(), true).expect("a cold run changed things");
         save(&cache, &root, &files).unwrap();
         let mtime = std::fs::metadata(root.join("a.rs")).unwrap().modified().unwrap();
         std::fs::write(root.join("a.rs"), "fn gamma() { beta(); }\n").unwrap();
@@ -351,12 +352,12 @@ mod tests {
         let names: Vec<String> = warm.entries().iter().map(|e| e.symbol.name.to_string()).collect();
         assert!(names.contains(&"alpha".to_string()) && !names.contains(&"gamma".to_string()), "{names:?}");
         assert_eq!(warm.refs_named("beta").iter().filter(|(p, _)| *p == "a.rs").count(), 1);
-        assert!(warm.take_cache().is_none());
+        assert!(warm.take_cache(Instant::now(), true).is_none());
 
         std::fs::write(root.join("b.rs"), "fn beta() {}\nfn more() {}\n").unwrap();
         let (mut third, changed) = run(&root, &cache);
         assert!(changed.contains(&true));
-        assert!(third.take_cache().is_some());
+        assert!(third.take_cache(Instant::now(), true).is_some());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -381,10 +382,10 @@ mod tests {
             }
             let (mut cold, changed) = run(&root, &cache);
             assert!(changed.contains(&true), "{what}: cold run");
-            save(&cache, &root, &cold.take_cache().unwrap()).unwrap();
+            save(&cache, &root, &cold.take_cache(Instant::now(), true).unwrap()).unwrap();
             let (mut warm, changed) = run(&root, &cache);
             assert!(!changed.contains(&true), "{what}: second run");
-            assert!(warm.take_cache().is_none(), "{what}");
+            assert!(warm.take_cache(Instant::now(), true).is_none(), "{what}");
             assert!(warm.file("a.rs").is_none() && warm.file("b.rs").is_some(), "{what}");
             let _ = std::fs::remove_dir_all(&dir);
         }
@@ -395,12 +396,44 @@ mod tests {
         let (dir, root, cache) = project("stops");
         std::fs::write(root.join("a.rs"), "fn alpha() {}\n").unwrap();
         let (mut cold, _) = run(&root, &cache);
-        save(&cache, &root, &cold.take_cache().unwrap()).unwrap();
+        save(&cache, &root, &cold.take_cache(Instant::now(), true).unwrap()).unwrap();
         std::fs::write(root.join("a.rs"), "fn alpha() {}\0\n").unwrap();
         let (mut warm, changed) = run(&root, &cache);
         assert!(changed.contains(&true));
-        let files = warm.take_cache().unwrap();
+        let files = warm.take_cache(Instant::now(), true).unwrap();
         assert!(files.iter().all(|(p, _)| p != "a.rs") && files.iter().any(|(p, _)| p == "b.rs"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn take_cache_hands_out_once_per_interval() {
+        let (dir, root, _) = project("throttle");
+        std::fs::write(root.join("a.rs"), "fn alpha() {}\n").unwrap();
+        let mut idx = SymbolIndex::default();
+        let files = ["a.rs".to_string(), "b.rs".to_string()];
+        idx.set_files(&files);
+        let job = idx.start(root.clone());
+        drain(&mut idx, job);
+        let t0 = Instant::now();
+        assert!(idx.take_cache(t0, false).is_some());
+        let edit = |idx: &mut SymbolIndex, text: &str| {
+            std::fs::write(root.join("b.rs"), text).unwrap();
+            idx.set_files(&files);
+            idx.start(root.clone())
+        };
+        let job = edit(&mut idx, "fn beta() {}\nfn b1() {}\n");
+        assert!(drain(&mut idx, job).contains(&true));
+        assert!(idx.take_cache(t0 + Duration::from_secs(1), false).is_none());
+        let job = edit(&mut idx, "fn beta() {}\nfn b1() {}\nfn b2() {}\n");
+        assert!(drain(&mut idx, job).contains(&true));
+        assert!(idx.take_cache(t0 + Duration::from_secs(2), false).is_none());
+        assert!(idx.take_cache(t0 + CACHE_SAVE_EVERY, false).is_some());
+        assert!(idx.take_cache(t0 + CACHE_SAVE_EVERY * 3, false).is_none());
+        let job = edit(&mut idx, "fn beta() {}\nfn b1() {}\nfn b2() {}\nfn b3() {}\n");
+        assert!(drain(&mut idx, job).contains(&true));
+        assert!(idx.take_cache(t0 + CACHE_SAVE_EVERY + Duration::from_secs(1), true).is_some());
+        let _job = edit(&mut idx, "fn beta() {}\nfn b1() {}\nfn b2() {}\nfn b3() {}\nfn b4() {}\n");
+        assert!(idx.take_cache(t0 + CACHE_SAVE_EVERY * 10, true).is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -413,12 +446,12 @@ mod tests {
         idx.set_files(&files);
         let job = idx.start(root.clone());
         drain(&mut idx, job);
-        idx.take_cache().unwrap();
+        idx.take_cache(Instant::now(), true).unwrap();
         std::fs::write(root.join("a.rs"), "fn alpha() {}\0\n").unwrap();
         idx.set_files(&files);
         let job = idx.start(root.clone());
         assert!(drain(&mut idx, job).contains(&true));
-        let files = idx.take_cache().unwrap();
+        let files = idx.take_cache(Instant::now(), true).unwrap();
         assert!(files.iter().all(|(p, _)| p != "a.rs"));
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -431,17 +464,17 @@ mod tests {
         idx.set_files(&["a.rs".to_string(), "b.rs".to_string()]);
         let job = idx.start(root.clone());
         drain(&mut idx, job);
-        idx.take_cache().unwrap();
+        idx.take_cache(Instant::now(), true).unwrap();
         std::fs::write(root.join("a.rs"), "fn alpha() {}\0\n").unwrap();
         idx.invalidate(&["a.rs".to_string()]);
         let job = idx.start(root.clone());
         assert!(!drain(&mut idx, job).contains(&true));
-        let files = idx.take_cache().unwrap();
+        let files = idx.take_cache(Instant::now(), true).unwrap();
         assert!(files.iter().all(|(p, _)| p != "a.rs"));
         idx.invalidate(&["a.rs".to_string()]);
         let job = idx.start(root.clone());
         drain(&mut idx, job);
-        assert!(idx.take_cache().is_none());
+        assert!(idx.take_cache(Instant::now(), true).is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

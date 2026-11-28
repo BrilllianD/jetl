@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `jetl --query` answers outline, body, defs, refs and grep requests headless for coding agents (docs/AGENT_QUERY.md) (yman 567).
 
+### Changed
+
+- The symbol index cache is written at most once a minute while jetl runs, and always on quit and when switching projects; before, every index run that changed a file rewrote the whole cache file (yman 567).
+
 ## [0.15.0] - 2026-11-24
 
 ### Changed

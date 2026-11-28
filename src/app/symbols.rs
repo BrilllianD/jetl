@@ -198,15 +198,16 @@ impl App {
         self.hierarchy_edges_ready();
     }
 
-    /// Write the index to its cache file after a run that changed something.
-    fn save_symbol_cache(&mut self) {
-        let Some(files) = self.symbols.take_cache() else { return };
+    /// Write the index to its cache file when `take_cache` hands it out; the
+    /// handle lets shutdown wait for the write.
+    pub(crate) fn save_symbol_cache(&mut self, now: Instant, force: bool) -> Option<tokio::task::JoinHandle<()>> {
+        let files = self.symbols.take_cache(now, force)?;
         let root = self.workspace.root.clone();
         let file = crate::symbols::cache::file(&self.paths.cache_dir, &root);
-        tokio::task::spawn_blocking(move || match crate::symbols::cache::save(&file, &root, &files) {
+        Some(tokio::task::spawn_blocking(move || match crate::symbols::cache::save(&file, &root, &files) {
             Ok(()) => tracing::debug!("symbol cache: wrote {} files", files.len()),
             Err(e) => tracing::debug!("symbol cache {}: {e}", file.display()),
-        });
+        }))
     }
 
     pub(super) fn symbols_loaded(&mut self, generation: u64, seq: u64, batch: SymbolBatch) {
@@ -222,7 +223,7 @@ impl App {
         }
         if done {
             tracing::debug!("symbol index: {} files", self.symbols.file_count());
-            self.save_symbol_cache();
+            self.save_symbol_cache(Instant::now(), false);
             self.spawn_import_edges();
         }
         let due = done || self.symbols_fed.is_none_or(|t| t.elapsed() >= SYMBOLS_FEED);

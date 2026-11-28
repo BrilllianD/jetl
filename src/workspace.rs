@@ -822,6 +822,8 @@ impl App {
         }
         // Queued label reverts name themselves before the root changes.
         self.pending_reverts_dropped();
+        // The old root's index is written before the switch forgets it.
+        self.save_symbol_cache(Instant::now(), true);
         let old = self.workspace.switch_root(root.clone());
         tracing::info!("switch root {} -> {}", old.display(), root.display());
         // Points git at the new root and generation, resets the Git panel,

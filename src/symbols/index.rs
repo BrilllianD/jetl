@@ -24,6 +24,8 @@ use crate::util::coalesce::Coalesce;
 
 /// Files larger than this are not indexed.
 pub const MAX_FILE_BYTES: u64 = 256 * 1024;
+/// At most one cache hand-out per this interval, unless forced.
+pub const CACHE_SAVE_EVERY: Duration = Duration::from_secs(60);
 /// At most this many files are indexed.
 pub const MAX_FILES: usize = 5000;
 /// A batch goes out after this many files or this long, whichever first.
@@ -142,6 +144,8 @@ pub struct SymbolIndex {
     cache_read: bool,
     /// Files changed since the cache was last taken.
     dirty: bool,
+    /// When `take_cache` last handed entries out.
+    cache_taken: Option<Instant>,
 }
 
 /// Resolved imports between indexed files, both directions, built from one [`IndexSnapshot`].
@@ -306,11 +310,16 @@ impl SymbolIndex {
 
     /// The entries to write to the cache file, once a run is done and
     /// something changed since the last call; sorted by path, without files
-    /// that have no mtime.
-    pub fn take_cache(&mut self) -> Option<Vec<(String, FileSymbols)>> {
+    /// that have no mtime. Hands out at most once per `CACHE_SAVE_EVERY`
+    /// unless `force`; `None` leaves `dirty` set.
+    pub fn take_cache(&mut self, now: Instant, force: bool) -> Option<Vec<(String, FileSymbols)>> {
         if self.running || !self.dirty {
             return None;
         }
+        if !force && self.cache_taken.is_some_and(|t| now.saturating_duration_since(t) < CACHE_SAVE_EVERY) {
+            return None;
+        }
+        self.cache_taken = Some(now);
         self.dirty = false;
         let mut out: Vec<(String, FileSymbols)> =
             self.data.files.iter().filter(|(_, f)| f.mtime.is_some()).map(|(p, f)| (p.to_string(), (**f).clone())).collect();

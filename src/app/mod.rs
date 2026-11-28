@@ -797,12 +797,13 @@ impl App {
     /// Leaving jetl, after a quit or a run loop error; nothing here draws.
     /// Writes the local history snapshots still queued (the saves of the
     /// quit dialog) and the session, kills formatters, the Run task and the
-    /// Terminal shell with what they started, and ends the debug session
+    /// Terminal shell with what they started, the symbol index cache (awaited), and ends the debug session
     /// and shuts the language servers down, together (two seconds at most for the servers; a debug
     /// adapter that does not answer takes `dap::client::SHUTDOWN_LIMIT`).
     pub(crate) async fn shutdown(&mut self) {
         self.history.flush(Duration::from_secs(3));
         self.save_session();
+        let cache = self.save_symbol_cache(Instant::now(), true);
         self.format.abort_all();
         self.run.kill();
         if let Some(body) = self.http_body.take() {
@@ -810,7 +811,12 @@ impl App {
         }
         self.terminal.reset();
         let debug = self.debug_finish();
-        tokio::join!(self.lsp.shutdown_all(), debug);
+        let flush = async move {
+            if let Some(h) = cache {
+                let _ = h.await;
+            }
+        };
+        tokio::join!(self.lsp.shutdown_all(), debug, flush);
     }
 
     fn on_tick(&mut self) {
@@ -853,6 +859,7 @@ impl App {
             self.autosave();
         }
         self.session_tick(Instant::now());
+        self.save_symbol_cache(Instant::now(), false);
         self.unsaved_snapshots(Instant::now());
         self.history_prune_tick(Instant::now());
         self.history_diff_follow(Instant::now());
@@ -2500,6 +2507,59 @@ pub(crate) mod tests {
         assert_eq!(app.workspace.root, other);
         assert_eq!((app.workspace.generation, app.git.generation), (g + 1, g + 1));
         assert!(app.editor.buffers.is_empty(), "worktree.switch_closes_tabs");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Index `a.rs` with `text` in the app's root, as a finished run would.
+    fn dirty_symbols(app: &mut App, text: &str) {
+        std::fs::write(app.workspace.root.join("a.rs"), text).unwrap();
+        app.symbols.set_files(&["a.rs".to_string()]);
+        let job = app.symbols.start(app.workspace.root.clone());
+        let seq = job.seq;
+        let mut batches = Vec::new();
+        job.run(|b| batches.push(b));
+        for b in batches {
+            app.symbols.on_batch(seq, b);
+        }
+    }
+
+    #[tokio::test]
+    async fn quit_writes_a_dirty_symbol_index() {
+        use crate::symbols::cache;
+        let (mut app, dir) = test_app("quit-symbols");
+        let root = app.workspace.root.clone();
+        dirty_symbols(&mut app, "fn alpha() {}\n");
+        app.save_symbol_cache(Instant::now(), false).expect("first hand-out").await.unwrap();
+        dirty_symbols(&mut app, "fn alpha() {}\nfn beta() {}\n");
+        assert!(app.save_symbol_cache(Instant::now(), false).is_none(), "throttled");
+        app.shutdown().await;
+        let got = cache::load(&cache::file(&app.paths.cache_dir, &root), &root);
+        let names: Vec<String> = got["a.rs"].symbols.iter().map(|s| s.name.to_string()).collect();
+        assert!(names.iter().any(|n| n == "beta"), "{names:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn root_switch_writes_the_old_roots_symbol_index() {
+        use crate::symbols::cache;
+        let (mut app, dir) = test_app("switch-symbols");
+        let root = app.workspace.root.clone();
+        dirty_symbols(&mut app, "fn alpha() {}\n");
+        let other = dir.join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        let other = std::fs::canonicalize(&other).unwrap();
+        app.do_switch_root(other.clone());
+        let file = cache::file(&app.paths.cache_dir, &root);
+        let mut got = Default::default();
+        for _ in 0..500 {
+            got = cache::load(&file, &root);
+            if got.contains_key("a.rs") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(got.contains_key("a.rs"), "the old root's index was written");
+        assert!(!cache::file(&app.paths.cache_dir, &other).exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
