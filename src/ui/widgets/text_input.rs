@@ -459,6 +459,14 @@ mod tests {
         let (cx, cy) = i.cursor_cell(area).unwrap();
         assert!(cx < 5 && cy < 2);
         assert_eq!(t.get_cursor_position().unwrap(), (cx, cy).into());
+
+        // 10 hidden cells end inside the wide char 本: it is dropped, one cell stays blank.
+        let mut i = TextInput::new(true).with_text("a日本語日本語b");
+        draw2(&mut i, &mut t);
+        assert_eq!(i.cursor_cell(area), Some((4, 0)));
+        assert_eq!(t.backend().buffer()[(0, 0)].symbol(), " ");
+        assert_eq!(t.backend().buffer()[(1, 0)].symbol(), "語");
+        assert_eq!(t.backend().buffer()[(3, 0)].symbol(), "b");
     }
 
     #[test]

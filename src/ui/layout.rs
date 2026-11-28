@@ -876,6 +876,10 @@ impl LayoutState {
             return;
         }
         self.compute(self.rects.area);
+        if !self.rects.splitters.iter().any(|(s, _)| *s == id) {
+            // The layout stopped early (tiny area), so `fitted` is stale.
+            return;
+        }
         match id {
             SplitterId::Left => self.left_w = self.fitted.0,
             SplitterId::Bottom => self.bottom_h = self.fitted.1,
@@ -1179,6 +1183,16 @@ mod tests {
         assert_eq!(l.left_w, 100 - STRIP_W - MIN_CENTER_W - 1);
         assert_eq!(l.bottom_h, 30 - 1 - MIN_CENTER_H - 1);
         assert_eq!(l.rects.left.width, l.left_w, "rects follow at once");
+    }
+
+    #[test]
+    fn keyboard_resize_on_a_tiny_area_keeps_the_stored_size() {
+        let mut l = LayoutState::new(30, 10);
+        l.show(ToolWindowId::Git);
+        l.compute(Rect::new(0, 0, 100, 30));
+        l.compute(Rect::new(0, 0, 100, 1));
+        l.resize(SplitterId::Left, 2);
+        assert_eq!(l.left_w, 32);
     }
 
     #[test]
