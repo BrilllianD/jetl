@@ -209,6 +209,8 @@ pub struct IndexJob {
     /// This run may take files from the on-disk cache.
     warm: bool,
     cache: Option<PathBuf>,
+    /// Files larger than this are skipped; `MAX_FILE_BYTES` unless raised.
+    max_file_bytes: u64,
 }
 
 /// Whether the index parses files of this path.
@@ -299,7 +301,7 @@ impl SymbolIndex {
             }
         }
         files.extend(queue.into_iter().map(|f| (f, None)));
-        IndexJob { root, files, seq: self.seq, cancel: self.cancel.clone(), warm, cache: None }
+        IndexJob { root, files, seq: self.seq, cancel: self.cancel.clone(), warm, cache: None, max_file_bytes: MAX_FILE_BYTES }
     }
 
     /// The entries to write to the cache file, once a run is done and
@@ -498,6 +500,12 @@ impl IndexJob {
         self
     }
 
+    /// Skip files over `n` bytes instead of `MAX_FILE_BYTES` (`jetl --query` raises it).
+    pub fn with_max_file_bytes(mut self, n: u64) -> Self {
+        self.max_file_bytes = n;
+        self
+    }
+
     /// Parse the files in order; `send` gets the batches, the last with
     /// `done`. Nothing is sent after a cancel.
     pub fn run(self, mut send: impl FnMut(SymbolBatch)) {
@@ -513,7 +521,7 @@ impl IndexJob {
                 return;
             }
             let path = self.root.join(rel);
-            let meta = std::fs::metadata(&path).ok().filter(|m| m.is_file() && m.len() <= MAX_FILE_BYTES);
+            let meta = std::fs::metadata(&path).ok().filter(|m| m.is_file() && m.len() <= self.max_file_bytes);
             let mtime = meta.as_ref().and_then(|m| m.modified().ok());
             let size = meta.as_ref().map(|m| m.len());
             let stamp = size.zip(mtime);
@@ -692,6 +700,36 @@ mod tests {
         }
         let want = Reference { name: "b".into(), kind: "call", line: 0, col: 9, enclosing: Some(0) };
         assert_eq!(idx.refs_named("b"), [("a.rs", &want)]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(feature = "lang-rust")]
+    #[test]
+    fn max_file_bytes_skips_big_files_unless_raised() {
+        let dir = std::env::temp_dir().join(format!("jetl-symbig-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = format!("fn big() {{}}\n{}\n", "/".repeat(MAX_FILE_BYTES as usize));
+        std::fs::write(dir.join("a.rs"), src).unwrap();
+        let run = |raise: bool| {
+            let mut idx = SymbolIndex::default();
+            idx.set_files(&["a.rs".to_string()]);
+            let mut job = idx.start(dir.clone());
+            if raise {
+                job = job.with_max_file_bytes(2 * MAX_FILE_BYTES);
+            }
+            let seq = job.seq;
+            let mut batches = Vec::new();
+            job.run(|b| batches.push(b));
+            for b in batches {
+                idx.on_batch(seq, b);
+            }
+            idx
+        };
+        let plain = run(false);
+        assert!(plain.file("a.rs").is_none());
+        assert!(plain.defs_named("big").is_empty());
+        let raised = run(true);
+        assert_eq!(raised.defs_named("big").len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
