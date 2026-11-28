@@ -166,7 +166,7 @@ fn answer(req: &Request, header: String, src: &mut dyn Source) -> Response {
         Request::Body { name } => body_named(src, header, name),
         Request::Defs { name } => defs(src, header, name),
         Request::Refs { name } => refs(src, header, name),
-        Request::Grep { .. } => failed(header, "none".into()),
+        Request::Grep { scope, pattern } => grep(src, header, scope.as_deref(), pattern),
     }
 }
 
@@ -395,6 +395,44 @@ fn refs(src: &mut dyn Source, header: String, name: &str) -> Response {
     Response { header, lines: grouped(&rows, REFS_MAX_ROWS) }
 }
 
+fn grep(src: &mut dyn Source, header: String, scope: Option<&str>, pattern: &str) -> Response {
+    let re = match regex::Regex::new(pattern) {
+        Ok(re) => re,
+        Err(e) => return failed(header, format!("invalid regex: {}", crate::files::find::pattern_error(&e.to_string()))),
+    };
+    let mut hits = src.grep(scope, &re);
+    hits.sort_by(|a, b| (&a.rel, a.line).cmp(&(&b.rel, b.line)));
+    hits.dedup_by(|a, b| a.rel == b.rel && a.line == b.line);
+    let files = hits.iter().fold((0, None), |(n, last): (usize, Option<&str>), h| (n + usize::from(last != Some(&h.rel)), Some(&h.rel))).0;
+    let header = format!("{header} ({}, {})", plural(hits.len(), "hit"), plural(files, "file"));
+    if hits.is_empty() {
+        return failed(header, "none".into());
+    }
+    let mut rows = Vec::with_capacity(hits.len());
+    let mut open = String::new();
+    let (mut fs, mut file_text) = (None, None);
+    for (n, h) in hits.into_iter().enumerate() {
+        let (mut enc, mut text) = ("-".to_string(), String::new());
+        if n < GREP_MAX_ROWS {
+            if open != h.rel {
+                fs = src.file(&h.rel);
+                file_text = src.text(&h.rel);
+                open = h.rel.clone();
+            }
+            if let Some(f) = &fs
+                && let Some(sym) = enclosing(&f.symbols, h.line).last()
+            {
+                enc = sym.name.to_string();
+            }
+            if let Some(t) = &file_text {
+                text = cut(Lines::new(t).get(h.line).unwrap_or("").trim(), 160).to_string();
+            }
+        }
+        rows.push(Row { rel: h.rel, line0: h.line, enc, text });
+    }
+    Response { header, lines: grouped(&rows, GREP_MAX_ROWS) }
+}
+
 fn outline(src: &mut dyn Source, header: String, path: &str, name: Option<&str>) -> Response {
     let (text, file) = match file_checks(src, path) {
         Ok(f) => f,
@@ -530,10 +568,16 @@ mod tests {
         root: PathBuf,
         files: BTreeMap<String, Arc<str>>,
         snap: Option<IndexSnapshot>,
+        greps: usize,
     }
 
     fn mem(files: &[(&str, &str)]) -> Mem {
-        Mem { root: PathBuf::from("/mem"), files: files.iter().map(|(p, t)| (p.to_string(), Arc::from(*t))).collect(), snap: None }
+        Mem {
+            root: PathBuf::from("/mem"),
+            files: files.iter().map(|(p, t)| (p.to_string(), Arc::from(*t))).collect(),
+            snap: None,
+            greps: 0,
+        }
     }
 
     impl Source for Mem {
@@ -574,6 +618,7 @@ mod tests {
         }
 
         fn grep(&mut self, scope: Option<&str>, re: &regex::Regex) -> Vec<GrepHit> {
+            self.greps += 1;
             let mut out = Vec::new();
             for (rel, text) in &self.files {
                 if let Some(s) = scope
@@ -924,6 +969,55 @@ mod tests {
         want.extend((0..100).map(|i| format!("  {}  c  g();", i + 2)));
         want.push("… 1 more in 1 file".to_string());
         assert_eq!(ask("refs g", &[("a.rs", &t)]), want.join("\n") + "\n");
+    }
+
+    #[test]
+    fn grep_two_matches_on_one_line_is_one_row() {
+        assert_eq!(ask("grep ab", &[("a.txt", "ab ab\nzz\n")]), "# grep ab (1 hit, 1 file)\na.txt\n  1  -  ab ab\n");
+        assert_eq!(ask("grep nope", &[("a.txt", "x\n")]), "# grep nope (0 hits, 0 files)\nnone\n");
+    }
+
+    #[test]
+    fn grep_plural_header_and_path_order() {
+        let files = [("b.txt", "k\n"), ("a.txt", "x\nk\n")];
+        assert_eq!(ask("grep k", &files), "# grep k (2 hits, 2 files)\na.txt\n  2  -  k\nb.txt\n  1  -  k\n");
+    }
+
+    #[test]
+    fn grep_scope_sees_only_its_directory() {
+        let files = [("src/a.txt", "k\n"), ("doc/b.txt", "k\n")];
+        assert_eq!(ask("grep src k", &files), "# grep src k (1 hit, 1 file)\nsrc/a.txt\n  1  -  k\n");
+    }
+
+    #[cfg(feature = "lang-rust")]
+    #[test]
+    fn grep_names_innermost_symbol() {
+        let files = [("a.rs", "struct S;\nimpl S {\n    fn a(&self) { k(); }\n}\nlet k = 1;\n"), ("b.txt", "k\n")];
+        let want = "# grep k (3 hits, 2 files)\na.rs\n  3  a  fn a(&self) { k(); }\n  5  -  let k = 1;\nb.txt\n  1  -  k\n";
+        assert_eq!(ask("grep k", &files), want);
+    }
+
+    #[test]
+    fn grep_over_cap_cut_line() {
+        let a = "x\n".repeat(60);
+        let b = "x\n".repeat(41);
+        let out = ask("grep x", &[("a.txt", &a), ("b.txt", &b)]);
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(lines[0], "# grep x (101 hits, 2 files)");
+        assert_eq!(lines.len(), 1 + 2 + 100 + 1);
+        assert_eq!(lines[1], "a.txt");
+        assert_eq!(lines[62], "b.txt");
+        assert_eq!(lines[102], "  40  -  x");
+        assert_eq!(lines[103], "… 1 more in 1 file");
+    }
+
+    #[test]
+    fn grep_invalid_regex_skips_the_source() {
+        let mut m = mem(&[("a.txt", "(\n")]);
+        let out = section("grep (", &mut m).unwrap();
+        assert!(out.starts_with("# grep (\ninvalid regex: "), "{out}");
+        assert_eq!(out.lines().count(), 2);
+        assert_eq!(m.greps, 0);
     }
 
     #[test]
