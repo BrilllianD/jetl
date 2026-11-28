@@ -159,15 +159,14 @@ fn render(r: &Response) -> String {
 }
 
 fn answer(req: &Request, header: String, src: &mut dyn Source) -> Response {
-    let none = |header| Response { header, lines: vec!["none".into()] };
     match req {
         Request::Outline { path, name } => outline(src, header, path, name.as_deref()),
         Request::BodyAt { path, line } => body_at(src, header, path, *line),
         Request::BodyIn { path, name } => body_in(src, header, path, name),
-        Request::Body { .. } => none(header),
-        Request::Defs { .. } => none(header),
-        Request::Refs { .. } => none(header),
-        Request::Grep { .. } => none(header),
+        Request::Body { name } => body_named(src, header, name),
+        Request::Defs { name } => defs(src, header, name),
+        Request::Refs { name } => refs(src, header, name),
+        Request::Grep { .. } => failed(header, "none".into()),
     }
 }
 
@@ -250,8 +249,150 @@ fn body_in(src: &mut dyn Source, header: String, path: &str, name: &str) -> Resp
     };
     match matches_in(&file.symbols, name)[..] {
         [i] => body_of(&text, path, &file.symbols[i], header),
-        _ => failed(header, "none".into()),
+        [] => failed(header, "none".into()),
+        _ => {
+            let hits: Vec<(String, usize)> = matches_in(&file.symbols, name).into_iter().map(|i| (path.to_string(), i)).collect();
+            several(src, header, &hits)
+        }
     }
+}
+
+/// The ambiguous-body answer: how many definitions, then one row each.
+fn several(src: &mut dyn Source, header: String, hits: &[(String, usize)]) -> Response {
+    let mut lines = vec![format!("{} definitions, pick one with body PATH:LINE", hits.len())];
+    lines.extend(defs_rows(src, hits, DEFS_MAX_ROWS));
+    Response { header, lines }
+}
+
+/// `(path, symbol index)` of every project definition NAME names, by path then line.
+fn project_defs(snap: &IndexSnapshot, name: &str) -> Vec<(String, usize)> {
+    let segs = segments(name);
+    let Some(last) = segs.last() else { return Vec::new() };
+    let mut out = Vec::new();
+    for (path, sym) in snap.defs_named(last) {
+        let Some(file) = snap.file(path) else { continue };
+        let found = file
+            .symbols
+            .iter()
+            .position(|s| s.start_line == sym.start_line && s.line == sym.line && s.col == sym.col && s.name == sym.name);
+        if let Some(i) = found
+            && name_matches(&file.symbols, i, &segs)
+        {
+            out.push((path.to_string(), i));
+        }
+    }
+    out
+}
+
+fn body_named(src: &mut dyn Source, header: String, name: &str) -> Response {
+    let snap = src.index().clone();
+    let hits = project_defs(&snap, name);
+    match &hits[..] {
+        [] => failed(header, "none".into()),
+        [(path, i)] => {
+            let (Some(text), Some(file)) = (src.text(path), src.file(path)) else { return failed(header, "none".into()) };
+            body_of(&text, path, &file.symbols[*i], header)
+        }
+        _ => several(src, header, &hits),
+    }
+}
+
+/// One row per definition: `PATH:RANGE  SIG`, plus `  (in ENC)` when it is nested; cut at `cap`.
+fn defs_rows(src: &mut dyn Source, hits: &[(String, usize)], cap: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    for (path, i) in hits.iter().take(cap) {
+        let (Some(text), Some(file)) = (src.text(path), src.file(path)) else { continue };
+        let sym = &file.symbols[*i];
+        let sig = signature(&Lines::new(&text), sym);
+        let outer = enclosing(&file.symbols, sym.start_line).into_iter().rfind(|e| e.depth < sym.depth);
+        let tail = outer.map(|e| format!("  (in {})", e.name)).unwrap_or_default();
+        out.push(format!("{path}:{}  {sig}{tail}", range(sym.start_line, sym.end_line)));
+    }
+    if hits.len() > cap {
+        out.push(more_in_files(hits[cap..].iter().map(|(p, _)| p.as_str())));
+    }
+    out
+}
+
+/// `… K more in M files` over the paths of the hidden rows.
+fn more_in_files<'a>(paths: impl Iterator<Item = &'a str>) -> String {
+    let mut k = 0;
+    let mut files: Vec<&str> = Vec::new();
+    for p in paths {
+        k += 1;
+        if !files.contains(&p) {
+            files.push(p);
+        }
+    }
+    format!("… {k} more in {}", plural(files.len(), "file"))
+}
+
+fn defs(src: &mut dyn Source, header: String, name: &str) -> Response {
+    let snap = src.index().clone();
+    let hits = project_defs(&snap, name);
+    let header = format!("{header} ({})", hits.len());
+    if hits.is_empty() {
+        return failed(header, "none".into());
+    }
+    Response { header, lines: defs_rows(src, &hits, DEFS_MAX_ROWS) }
+}
+
+/// One answer row of `refs`/`grep`: source line `line0` of `rel`, inside definition `enc`.
+struct Row {
+    rel: String,
+    line0: usize,
+    enc: String,
+    text: String,
+}
+
+/// The first `cap` rows under a path line per file, then the cut line for the rest.
+/// Rows must be sorted by `(rel, line0)`.
+fn grouped(rows: &[Row], cap: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut last: Option<&str> = None;
+    for r in rows.iter().take(cap) {
+        if last != Some(&r.rel) {
+            out.push(r.rel.clone());
+            last = Some(&r.rel);
+        }
+        out.push(format!("  {}  {}  {}", r.line0 + 1, r.enc, r.text));
+    }
+    if rows.len() > cap {
+        out.push(more_in_files(rows[cap..].iter().map(|r| r.rel.as_str())));
+    }
+    out
+}
+
+fn refs(src: &mut dyn Source, header: String, name: &str) -> Response {
+    let snap = src.index().clone();
+    let last = segments(name).last().copied().unwrap_or("");
+    let mut found: Vec<(&str, usize, String)> = Vec::new();
+    for (path, r) in snap.refs_named(last) {
+        if found.last().is_some_and(|(p, l, _)| *p == path && *l == r.line) {
+            continue;
+        }
+        let enc = r.enclosing.and_then(|i| snap.file(path)?.symbols.get(i)).map_or("-".to_string(), |s| s.name.to_string());
+        found.push((path, r.line, enc));
+    }
+    let header = format!("{header} ({})", found.len());
+    if found.is_empty() {
+        return failed(header, "none".into());
+    }
+    let mut rows = Vec::with_capacity(found.len());
+    let mut text: Option<(&str, Option<Arc<str>>)> = None;
+    for (n, (path, line0, enc)) in found.into_iter().enumerate() {
+        let mut shown = String::new();
+        if n < REFS_MAX_ROWS {
+            if text.as_ref().is_none_or(|(p, _)| *p != path) {
+                text = Some((path, src.text(path)));
+            }
+            if let Some((_, Some(t))) = &text {
+                shown = cut(Lines::new(t).get(line0).unwrap_or("").trim(), 160).to_string();
+            }
+        }
+        rows.push(Row { rel: path.to_string(), line0, enc, text: shown });
+    }
+    Response { header, lines: grouped(&rows, REFS_MAX_ROWS) }
 }
 
 fn outline(src: &mut dyn Source, header: String, path: &str, name: Option<&str>) -> Response {
@@ -370,7 +511,6 @@ fn rel_path(src: &dyn Source, tok: &str) -> String {
 }
 
 /// `1 file`, `2 files`.
-#[allow(dead_code)]
 fn plural(n: usize, word: &str) -> String {
     if n == 1 { format!("1 {word}") } else { format!("{n} {word}s") }
 }
@@ -572,7 +712,7 @@ mod tests {
 
     #[test]
     fn section_of_valid_request_answers_none() {
-        assert_eq!(section("defs  Foo ", &mut mem(&[])), Ok(s("# defs Foo\nnone\n")));
+        assert_eq!(section("defs  Foo ", &mut mem(&[])), Ok(s("# defs Foo (0)\nnone\n")));
     }
 
     #[test]
@@ -714,9 +854,76 @@ mod tests {
 
     #[cfg(feature = "lang-rust")]
     #[test]
-    fn body_name_with_several_matches_stays_none() {
+    fn body_in_file_with_several_matches_lists_them() {
         let src = "fn f() {}\nfn f() {}\n";
-        assert_eq!(ask("body a.rs f", &[("a.rs", src)]), "# body a.rs f\nnone\n");
+        let want = "# body a.rs f\n2 definitions, pick one with body PATH:LINE\na.rs:1  fn f() {}\na.rs:2  fn f() {}\n";
+        assert_eq!(ask("body a.rs f", &[("a.rs", src)]), want);
+    }
+
+    #[cfg(feature = "lang-rust")]
+    #[test]
+    fn body_name_unique_across_files() {
+        let files = [("a.rs", "fn other() {}\n"), ("b.rs", "fn take() {\n    1;\n}\n")];
+        assert_eq!(ask("body take", &files), "# body take  b.rs:1-3\n1\tfn take() {\n2\t    1;\n3\t}\n");
+        assert_eq!(ask("body nope", &files), "# body nope\nnone\n");
+    }
+
+    #[cfg(feature = "lang-rust")]
+    #[test]
+    fn body_name_with_several_definitions_lists_them() {
+        let files = [("a.rs", "fn run() {}\n"), ("b.rs", "struct App;\nimpl App {\n    fn run(&self) {}\n}\n")];
+        let want = "# body run\n2 definitions, pick one with body PATH:LINE\na.rs:1  fn run() {}\nb.rs:3  fn run(&self) {}  (in App)\n";
+        assert_eq!(ask("body run", &files), want);
+        assert_eq!(ask("body App::run", &files), "# body App::run  b.rs:3\n3\t    fn run(&self) {}\n");
+    }
+
+    #[cfg(feature = "lang-rust")]
+    #[test]
+    fn defs_counts_struct_and_impl() {
+        let files = [("b.rs", "struct App;\nimpl App {\n    fn run(&self) {}\n}\n")];
+        assert_eq!(ask("defs App", &files), "# defs App (2)\nb.rs:1  struct App;\nb.rs:2-4  impl App {\n");
+        assert_eq!(ask("defs Nope", &files), "# defs Nope (0)\nnone\n");
+        assert_eq!(ask("defs App::run", &files), "# defs App::run (1)\nb.rs:3  fn run(&self) {}  (in App)\n");
+    }
+
+    #[cfg(feature = "lang-rust")]
+    #[test]
+    fn refs_group_by_file_in_path_order() {
+        let files = [("b.rs", "run!();\n"), ("a.rs", "fn caller() {\n    run();\n    run(); run();\n}\n")];
+        let want = "# refs run (3)\na.rs\n  2  caller  run();\n  3  caller  run(); run();\nb.rs\n  1  -  run!();\n";
+        assert_eq!(ask("refs run", &files), want);
+        assert_eq!(ask("refs nope", &files), "# refs nope (0)\nnone\n");
+    }
+
+    #[cfg(feature = "lang-rust")]
+    #[test]
+    fn defs_over_cap_cut_line() {
+        let module = |i: usize| format!("mod m{i} {{ fn f() {{}} }}\n");
+        let spans = [("a.rs", 20), ("b.rs", 20), ("c.rs", 12)];
+        let texts: Vec<(&str, String)> = spans.iter().map(|&(p, n)| (p, (0..n).map(module).collect::<String>())).collect();
+        let files: Vec<(&str, &str)> = texts.iter().map(|(p, t)| (*p, t.as_str())).collect();
+        let mut want = vec!["# defs f (52)".to_string()];
+        let all: Vec<String> =
+            spans.iter().flat_map(|&(p, n)| (0..n).map(move |i| format!("{p}:{}  mod m{i} {{ fn f() {{}} }}  (in m{i})", i + 1))).collect();
+        // the fn row sits on the same line as its mod; both rows share the text
+        assert_eq!(all.len(), 52);
+        want.extend(all.into_iter().take(50));
+        want.push("… 2 more in 1 file".to_string());
+        assert_eq!(ask("defs f", &files), want.join("\n") + "\n");
+    }
+
+    #[cfg(feature = "lang-rust")]
+    #[test]
+    fn refs_over_cap_cut_line() {
+        let mut t = String::from("fn c() {\n");
+        for _ in 0..101 {
+            t.push_str("    g();\n");
+        }
+        t.push_str("}\n");
+        let mut want = vec!["# refs g (101)".to_string(), "a.rs".to_string()];
+        want.extend((0..100).map(|i| format!("  {}  c  g();", i + 2)));
+        want.push("… 1 more in 1 file".to_string());
+        assert_eq!(ask("refs g", &[("a.rs", &t)]), want.join("\n") + "\n");
     }
 
     #[test]
