@@ -7,6 +7,8 @@ use std::sync::Arc;
 use crate::symbols::index::{FileSymbols, IndexSnapshot};
 use crate::symbols::{Symbol, enclosing};
 
+pub mod cli;
+
 /// Body lines shown before the rest is cut.
 pub const BODY_MAX_LINES: usize = 400;
 /// Outline rows shown before the outline is reduced by depth.

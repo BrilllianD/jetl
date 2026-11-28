@@ -6,9 +6,12 @@ use jetl::{app::App, config, tui};
 #[tokio::main]
 async fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(i) = args.iter().position(|a| a == "--query") {
+        std::process::exit(jetl::query::cli::run(&args[i + 1..]));
+    }
     if args.iter().any(|a| a == "--help" || a == "-h") {
         println!(
-            "jetl {}\n\nUsage: jetl [PATH[:LINE[:COL]]]\n\nOpens a terminal IDE rooted at PATH (default: current directory). A file\nopens at LINE and COL, rooted at its git repository (else its directory).\nStarted without PATH outside a git repository, it offers the recent projects.\n\nOptions:\n  -h, --help         Show this help\n  -V, --version      Show the version\n      --dump-keymap  Print the default key bindings as Markdown (docs/KEYMAP.md)\n      --doctor       Check the optional tools jetl uses (language servers, debug adapters, formatters, clipboard, grammars, terminal)\n\nConfig: $XDG_CONFIG_HOME/jetl/{{config,keymap,theme}}.toml (see docs/CONFIG.md)\nLog:    $XDG_STATE_HOME/jetl/jetl.log",
+            "jetl {}\n\nUsage: jetl [PATH[:LINE[:COL]]]\n       jetl --query [--root DIR] REQUEST...\n\nOpens a terminal IDE rooted at PATH (default: current directory). A file\nopens at LINE and COL, rooted at its git repository (else its directory).\nStarted without PATH outside a git repository, it offers the recent projects.\n\nOptions:\n  -h, --help         Show this help\n  -V, --version      Show the version\n      --dump-keymap  Print the default key bindings as Markdown (docs/KEYMAP.md)\n      --doctor       Check the optional tools jetl uses (language servers, debug adapters, formatters, clipboard, grammars, terminal)\n      --query REQ... Answer code-reading requests without the TUI: outline, body, defs, refs, grep (docs/AGENT_QUERY.md)\n\nConfig: $XDG_CONFIG_HOME/jetl/{{config,keymap,theme}}.toml (see docs/CONFIG.md)\nLog:    $XDG_STATE_HOME/jetl/jetl.log",
             env!("CARGO_PKG_VERSION")
         );
         return Ok(());

@@ -1,0 +1,385 @@
+//! `jetl --query`: the file-system [`Source`] and the argv/stdin driver.
+//! Nothing here writes a file: the symbol cache is only read.
+
+use std::collections::HashMap;
+use std::io::{BufRead, IsTerminal, Write};
+use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
+
+use super::{GrepHit, PathKind, Source, section};
+use crate::editor::syntax;
+use crate::files::find::{MAX_HITS, Query, Search, is_binary, search_text};
+use crate::symbols::extract_text_all;
+use crate::symbols::index::{FileSymbols, IndexSnapshot, SymbolIndex, indexable};
+
+/// Files larger than this are not indexed in query mode (the TUI's limit is smaller).
+pub const QUERY_MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
+
+/// The project on disk. Single-file requests parse the file alone; the project index is built
+/// on the first request that needs it, warm from the cache file.
+pub struct HeadlessSource {
+    root: PathBuf,
+    show_hidden: bool,
+    show_ignored: bool,
+    cache: Option<PathBuf>,
+    parser: tree_sitter::Parser,
+    parsed: HashMap<String, Option<Arc<FileSymbols>>>,
+    snap: Option<IndexSnapshot>,
+}
+
+impl HeadlessSource {
+    /// `root` must already be canonical; `cache` is `symbols::cache::file(cache_dir, &root)`.
+    pub fn new(root: PathBuf, show_hidden: bool, show_ignored: bool, cache: Option<PathBuf>) -> Self {
+        Self { root, show_hidden, show_ignored, cache, parser: tree_sitter::Parser::new(), parsed: HashMap::new(), snap: None }
+    }
+
+    /// The absolute path of `rel`, or `None` when it is absolute or climbs out with `..`.
+    fn abs(&self, rel: &str) -> Option<PathBuf> {
+        let p = Path::new(rel);
+        if p.components().any(|c| matches!(c, Component::ParentDir | Component::RootDir | Component::Prefix(_))) {
+            return None;
+        }
+        Some(self.root.join(p))
+    }
+}
+
+impl Source for HeadlessSource {
+    fn root(&self) -> &Path {
+        &self.root
+    }
+
+    fn text(&mut self, rel: &str) -> Option<Arc<str>> {
+        let bytes = std::fs::read(self.abs(rel)?).ok()?;
+        if is_binary(&bytes) {
+            return None;
+        }
+        Some(Arc::from(String::from_utf8_lossy(&bytes).as_ref()))
+    }
+
+    fn file(&mut self, rel: &str) -> Option<Arc<FileSymbols>> {
+        if !indexable(Path::new(rel)) {
+            return None;
+        }
+        if let Some(hit) = self.parsed.get(rel) {
+            return hit.clone();
+        }
+        let found = match self.snap.as_ref().and_then(|s| s.file(rel)) {
+            Some(entry) => Some(Arc::new(entry.clone())),
+            None => self.parse_alone(rel),
+        };
+        self.parsed.insert(rel.to_string(), found.clone());
+        found
+    }
+
+    fn index(&mut self) -> &IndexSnapshot {
+        if self.snap.is_none() {
+            let files = crate::ui::palette::walk_files(&self.root, self.show_hidden, self.show_ignored);
+            let mut idx = SymbolIndex::default();
+            idx.set_files(&files);
+            let mut job = idx.start(self.root.clone());
+            if let Some(cache) = &self.cache {
+                job = job.with_cache(cache.clone());
+            }
+            let job = job.with_max_file_bytes(QUERY_MAX_FILE_BYTES);
+            let seq = job.seq;
+            let mut batches = Vec::new();
+            job.run(|b| batches.push(b));
+            for b in batches {
+                idx.on_batch(seq, b);
+            }
+            self.snap = Some(idx.snapshot());
+            self.parsed.clear();
+        }
+        self.snap.as_ref().unwrap()
+    }
+
+    fn grep(&mut self, scope: Option<&str>, re: &regex::Regex) -> Vec<GrepHit> {
+        let base = match scope {
+            Some(s) => match self.abs(s) {
+                Some(p) => p,
+                None => return Vec::new(),
+            },
+            None => self.root.clone(),
+        };
+        let mut hits = Vec::new();
+        if base.is_file() {
+            if let Ok(bytes) = std::fs::read(&base) {
+                hits = search_text(&base, &bytes, re, MAX_HITS);
+            }
+        } else {
+            let search = Search {
+                root: base,
+                show_hidden: self.show_hidden,
+                show_ignored: self.show_ignored,
+                query: Query::Regex(re.clone()),
+                seq: 1,
+                cancel: Arc::new(AtomicU64::new(1)),
+            };
+            search.run(|b| hits.extend(b.hits));
+        }
+        hits.into_iter()
+            .filter_map(|h| {
+                let rel = h.path.strip_prefix(&self.root).ok()?;
+                let rel = rel.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/");
+                Some(GrepHit { rel, line: h.line })
+            })
+            .collect()
+    }
+
+    fn kind(&mut self, rel: &str) -> Option<PathKind> {
+        let meta = std::fs::metadata(self.abs(rel)?).ok()?;
+        if meta.is_dir() {
+            Some(PathKind::Dir)
+        } else if meta.is_file() {
+            Some(PathKind::File)
+        } else {
+            None
+        }
+    }
+}
+
+impl HeadlessSource {
+    /// Symbols of one file without the index: no size limit.
+    fn parse_alone(&mut self, rel: &str) -> Option<Arc<FileSymbols>> {
+        let text = self.text(rel)?;
+        let def = syntax::detect(Path::new(rel))?;
+        let (symbols, refs) = extract_text_all(def, &mut self.parser, &text);
+        Some(Arc::new(FileSymbols { mtime: None, size: text.len() as u64, symbols, refs, imports: vec![] }))
+    }
+}
+
+struct Settings {
+    show_hidden: bool,
+    show_ignored: bool,
+    cache_dir: Option<PathBuf>,
+}
+
+/// Runs the requests of `args` (after `--query`) and returns the exit code: 0, or 2 on a usage
+/// error. Reads stdin when there are no request arguments.
+pub fn run(args: &[String]) -> i32 {
+    let mut settings = Settings { show_hidden: false, show_ignored: false, cache_dir: None };
+    match crate::config::Paths::new() {
+        Ok(paths) => {
+            let (cfg, problem) = crate::config::Config::load(&paths);
+            if let Some(m) = problem {
+                eprintln!("jetl --query: config: {m}");
+            }
+            settings.show_hidden = cfg.files.show_hidden;
+            settings.show_ignored = cfg.files.show_ignored;
+            settings.cache_dir = Some(paths.cache_dir);
+        }
+        Err(_) => {
+            let cfg = crate::config::Config::default();
+            settings.show_hidden = cfg.files.show_hidden;
+            settings.show_ignored = cfg.files.show_ignored;
+        }
+    }
+    let stdin = std::io::stdin();
+    let mut lock = stdin.lock();
+    let input: Option<&mut dyn BufRead> = if stdin_is_terminal() { None } else { Some(&mut lock) };
+    let mut out = std::io::BufWriter::new(std::io::stdout().lock());
+    let mut err = std::io::stderr().lock();
+    run_with(args, &settings, input, &mut out, &mut err)
+}
+
+fn stdin_is_terminal() -> bool {
+    std::io::stdin().is_terminal()
+}
+
+fn run_with(args: &[String], settings: &Settings, input: Option<&mut dyn BufRead>, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
+    let usage = |err: &mut dyn Write, m: &str| {
+        let _ = writeln!(err, "jetl --query: {m}");
+        2
+    };
+    let (root, requests) = if args.first().is_some_and(|a| a == "--root") {
+        let Some(dir) = args.get(1) else { return usage(err, "--root needs a directory") };
+        (PathBuf::from(dir), &args[2..])
+    } else {
+        let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        let root = git2::Repository::discover(&cwd).ok().and_then(|r| r.workdir().map(Path::to_path_buf)).unwrap_or(cwd);
+        (root, args)
+    };
+    let root = match std::fs::canonicalize(&root) {
+        Ok(r) => r,
+        Err(e) => return usage(err, &format!("cannot open {}: {e}", root.display())),
+    };
+    let lines: Vec<String> = if requests.is_empty() {
+        match input {
+            Some(r) => r.lines().map_while(Result::ok).filter(|l| !l.trim().is_empty()).collect(),
+            None => Vec::new(),
+        }
+    } else {
+        requests.to_vec()
+    };
+    if lines.is_empty() {
+        return usage(err, "no requests (see jetl --help)");
+    }
+    let cache = settings.cache_dir.as_ref().map(|d| crate::symbols::cache::file(d, &root));
+    let mut src = HeadlessSource::new(root, settings.show_hidden, settings.show_ignored, cache);
+    let mut code = 0;
+    let mut first = true;
+    for line in &lines {
+        match section(line, &mut src) {
+            Ok(s) => {
+                if !first {
+                    let _ = out.write_all(b"\n");
+                }
+                first = false;
+                let _ = out.write_all(s.as_bytes());
+            }
+            Err(m) => code = usage(err, &m),
+        }
+    }
+    let _ = out.flush();
+    code
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+
+    use super::*;
+    use crate::query::{PathKind, Source, section};
+    use crate::symbols::Symbol;
+    use crate::symbols::cache;
+    use crate::symbols::index::FileSymbols;
+
+    fn tmp(what: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("jetl-query-{what}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::canonicalize(&dir).unwrap()
+    }
+
+    fn settings(dir: &Path) -> Settings {
+        Settings { show_hidden: false, show_ignored: false, cache_dir: Some(dir.join("cache")) }
+    }
+
+    fn call(args: &[&str], st: &Settings, input: Option<&str>) -> (i32, String, String) {
+        let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let mut cur = input.map(std::io::Cursor::new);
+        let code = run_with(&args, st, cur.as_mut().map(|c| c as &mut dyn std::io::BufRead), &mut out, &mut err);
+        (code, String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap())
+    }
+
+    fn fresh(root: &Path) -> HeadlessSource {
+        HeadlessSource::new(root.to_path_buf(), false, false, None)
+    }
+
+    #[cfg(feature = "lang-rust")]
+    fn two_sections(root: &Path) -> String {
+        let mut src = fresh(root);
+        let a = section("outline a.rs", &mut src).unwrap();
+        let b = section("defs beta", &mut src).unwrap();
+        format!("{a}\n{b}")
+    }
+
+    #[cfg(feature = "lang-rust")]
+    #[test]
+    fn two_requests_two_sections_in_order() {
+        let dir = tmp("two");
+        std::fs::write(dir.join("a.rs"), "fn alpha() {}\nfn beta() {}\n").unwrap();
+        let (code, out, err) = call(&["--root", dir.to_str().unwrap(), "outline a.rs", "defs beta"], &settings(&dir), None);
+        assert_eq!(code, 0);
+        assert_eq!(err, "");
+        assert_eq!(out, two_sections(&dir));
+        assert!(out.contains("\n\n# defs beta"), "{out}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(feature = "lang-rust")]
+    #[test]
+    fn cache_file_is_read_and_left_byte_identical() {
+        let dir = tmp("cache");
+        let a = dir.join("a.rs");
+        std::fs::write(&a, "fn alpha() {}\n").unwrap();
+        let meta = std::fs::metadata(&a).unwrap();
+        let sym = Symbol { name: "cached_only".into(), kind: "function", line: 0, col: 0, start_line: 0, end_line: 0, depth: 0 };
+        let cache_dir = dir.join("cache");
+        let file = cache::file(&cache_dir, &dir);
+        let entry =
+            FileSymbols { mtime: Some(meta.modified().unwrap()), size: meta.len(), symbols: vec![sym], refs: vec![], imports: vec![] };
+        cache::save(&file, &dir, &[("a.rs".into(), entry)]).unwrap();
+        let before = (std::fs::read(&file).unwrap(), std::fs::metadata(&file).unwrap().modified().unwrap());
+        let (code, out, err) = call(&["--root", dir.to_str().unwrap(), "defs cached_only"], &settings(&dir), None);
+        assert_eq!((code, err.as_str()), (0, ""));
+        assert!(out.contains("\na.rs:1"), "{out}");
+        let after = (std::fs::read(&file).unwrap(), std::fs::metadata(&file).unwrap().modified().unwrap());
+        assert_eq!(before, after);
+        assert_eq!(std::fs::read_dir(cache_dir.join("index")).unwrap().count(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(feature = "lang-rust")]
+    #[test]
+    fn unknown_verb_exits_2_and_prints_the_valid_section() {
+        let dir = tmp("verb");
+        std::fs::write(dir.join("a.rs"), "fn alpha() {}\nfn beta() {}\n").unwrap();
+        let (code, out, err) = call(&["--root", dir.to_str().unwrap(), "outline a.rs", "frobnicate x"], &settings(&dir), None);
+        assert_eq!(code, 2);
+        assert_eq!(err, "jetl --query: unknown verb: frobnicate x\n");
+        assert_eq!(out, section("outline a.rs", &mut fresh(&dir)).unwrap());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(feature = "lang-rust")]
+    #[test]
+    fn stdin_lines_skip_blank_ones() {
+        let dir = tmp("stdin");
+        std::fs::write(dir.join("a.rs"), "fn alpha() {}\nfn beta() {}\n").unwrap();
+        let (code, out, err) = call(&["--root", dir.to_str().unwrap()], &settings(&dir), Some("outline a.rs\n\n   \ndefs beta\n"));
+        assert_eq!((code, err.as_str()), (0, ""));
+        assert_eq!(out, two_sections(&dir));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn no_requests_exits_2() {
+        let dir = tmp("none");
+        let root = dir.to_str().unwrap();
+        for input in [None, Some("")] {
+            let (code, out, err) = call(&["--root", root], &settings(&dir), input);
+            assert_eq!((code, out.as_str()), (2, ""));
+            assert_eq!(err, "jetl --query: no requests (see jetl --help)\n");
+        }
+        let (code, out, err) = call(&["--root"], &settings(&dir), None);
+        assert_eq!((code, out.as_str()), (2, ""));
+        assert_eq!(err, "jetl --query: --root needs a directory\n");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(feature = "lang-rust")]
+    #[test]
+    fn big_file_is_indexed_in_query_mode() {
+        let dir = tmp("big");
+        let text = format!("fn big() {{}}\n{}\n", "/".repeat(crate::symbols::index::MAX_FILE_BYTES as usize));
+        std::fs::write(dir.join("a.rs"), text).unwrap();
+        let (code, out, err) = call(&["--root", dir.to_str().unwrap(), "defs big"], &settings(&dir), None);
+        assert_eq!((code, err.as_str()), (0, ""));
+        assert!(out.starts_with("# defs big (1)"), "{out}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn grep_scopes_and_unsafe_paths() {
+        let dir = tmp("grep");
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(dir.join("src/a.txt"), "k\n").unwrap();
+        std::fs::write(dir.join("b.txt"), "k\n").unwrap();
+        let re = regex::Regex::new("k").unwrap();
+        let mut src = fresh(&dir);
+        let rels = |h: Vec<crate::query::GrepHit>| h.into_iter().map(|h| h.rel).collect::<Vec<_>>();
+        assert_eq!(rels(src.grep(Some("src"), &re)), ["src/a.txt"]);
+        assert_eq!(rels(src.grep(Some("src/a.txt"), &re)), ["src/a.txt"]);
+        assert_eq!(rels(src.grep(None, &re)), ["b.txt", "src/a.txt"]);
+        assert!(src.grep(Some("../x"), &re).is_empty());
+        assert_eq!(src.kind(".."), None);
+        assert_eq!(src.kind("/etc"), None);
+        assert_eq!(src.text("../x"), None);
+        assert_eq!(src.kind("src"), Some(PathKind::Dir));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
