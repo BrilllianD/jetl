@@ -57,6 +57,19 @@ rows; run it in release:
 
     cargo test --release --lib filter_200k_paths_timing -- --ignored --nocapture
 
+## Event-loop timings
+
+Each path moved off the event loop (or kept on it) has an `#[ignore]` timing test in the module that
+owns it. Numbers are main-thread milliseconds in a release build, the median of 5 runs, against the
+16 ms frame budget (`FRAME_BUDGET`). `before` is the code before the change; `after` counts the call
+and the merge on the loop, not the walk that runs off it.
+
+| path | input | before ms | after ms | command |
+|---|---|---|---|---|
+| tree reload_dir (root) | 20k-entry directory | 24.96 | 11.68 | `cargo test --release --lib tree_reload_20k_timing -- --ignored --nocapture` |
+| tree visibility toggle | 20k-entry directory | 23.92 | 12.14 | `cargo test --release --lib tree_reload_20k_timing -- --ignored --nocapture` |
+| tree reroot | 20k-entry directory | 15.77 | 18.89 | `cargo test --release --lib tree_reroot_20k_timing -- --ignored --nocapture` |
+
 ## Snapshot tests
 
 `src/app/snapshot_tests.rs` draws whole frames, or the editor area alone,

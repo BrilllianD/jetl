@@ -1379,19 +1379,23 @@ impl App {
             .map(|(adapter, list)| (adapter.clone(), list.iter().filter(|f| !f.filter.is_empty()).cloned().collect::<Vec<_>>()))
             .filter(|(_, list)| !list.is_empty())
             .collect();
+        let mut tree_changed = false;
         if let Some(l) = &session.layout {
             let tasks = l.tasks.clone().unwrap_or_default();
             let dock = Dock { side: tasks.side.unwrap_or(ToolWindowId::Tasks.default_side()), split: tasks.split };
             self.apply_placement(&l.placement(), &[(ToolWindowId::Tasks, dock, tasks.shown)]);
             self.tasks.restore(&tasks);
             self.set_git_tab(l.git_tab);
-            self.project.set_visibility(l.show_hidden, l.show_ignored);
+            tree_changed = self.project.set_visibility(l.show_hidden, l.show_ignored);
         }
         self.run.selected = session.run_config.clone();
         // Reads project files only; nothing starts.
         self.load_run_tasks();
         let expanded: Vec<PathBuf> = session.expanded.iter().map(|d| session.root.join(d)).collect();
         self.project.expand_paths(&expanded);
+        if tree_changed {
+            self.refresh_tree();
+        }
         self.branch_sets = session.branches.clone();
         self.session_branch = session.branch.clone();
         // From now on the editor shows this root's session: the tick may save it.
@@ -2942,7 +2946,7 @@ mod tests {
         assert_eq!(app.layout.left_w, crate::ui::layout::MIN_LEFT_W, "sizes are clamped");
         assert!(app.focus.is(PanelId::Editor), "focus leaves the closed Project window");
         assert_eq!(app.git_panel.tab, GitTab::Console);
-        assert_eq!(app.project.row_names(), ["a", "deep", "x.txt", "b"]);
+        crate::app::tests::tree_until(&mut app, |a| a.project.row_names() == ["a", "deep", "x.txt", "b"]).await;
         // Saving gives the same state back.
         let saved = app.session();
         assert_eq!(

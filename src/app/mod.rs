@@ -3256,6 +3256,13 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Handle `TreeLoaded` messages until `done` holds.
+    pub(crate) async fn tree_until(app: &mut App, done: impl Fn(&App) -> bool) {
+        while !done(app) {
+            handle_next(app, |m| matches!(m, AppMsg::TreeLoaded { .. })).await;
+        }
+    }
+
     /// Wait for the first bus message `want` accepts and handle it; other
     /// messages are dropped.
     pub(crate) async fn handle_next(app: &mut App, want: impl Fn(&AppMsg) -> bool) {
@@ -3305,8 +3312,11 @@ pub(crate) mod tests {
         app.finish_dialog(DialogId::TreeNew { dir: root.clone(), is_dir: false }, DialogResult::Text(" src/new.rs ".into()));
         handle_next(&mut app, fs_op_done).await;
         assert!(path.is_file());
+        // The listing and the file arrive in either order; `handle_next` drops the other.
+        while app.project.selected_row().is_none_or(|r| r.path != path) || app.editor.active_path() != Some(path.as_path()) {
+            handle_next(&mut app, |m| matches!(m, AppMsg::TreeLoaded { .. } | AppMsg::FileLoaded { .. })).await;
+        }
         assert_eq!(app.project.selected_row().map(|r| r.path.clone()), Some(path.clone()), "new folders expand to it");
-        handle_next(&mut app, |m| matches!(m, AppMsg::FileLoaded { .. })).await;
         assert_eq!(app.editor.active_path(), Some(path.as_path()));
         // A taken name fails without touching the file.
         std::fs::write(&path, "keep").unwrap();
@@ -3446,6 +3456,7 @@ pub(crate) mod tests {
         assert_eq!(app.editor.buffers[0].path.as_deref(), Some(b.as_path()));
         assert_eq!(app.editor.buffers[0].name, "b.txt");
         assert_eq!(app.editor.buffers[0].text(), "mine a\n", "unsaved edits stay");
+        tree_until(&mut app, |a| a.project.selected_row().is_some_and(|r| r.path == b)).await;
         assert_eq!(app.project.selected_row().map(|r| r.path.clone()), Some(b.clone()));
         // A new extension brings its language.
         #[cfg(feature = "lang-rust")]

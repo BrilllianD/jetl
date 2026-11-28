@@ -73,6 +73,9 @@ pub struct ProjectPanel {
     /// Last refresh requested and last one applied.
     refresh_seq: u64,
     applied_seq: u64,
+    /// A path to select when a listing from a refresh numbered at least the
+    /// first value lands (create and rename wait for the walk).
+    pending_select: Option<(u64, PathBuf)>,
     /// `ui.file_icons`, set by `App::sync_file_icons`.
     pub file_icons: FileIcons,
 }
@@ -88,7 +91,7 @@ fn read_children(dir: &Path, show_hidden: bool, show_ignored: bool) -> Vec<Node>
         let is_dir = entry.file_type().is_some_and(|t| t.is_dir() || (t.is_symlink() && entry.path().is_dir()));
         out.push(Node { path, name, is_dir, expanded: false, children: None });
     }
-    out.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+    out.sort_by_cached_key(|n| (!n.is_dir, n.name.to_lowercase()));
     out
 }
 
@@ -107,6 +110,7 @@ impl ProjectPanel {
             refresh: Default::default(),
             refresh_seq: 0,
             applied_seq: 0,
+            pending_select: None,
             file_icons: FileIcons::None,
         };
         p.reroot(root);
@@ -116,6 +120,7 @@ impl ProjectPanel {
     pub fn reroot(&mut self, root: PathBuf) {
         self.root = root;
         self.refresh.reset();
+        self.pending_select = None;
         self.nodes = read_children(&self.root, self.show_hidden, self.show_ignored);
         self.list = ListState::default();
         self.reflatten();
@@ -194,18 +199,16 @@ impl ProjectPanel {
         (self.show_hidden, self.show_ignored)
     }
 
-    /// Set whether hidden and ignored entries show. On a change every listed
-    /// directory is read again on this thread, keeping expansion, and a walk
-    /// still running with the old settings is dropped when it lands.
-    pub fn set_visibility(&mut self, hidden: bool, ignored: bool) {
+    /// Set whether hidden and ignored entries show. Nothing is read here:
+    /// returns true on a change, and the caller asks for a refresh. A walk
+    /// requested with the old settings is dropped when it lands.
+    pub fn set_visibility(&mut self, hidden: bool, ignored: bool) -> bool {
         if (hidden, ignored) == (self.show_hidden, self.show_ignored) {
-            return;
+            return false;
         }
         (self.show_hidden, self.show_ignored) = (hidden, ignored);
         self.applied_seq = self.refresh_seq + 1;
-        let mut dirs = vec![self.root.clone()];
-        dirs.extend(self.expanded_dirs());
-        self.merge_listing(dirs.into_iter().map(|d| (d.clone(), read_children(&d, hidden, ignored))).collect());
+        true
     }
 
     /// Merge re-read directories, keeping expansion and the selected path.
@@ -223,21 +226,43 @@ impl ProjectPanel {
         }
         self.applied_seq = seq;
         self.merge_listing(listing);
+        if let Some((_, p)) = self.pending_select.take_if(|(min, _)| seq >= *min) {
+            self.select_path(&p);
+        }
         true
     }
 
-    /// Re-read one directory now (after a file operation in it), keeping
-    /// expansion and selection.
-    pub fn reload_dir(&mut self, dir: &Path) {
+    /// A directory changed (after a file operation in it). Nothing is read
+    /// here: returns true when the tree lists `dir`, and the caller asks for
+    /// a refresh, which reads it again keeping expansion and selection.
+    pub fn reload_dir(&mut self, dir: &Path) -> bool {
         if self.lists(dir) {
-            self.merge_listing(HashMap::from([(dir.to_path_buf(), read_children(dir, self.show_hidden, self.show_ignored))]));
-        } else if let Some(n) = self.node_mut(dir) {
-            // Collapsed: forget the old listing; expanding reads it afresh.
-            n.children = None;
+            true
+        } else {
+            if let Some(n) = self.node_mut(dir) {
+                // Collapsed: forget the old listing; expanding reads it afresh.
+                n.children = None;
+            }
+            false
+        }
+    }
+
+    /// Select `path` now, or when the next refresh that can contain it lands.
+    pub fn select_when_listed(&mut self, path: &Path) {
+        if !self.select_path(path) {
+            self.pending_select = Some((self.refresh_seq + 1, path.to_path_buf()));
         }
     }
 
     fn merge_listing(&mut self, mut listing: DirListing) {
+        /// Children of an expanded node: its old ones merged, or, when it has
+        /// none yet, its listing if the walk read it.
+        fn children(old: Option<Vec<Node>>, dir: &Path, listing: &mut DirListing) -> Option<Vec<Node>> {
+            match old {
+                Some(c) => Some(merge(c, dir, listing)),
+                None => listing.contains_key(dir).then(|| merge(Vec::new(), dir, listing)),
+            }
+        }
         fn merge(old: Vec<Node>, dir: &Path, listing: &mut DirListing) -> Vec<Node> {
             let Some(mut fresh) = listing.remove(dir) else {
                 // Not re-read: keep as is, but descend for deeper listings.
@@ -245,7 +270,7 @@ impl ProjectPanel {
                     .into_iter()
                     .map(|mut n| {
                         if n.expanded {
-                            n.children = n.children.map(|c| merge(c, &n.path, listing));
+                            n.children = children(n.children.take(), &n.path, listing);
                         }
                         n
                     })
@@ -256,10 +281,14 @@ impl ProjectPanel {
                 if let Some(o) = old.remove(&n.path)
                     && o.is_dir
                     && n.is_dir
-                    && o.expanded
                 {
-                    n.expanded = true;
-                    n.children = o.children.map(|c| merge(c, &n.path, listing));
+                    if o.expanded {
+                        n.expanded = true;
+                        n.children = children(o.children, &n.path, listing);
+                    } else {
+                        // Collapsed since the request: keep the listing, stay closed.
+                        n.children = listing.remove(&n.path);
+                    }
                 }
             }
             fresh
@@ -450,10 +479,14 @@ impl ProjectPanel {
                 cx.effects.push(Effect::Clipboard(text));
             }
             TreeAction::ToggleHidden | TreeAction::ToggleIgnored => {
-                let (flag, what) =
-                    if *a == TreeAction::ToggleHidden { (&mut self.show_hidden, "Hidden") } else { (&mut self.show_ignored, "Ignored") };
-                *flag = !*flag;
-                let state = if *flag { "shown" } else { "hidden" };
+                let (h, i) = self.visibility();
+                let (what, now) = if *a == TreeAction::ToggleHidden { ("Hidden", !h) } else { ("Ignored", !i) };
+                if *a == TreeAction::ToggleHidden {
+                    self.set_visibility(now, i);
+                } else {
+                    self.set_visibility(h, now);
+                }
+                let state = if now { "shown" } else { "hidden" };
                 cx.notify(Level::Info, format!("{what} files {state} in the Project tree"));
                 cx.effects.push(Effect::RefreshTree);
             }
@@ -726,6 +759,82 @@ mod tests {
         p.rows.iter().map(|r| format!("{}{}", "  ".repeat(r.depth), r.name)).collect()
     }
 
+    /// A fresh temp dir with 20000 empty files and 200 directories.
+    fn tmp_20k(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("jetl-test-tree-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for i in 0..200 {
+            std::fs::create_dir(dir.join(format!("d{i:03}"))).unwrap();
+        }
+        for i in 0..20_000 {
+            std::fs::write(dir.join(format!("f{i:05}.rs")), "").unwrap();
+        }
+        std::fs::canonicalize(&dir).unwrap()
+    }
+
+    fn median_ms(mut v: Vec<f64>) -> f64 {
+        v.sort_by(f64::total_cmp);
+        v[v.len() / 2]
+    }
+
+    /// Prints the main-thread cost of building the tree over a 20200-entry
+    /// directory. Run in release:
+    /// `cargo test --release --lib tree_reroot_20k_timing -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn tree_reroot_20k_timing() {
+        use std::time::Instant;
+        let root = tmp_20k("reroot");
+        let mut runs = Vec::new();
+        for _ in 0..5 {
+            let t = Instant::now();
+            let p = ProjectPanel::new(root.clone(), false, false);
+            runs.push(t.elapsed().as_secs_f64() * 1000.0);
+            assert_eq!(p.row_names().len(), 20_200);
+        }
+        eprintln!("reroot 20k: median {:.2} ms", median_ms(runs));
+    }
+
+    /// Prints the main-thread cost of `reload_dir` and of a visibility
+    /// change over a 20200-entry directory: the call, the request and the
+    /// merge (`main thread`; the walk itself runs off the loop). Run in release:
+    /// `cargo test --release --lib tree_reload_20k_timing -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn tree_reload_20k_timing() {
+        use std::time::Instant;
+        let root = tmp_20k("reload");
+        let mut p = ProjectPanel::new(root.clone(), false, false);
+        let ms = |t: Instant| t.elapsed().as_secs_f64() * 1000.0;
+        let (mut reload, mut visibility) = (Vec::new(), Vec::new());
+        for i in 0..5 {
+            let t = Instant::now();
+            assert!(p.reload_dir(&root));
+            let req = p.begin_refresh().unwrap();
+            let mut main = ms(t);
+            let listing = req.run();
+            let t = Instant::now();
+            assert!(p.finish_refresh(req.seq, listing).is_none());
+            main += ms(t);
+            reload.push(main);
+            assert_eq!(p.row_names().len(), 20_200);
+
+            let t = Instant::now();
+            assert!(p.set_visibility(i % 2 == 0, false));
+            let req = p.begin_refresh().unwrap();
+            let mut main = ms(t);
+            let listing = req.run();
+            let t = Instant::now();
+            assert!(p.finish_refresh(req.seq, listing).is_none());
+            main += ms(t);
+            visibility.push(main);
+            assert_eq!(p.row_names().len(), 20_200);
+        }
+        eprintln!("reload_dir 20k: off loop median {:.2} ms", median_ms(reload));
+        eprintln!("visibility 20k: off loop median {:.2} ms", median_ms(visibility));
+    }
+
     #[cfg(unix)]
     #[test]
     fn directory_symlinks_list_as_directories() {
@@ -795,7 +904,54 @@ mod tests {
         assert_eq!(names(&p), ["a", "  deep", "    x.txt", "  one.txt", "b", "c", "  three.txt", "z.txt"]);
         assert_eq!(p.expanded_dirs(), [root.join("a"), root.join("a/deep"), root.join("c")]);
         p.set_visibility(true, false);
+        p.refresh();
         assert_eq!(names(&p), ["a", "  .dot", "  deep", "    x.txt", "  one.txt", "b", "c", "  three.txt", "z.txt"]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn reload_and_visibility_wait_for_the_walk() {
+        let root = tmp_tree("wait");
+        std::fs::write(root.join(".dot"), "").unwrap();
+        let mut p = ProjectPanel::new(root.clone(), false, false);
+        std::fs::write(root.join("n.txt"), "").unwrap();
+        assert!(p.reload_dir(&root));
+        assert!(!p.row_names().contains(&"n.txt".to_string()));
+        p.select_when_listed(&root.join("n.txt"));
+        p.refresh();
+        assert!(p.row_names().contains(&"n.txt".to_string()));
+        assert_eq!(p.selected_row().map(|r| r.name.clone()).as_deref(), Some("n.txt"));
+        assert!(!p.reload_dir(&root.join("a")), "a is collapsed");
+        // A walk requested before a visibility change is dropped.
+        let old = p.begin_refresh().unwrap();
+        let l = old.run();
+        assert!(p.set_visibility(true, false));
+        assert!(p.begin_refresh().is_none());
+        let next = p.finish_refresh(old.seq, l).unwrap();
+        assert!(!p.row_names().contains(&".dot".to_string()));
+        assert!(p.finish_refresh(next.seq, next.run()).is_none());
+        assert!(p.row_names().contains(&".dot".to_string()));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn listing_fills_unread_and_collapsed_folders() {
+        let root = tmp_tree("fill");
+        let b = root.join("b");
+        let mut p = ProjectPanel::new(root.clone(), false, false);
+        p.node_mut(&b).unwrap().expanded = true;
+        p.reflatten();
+        assert_eq!(names(&p), ["a", "b", "c", "z.txt"]);
+        p.refresh();
+        assert_eq!(names(&p), ["a", "b", "  two.txt", "c", "z.txt"]);
+        let req = p.begin_refresh().unwrap();
+        let l = req.run();
+        p.set_expanded(&b, false);
+        p.node_mut(&b).unwrap().children = None;
+        assert!(p.finish_refresh(req.seq, l).is_none());
+        let n = p.node_mut(&b).unwrap();
+        assert!(!n.expanded && n.children.is_some());
+        assert_eq!(names(&p), ["a", "b", "c", "z.txt"]);
         let _ = std::fs::remove_dir_all(&root);
     }
 
