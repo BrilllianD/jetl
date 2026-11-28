@@ -1392,8 +1392,8 @@ impl App {
         // Reads project files only; nothing starts.
         self.load_run_tasks();
         let expanded: Vec<PathBuf> = session.expanded.iter().map(|d| session.root.join(d)).collect();
-        self.project.expand_paths(&expanded);
-        if tree_changed {
+        let expand = self.project.expand_paths(&expanded);
+        if tree_changed || expand {
             self.refresh_tree();
         }
         self.branch_sets = session.branches.clone();

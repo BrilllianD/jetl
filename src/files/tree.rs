@@ -1,6 +1,6 @@
 //! Project tool window: a lazily loaded, gitignore-aware file tree.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crossterm::event::{MouseButton, MouseEventKind};
@@ -76,6 +76,10 @@ pub struct ProjectPanel {
     /// A path to select when a listing from a refresh numbered at least the
     /// first value lands (create and rename wait for the walk).
     pending_select: Option<(u64, PathBuf)>,
+    /// Directories (absolute, below the root) to expand, with their parents,
+    /// when a listing from a refresh numbered at least the first value lands
+    /// (session restore waits for the walk).
+    pending_expand: Option<(u64, Vec<PathBuf>)>,
     /// `ui.file_icons`, set by `App::sync_file_icons`.
     pub file_icons: FileIcons,
 }
@@ -111,6 +115,7 @@ impl ProjectPanel {
             refresh_seq: 0,
             applied_seq: 0,
             pending_select: None,
+            pending_expand: None,
             file_icons: FileIcons::None,
         };
         p.reroot(root);
@@ -121,6 +126,7 @@ impl ProjectPanel {
         self.root = root;
         self.refresh.reset();
         self.pending_select = None;
+        self.pending_expand = None;
         self.nodes = read_children(&self.root, self.show_hidden, self.show_ignored);
         self.list = ListState::default();
         self.reflatten();
@@ -144,6 +150,19 @@ impl ProjectPanel {
     fn refresh_request(&mut self) -> TreeRefresh {
         let mut dirs = vec![self.root.clone()];
         dirs.extend(self.expanded_dirs());
+        if let Some((_, targets)) = &self.pending_expand {
+            let mut seen: HashSet<PathBuf> = dirs.iter().cloned().collect();
+            for t in targets {
+                let mut cur = self.root.clone();
+                let Ok(rel) = t.strip_prefix(&self.root) else { continue };
+                for c in rel.components() {
+                    cur.push(c);
+                    if seen.insert(cur.clone()) {
+                        dirs.push(cur.clone());
+                    }
+                }
+            }
+        }
         self.refresh_seq += 1;
         TreeRefresh { seq: self.refresh_seq, dirs, show_hidden: self.show_hidden, show_ignored: self.show_ignored }
     }
@@ -162,36 +181,33 @@ impl ProjectPanel {
         out
     }
 
-    /// Expand each directory in `dirs` (absolute) and its ancestors, reading
-    /// listings on this thread as needed (session restore). Missing
-    /// directories are skipped; the selected path is kept.
-    pub fn expand_paths(&mut self, dirs: &[PathBuf]) {
-        let (sh, si) = (self.show_hidden, self.show_ignored);
-        let mut dirs: Vec<&PathBuf> = dirs.iter().collect();
-        dirs.sort_by_key(|d| d.components().count());
-        for dir in dirs {
-            let Ok(rel) = dir.strip_prefix(&self.root) else { continue };
-            if !dir.is_dir() {
-                continue;
-            }
-            let mut cur = self.root.clone();
-            for c in rel.components() {
-                cur.push(c);
-                let Some(n) = self.node_mut(&cur) else { break };
-                if !n.is_dir {
-                    break;
+    /// Expand each directory in `dirs` (absolute) and its ancestors when the
+    /// next walk lands (session restore). Nothing is read or stat'ed here:
+    /// returns true when a directory below the root was queued, and the
+    /// caller asks for a refresh. Missing directories and files are skipped
+    /// when the listing lands.
+    pub fn expand_paths(&mut self, dirs: &[PathBuf]) -> bool {
+        self.queue_expand(dirs.iter().cloned())
+    }
+
+    /// Queue `targets` for [`ProjectPanel::merge_listing`]; only those
+    /// strictly below the root count.
+    fn queue_expand(&mut self, targets: impl IntoIterator<Item = PathBuf>) -> bool {
+        let min = self.refresh_seq + 1;
+        let mut queued = false;
+        for t in targets {
+            if t.strip_prefix(&self.root).is_ok_and(|r| r.components().next().is_some()) {
+                let list = &mut self.pending_expand.get_or_insert_with(|| (min, Vec::new())).1;
+                if !list.contains(&t) {
+                    list.push(t);
                 }
-                n.expanded = true;
-                if n.children.is_none() {
-                    n.children = Some(read_children(&n.path, sh, si));
-                }
+                queued = true;
             }
         }
-        let selected = self.selected_row().map(|r| r.path.clone());
-        self.reflatten();
-        if let Some(i) = selected.and_then(|p| self.rows.iter().position(|r| r.path == p)) {
-            self.list.select(i);
+        if let Some((m, _)) = &mut self.pending_expand {
+            *m = min.max(*m);
         }
+        queued
     }
 
     /// Whether hidden and ignored entries show.
@@ -225,7 +241,8 @@ impl ProjectPanel {
             return false;
         }
         self.applied_seq = seq;
-        self.merge_listing(listing);
+        let targets = self.pending_expand.take_if(|(min, _)| seq >= *min).map(|(_, t)| t).unwrap_or_default();
+        self.merge_listing(listing, &targets);
         if let Some((_, p)) = self.pending_select.take_if(|(min, _)| seq >= *min) {
             self.select_path(&p);
         }
@@ -254,7 +271,7 @@ impl ProjectPanel {
         }
     }
 
-    fn merge_listing(&mut self, mut listing: DirListing) {
+    fn merge_listing(&mut self, mut listing: DirListing, targets: &[PathBuf]) {
         /// Children of an expanded node: its old ones merged, or, when it has
         /// none yet, its listing if the walk read it.
         fn children(old: Option<Vec<Node>>, dir: &Path, listing: &mut DirListing) -> Option<Vec<Node>> {
@@ -296,6 +313,36 @@ impl ProjectPanel {
         let selected = self.selected_row().map(|r| r.path.clone());
         let nodes = std::mem::take(&mut self.nodes);
         self.nodes = merge(nodes, &self.root.clone(), &mut listing);
+        let mut targets: Vec<&PathBuf> = targets.iter().collect();
+        targets.sort_by_key(|t| t.components().count());
+        for t in targets {
+            let Ok(rel) = t.strip_prefix(&self.root) else { continue };
+            let mut chain = Vec::new();
+            let mut cur = self.root.clone();
+            let mut ok = true;
+            for c in rel.components() {
+                cur.push(c);
+                match self.node_mut(&cur) {
+                    Some(n) if n.is_dir => {
+                        if n.children.is_none() {
+                            n.children = listing.remove(&cur);
+                        }
+                        chain.push(cur.clone());
+                    }
+                    _ => {
+                        ok = false;
+                        break;
+                    }
+                }
+            }
+            if ok {
+                for d in chain {
+                    if let Some(n) = self.node_mut(&d) {
+                        n.expanded = true;
+                    }
+                }
+            }
+        }
         self.reflatten();
         if let Some(i) = selected.and_then(|p| self.rows.iter().position(|r| r.path == p)) {
             self.list.select(i);
@@ -523,14 +570,31 @@ impl ProjectPanel {
         find(&mut self.nodes, path)
     }
 
-    fn set_expanded(&mut self, path: &Path, expanded: bool) {
+    /// Mark `path` expanded or collapsed. Nothing is read: returns true when
+    /// a directory was expanded before its listing was read, and the caller
+    /// asks for a refresh.
+    fn set_expanded(&mut self, path: &Path, expanded: bool) -> bool {
+        let mut unread = false;
+        if let Some(n) = self.node_mut(path) {
+            if !n.is_dir {
+                return false;
+            }
+            n.expanded = expanded;
+            unread = expanded && n.children.is_none();
+        }
+        self.reflatten();
+        unread
+    }
+
+    /// Expand `path` reading its listing on this thread (for `select_path`).
+    fn expand_now(&mut self, path: &Path) {
         let (sh, si) = (self.show_hidden, self.show_ignored);
         if let Some(n) = self.node_mut(path) {
             if !n.is_dir {
                 return;
             }
-            n.expanded = expanded;
-            if expanded && n.children.is_none() {
+            n.expanded = true;
+            if n.children.is_none() {
                 n.children = Some(read_children(&n.path, sh, si));
             }
         }
@@ -549,7 +613,7 @@ impl ProjectPanel {
         for (i, c) in comps.iter().enumerate() {
             cur.push(c);
             if i + 1 < comps.len() {
-                self.set_expanded(&cur.clone(), true);
+                self.expand_now(&cur.clone());
             }
         }
         if let Some(i) = self.rows.iter().position(|r| r.path == path) {
@@ -563,7 +627,9 @@ impl ProjectPanel {
     fn open_or_toggle(&mut self, cx: &mut Ctx) {
         let Some(r) = self.selected_row().cloned() else { return };
         if r.is_dir {
-            self.set_expanded(&r.path, !r.expanded);
+            if self.set_expanded(&r.path, !r.expanded) {
+                cx.effects.push(Effect::RefreshTree);
+            }
         } else {
             cx.effects.push(Effect::OpenOrResolve(r.path));
         }
@@ -581,7 +647,9 @@ impl ProjectPanel {
             TreeAction::Expand => {
                 if let Some(r) = self.selected_row().cloned() {
                     if r.is_dir && !r.expanded {
-                        self.set_expanded(&r.path, true);
+                        if self.set_expanded(&r.path, true) {
+                            cx.effects.push(Effect::RefreshTree);
+                        }
                     } else if r.is_dir {
                         self.list.down(1);
                     }
@@ -600,8 +668,9 @@ impl ProjectPanel {
             TreeAction::Toggle => {
                 if let Some(r) = self.selected_row().cloned()
                     && r.is_dir
+                    && self.set_expanded(&r.path, !r.expanded)
                 {
-                    self.set_expanded(&r.path, !r.expanded);
+                    cx.effects.push(Effect::RefreshTree);
                 }
             }
             TreeAction::Open => self.open_or_toggle(cx),
@@ -655,7 +724,9 @@ impl ProjectPanel {
                 let on_arrow = r.is_dir && m.x >= arrow_x && m.x < arrow_x + 2;
                 if m.clicks >= 2 || on_arrow {
                     if r.is_dir {
-                        self.set_expanded(&r.path, !r.expanded);
+                        if self.set_expanded(&r.path, !r.expanded) {
+                            cx.effects.push(Effect::RefreshTree);
+                        }
                     } else {
                         cx.effects.push(Effect::OpenOrResolve(r.path));
                     }
@@ -764,13 +835,18 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("jetl-test-tree-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
+        fill_20k(&dir);
+        std::fs::canonicalize(&dir).unwrap()
+    }
+
+    /// Fill `dir` with 20000 empty files and 200 directories.
+    fn fill_20k(dir: &Path) {
         for i in 0..200 {
             std::fs::create_dir(dir.join(format!("d{i:03}"))).unwrap();
         }
         for i in 0..20_000 {
             std::fs::write(dir.join(format!("f{i:05}.rs")), "").unwrap();
         }
-        std::fs::canonicalize(&dir).unwrap()
     }
 
     fn median_ms(mut v: Vec<f64>) -> f64 {
@@ -834,6 +910,54 @@ mod tests {
         }
         eprintln!("reload_dir 20k: off loop median {:.2} ms", median_ms(reload));
         eprintln!("visibility 20k: off loop median {:.2} ms", median_ms(visibility));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Prints the main-thread cost of expanding a 20200-entry folder, and of
+    /// session `expand_paths` for it: the call, the request and the merge
+    /// (`after`; the walk itself runs off the loop). Run in release:
+    /// `cargo test --release --lib tree_expand_20k_timing -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn tree_expand_20k_timing() {
+        use std::time::Instant;
+        let root = std::env::temp_dir().join(format!("jetl-test-tree-expand-20k-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("big")).unwrap();
+        fill_20k(&root.join("big"));
+        let root = std::fs::canonicalize(&root).unwrap();
+        let big = root.join("big");
+        let mut p = ProjectPanel::new(root.clone(), false, false);
+        let ms = |t: Instant| t.elapsed().as_secs_f64() * 1000.0;
+        let (mut expand, mut restore) = (Vec::new(), Vec::new());
+        for _ in 0..5 {
+            p.set_expanded(&big, false);
+            p.node_mut(&big).unwrap().children = None;
+            let t = Instant::now();
+            assert!(p.set_expanded(&big, true));
+            let req = p.begin_refresh().unwrap();
+            let mut main = ms(t);
+            let listing = req.run();
+            let t = Instant::now();
+            assert!(p.finish_refresh(req.seq, listing).is_none());
+            main += ms(t);
+            expand.push(main);
+            assert_eq!(p.row_names().len(), 20_201);
+
+            let mut q = ProjectPanel::new(root.clone(), false, false);
+            let t = Instant::now();
+            assert!(q.expand_paths(std::slice::from_ref(&big)));
+            let req = q.begin_refresh().unwrap();
+            let mut main = ms(t);
+            let listing = req.run();
+            let t = Instant::now();
+            assert!(q.finish_refresh(req.seq, listing).is_none());
+            main += ms(t);
+            restore.push(main);
+            assert_eq!(q.row_names().len(), 20_201);
+        }
+        eprintln!("after tree expand 20k: off loop median {:.2} ms", median_ms(expand));
+        eprintln!("after tree session expand_paths 20k: off loop median {:.2} ms", median_ms(restore));
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -902,12 +1026,36 @@ mod tests {
         std::fs::create_dir_all(root.join("a/.dot")).unwrap();
         let mut p = ProjectPanel::new(root.clone(), false, false);
         // Children before parents, a file and a missing folder are fine.
-        p.expand_paths(&[root.join("a/deep"), root.join("a"), root.join("z.txt"), root.join("b/gone"), root.join("c")]);
+        assert!(p.expand_paths(&[root.join("a/deep"), root.join("a"), root.join("z.txt"), root.join("b/gone"), root.join("c")]));
+        assert_eq!(names(&p), ["a", "b", "c", "z.txt"]);
+        p.refresh();
         assert_eq!(names(&p), ["a", "  deep", "    x.txt", "  one.txt", "b", "c", "  three.txt", "z.txt"]);
         assert_eq!(p.expanded_dirs(), [root.join("a"), root.join("a/deep"), root.join("c")]);
         p.set_visibility(true, false);
         p.refresh();
         assert_eq!(names(&p), ["a", "  .dot", "  deep", "    x.txt", "  one.txt", "b", "c", "  three.txt", "z.txt"]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn expand_waits_for_the_walk() {
+        let root = tmp_tree("expand-wait");
+        let (a, b) = (root.join("a"), root.join("b"));
+        let mut p = ProjectPanel::new(root.clone(), false, false);
+        assert!(p.set_expanded(&a, true));
+        assert_eq!(names(&p), ["a", "b", "c", "z.txt"]);
+        assert!(p.rows.iter().find(|r| r.name == "a").unwrap().expanded);
+        p.refresh();
+        assert_eq!(names(&p), ["a", "  deep", "  one.txt", "b", "c", "z.txt"]);
+        assert!(!p.set_expanded(&a, false));
+        assert!(!p.set_expanded(&a, true), "children are cached");
+        assert!(p.set_expanded(&b, true));
+        let req = p.begin_refresh().unwrap();
+        let l = req.run();
+        p.set_expanded(&b, false);
+        assert!(p.finish_refresh(req.seq, l).is_none());
+        let n = p.node_mut(&b).unwrap();
+        assert!(!n.expanded && n.children.is_some());
         let _ = std::fs::remove_dir_all(&root);
     }
 
