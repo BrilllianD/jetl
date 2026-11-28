@@ -5,6 +5,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use crate::symbols::index::{FileSymbols, IndexSnapshot};
+use crate::symbols::{Symbol, enclosing};
 
 /// Body lines shown before the rest is cut.
 pub const BODY_MAX_LINES: usize = 400;
@@ -157,12 +158,12 @@ fn render(r: &Response) -> String {
     out
 }
 
-fn answer(req: &Request, header: String, _src: &mut dyn Source) -> Response {
+fn answer(req: &Request, header: String, src: &mut dyn Source) -> Response {
     let none = |header| Response { header, lines: vec!["none".into()] };
     match req {
-        Request::Outline { .. } => none(header),
-        Request::BodyAt { .. } => none(header),
-        Request::BodyIn { .. } => none(header),
+        Request::Outline { path, name } => outline(src, header, path, name.as_deref()),
+        Request::BodyAt { path, line } => body_at(src, header, path, *line),
+        Request::BodyIn { path, name } => body_in(src, header, path, name),
         Request::Body { .. } => none(header),
         Request::Defs { .. } => none(header),
         Request::Refs { .. } => none(header),
@@ -170,15 +171,147 @@ fn answer(req: &Request, header: String, _src: &mut dyn Source) -> Response {
     }
 }
 
+/// Text and symbols of one file, or the one answer line saying why not.
+fn file_checks(src: &mut dyn Source, path: &str) -> Result<(Arc<str>, Arc<FileSymbols>), String> {
+    let Some(text) = src.text(path) else { return Err(format!("no such file: {path}")) };
+    let Some(file) = src.file(path) else { return Err(format!("not indexable: {path}")) };
+    Ok((text, file))
+}
+
+fn failed(header: String, msg: String) -> Response {
+    Response { header, lines: vec![msg] }
+}
+
+/// Whether `symbols[i]` answers to NAME segments: the last equals its name, the earlier ones
+/// appear in order among the names of its enclosing chain.
+fn name_matches(symbols: &[Symbol], i: usize, segs: &[&str]) -> bool {
+    let sym = &symbols[i];
+    let Some((last, chain)) = segs.split_last() else { return false };
+    if *last != &*sym.name {
+        return false;
+    }
+    let mut names = enclosing(symbols, sym.start_line).into_iter().filter(|e| e.depth < sym.depth).map(|e| &*e.name);
+    chain.iter().all(|seg| names.any(|n| n == *seg))
+}
+
+/// Indexes of the symbols NAME names, in document order.
+fn matches_in(symbols: &[Symbol], name: &str) -> Vec<usize> {
+    let segs = segments(name);
+    (0..symbols.len()).filter(|&i| name_matches(symbols, i, &segs)).collect()
+}
+
+/// The 0-based first line of a definition with its doc and attribute lines, and its rendered
+/// lines (`LINE<TAB>TEXT`, 1-based), cut at [`BODY_MAX_LINES`].
+fn body_lines(text: &str, sym: &Symbol) -> (usize, Vec<String>) {
+    let lines = Lines::new(text);
+    let mut first = sym.start_line;
+    while first > 0 {
+        let t = lines.get(first - 1).unwrap_or("").trim();
+        if !t.is_empty() && ["//", "/*", "*", "#", "@"].iter().any(|p| t.starts_with(p)) {
+            first -= 1;
+        } else {
+            break;
+        }
+    }
+    let total = sym.end_line + 1 - first;
+    let mut out: Vec<String> =
+        (first..=sym.end_line).take(BODY_MAX_LINES).map(|i| format!("{}\t{}", i + 1, lines.get(i).unwrap_or(""))).collect();
+    if total > BODY_MAX_LINES {
+        out.push(format!("… {} more lines", total - BODY_MAX_LINES));
+    }
+    (first, out)
+}
+
+/// The text of the line holding the symbol's name, trimmed, cut at 120 chars.
+fn signature(lines: &Lines, sym: &Symbol) -> String {
+    cut(lines.get(sym.line).unwrap_or("").trim(), 120).to_string()
+}
+
+fn body_of(text: &str, path: &str, sym: &Symbol, header: String) -> Response {
+    let (first, lines) = body_lines(text, sym);
+    Response { header: format!("{header}  {path}:{}", range(first, sym.end_line)), lines }
+}
+
+fn body_at(src: &mut dyn Source, header: String, path: &str, line: usize) -> Response {
+    let (text, file) = match file_checks(src, path) {
+        Ok(f) => f,
+        Err(msg) => return failed(header, msg),
+    };
+    match line.checked_sub(1).and_then(|l| enclosing(&file.symbols, l).last().copied()) {
+        Some(sym) => body_of(&text, path, sym, header),
+        None => failed(header, "none".into()),
+    }
+}
+
+fn body_in(src: &mut dyn Source, header: String, path: &str, name: &str) -> Response {
+    let (text, file) = match file_checks(src, path) {
+        Ok(f) => f,
+        Err(msg) => return failed(header, msg),
+    };
+    match matches_in(&file.symbols, name)[..] {
+        [i] => body_of(&text, path, &file.symbols[i], header),
+        _ => failed(header, "none".into()),
+    }
+}
+
+fn outline(src: &mut dyn Source, header: String, path: &str, name: Option<&str>) -> Response {
+    let (text, file) = match file_checks(src, path) {
+        Ok(f) => f,
+        Err(msg) => return failed(header, msg),
+    };
+    let symbols = &file.symbols;
+    let lines = Lines::new(&text);
+    let set: Vec<usize> = match name {
+        None => (0..symbols.len()).collect(),
+        Some(n) => {
+            let mut set = Vec::new();
+            for i in matches_in(symbols, n) {
+                let m = &symbols[i];
+                set.push(i);
+                for (j, s) in symbols.iter().enumerate().skip(i + 1) {
+                    if s.start_line >= m.start_line && s.end_line <= m.end_line && s.depth > m.depth {
+                        set.push(j);
+                    } else {
+                        break;
+                    }
+                }
+            }
+            set
+        }
+    };
+    let header = format!("{header} ({} lines, {} symbols)", lines.len(), set.len());
+    if set.is_empty() {
+        return failed(header, "none".into());
+    }
+    let row = |&i: &usize| {
+        let s = &symbols[i];
+        format!("{:<8} {}{}", range(s.start_line, s.end_line), "  ".repeat(s.depth), signature(&lines, s))
+    };
+    if set.len() <= OUTLINE_MAX_ROWS {
+        return Response { header, lines: set.iter().map(row).collect() };
+    }
+    let min = set.iter().map(|&i| symbols[i].depth).min().unwrap_or(0);
+    let fits = |d: usize| set.iter().filter(|&&i| symbols[i].depth <= d).count() <= OUTLINE_MAX_ROWS;
+    if !fits(min) {
+        let mut out: Vec<String> = set.iter().take(OUTLINE_MAX_ROWS).map(row).collect();
+        out.push(format!("… {} more", set.len() - OUTLINE_MAX_ROWS));
+        return Response { header, lines: out };
+    }
+    let max = set.iter().map(|&i| symbols[i].depth).max().unwrap_or(0);
+    let d = (min..=max).rev().find(|&d| fits(d)).unwrap_or(min);
+    let shown: Vec<usize> = set.iter().copied().filter(|&i| symbols[i].depth <= d).collect();
+    let mut out: Vec<String> = shown.iter().map(row).collect();
+    out.push(format!("… depth > {d} hidden ({} symbols); outline {path} NAME shows one subtree", set.len() - shown.len()));
+    Response { header, lines: out }
+}
+
 /// The lines of a text, broken at `\n`, `\r\n` and a lone `\r` (as ropey does, so the
 /// numbers agree with `Symbol` lines).
-#[allow(dead_code)]
 struct Lines<'a> {
     text: &'a str,
     starts: Vec<usize>,
 }
 
-#[allow(dead_code)]
 impl<'a> Lines<'a> {
     fn new(text: &'a str) -> Self {
         let b = text.as_bytes();
@@ -210,13 +343,11 @@ impl<'a> Lines<'a> {
 }
 
 /// 1-based line range of 0-based lines: `a` when equal, else `a-b`.
-#[allow(dead_code)]
 fn range(start0: usize, end0: usize) -> String {
     if start0 == end0 { (start0 + 1).to_string() } else { format!("{}-{}", start0 + 1, end0 + 1) }
 }
 
 /// `s` cut to at most `max` chars.
-#[allow(dead_code)]
 fn cut(s: &str, max: usize) -> &str {
     match s.char_indices().nth(max) {
         Some((i, _)) => &s[..i],
@@ -225,7 +356,6 @@ fn cut(s: &str, max: usize) -> &str {
 }
 
 /// A NAME split on `::`, then each piece on `.`; empty segments dropped.
-#[allow(dead_code)]
 fn segments(name: &str) -> Vec<&str> {
     name.split("::").flat_map(|p| p.split('.')).filter(|s| !s.is_empty()).collect()
 }
@@ -449,5 +579,151 @@ mod tests {
     fn section_usage_errors() {
         assert_eq!(section("zap", &mut mem(&[])), Err(s("unknown verb: zap")));
         assert_eq!(section(" ", &mut mem(&[])), Err(s("empty request")));
+    }
+
+    fn row(range: &str, depth: usize, sig: &str) -> String {
+        format!("{:<8} {}{}", range, "  ".repeat(depth), sig)
+    }
+
+    fn ask(line: &str, files: &[(&str, &str)]) -> String {
+        section(line, &mut mem(files)).unwrap()
+    }
+
+    const NEST: &str =
+        "struct S;\nimpl S {\n    fn a(&self) {}\n    fn b(&self) {\n    }\n}\nmod m {\n    pub fn inner() {}\n}\nconst X: u32 = 1;\n";
+
+    #[cfg(feature = "lang-rust")]
+    #[test]
+    fn outline_nests_with_two_space_indent() {
+        let want = [
+            "# outline a.rs (10 lines, 7 symbols)".to_string(),
+            row("1", 0, "struct S;"),
+            row("2-6", 0, "impl S {"),
+            row("3", 1, "fn a(&self) {}"),
+            row("4-5", 1, "fn b(&self) {"),
+            row("7-9", 0, "mod m {"),
+            row("8", 1, "pub fn inner() {}"),
+            row("10", 0, "const X: u32 = 1;"),
+        ];
+        assert_eq!(ask("outline a.rs", &[("a.rs", NEST)]), want.join("\n") + "\n");
+    }
+
+    #[cfg(feature = "lang-rust")]
+    #[test]
+    fn outline_name_shows_one_subtree() {
+        let want = ["# outline a.rs m (10 lines, 2 symbols)".to_string(), row("7-9", 0, "mod m {"), row("8", 1, "pub fn inner() {}")];
+        assert_eq!(ask("outline a.rs m", &[("a.rs", NEST)]), want.join("\n") + "\n");
+        assert!(ask("outline a.rs S", &[("a.rs", NEST)]).contains("2-6"));
+        assert_eq!(ask("outline a.rs nope", &[("a.rs", NEST)]), "# outline a.rs nope (10 lines, 0 symbols)\nnone\n");
+    }
+
+    #[cfg(feature = "lang-rust")]
+    #[test]
+    fn outline_of_empty_symbols_is_none() {
+        assert_eq!(ask("outline a.rs", &[("a.rs", "// nothing\n")]), "# outline a.rs (1 lines, 0 symbols)\nnone\n");
+    }
+
+    #[cfg(feature = "lang-rust")]
+    #[test]
+    fn outline_over_cap_hides_deeper_levels() {
+        let mut t = String::from("impl T {\n");
+        for i in 0..400 {
+            t.push_str(&format!("    fn m{i}(&self) {{}}\n"));
+        }
+        t.push_str("}\n");
+        let out = ask("outline a.rs", &[("a.rs", &t)]);
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(lines[0], "# outline a.rs (402 lines, 401 symbols)");
+        assert_eq!(lines.len(), 3);
+        assert_eq!(lines[1], row("1-402", 0, "impl T {"));
+        assert_eq!(lines[2], "… depth > 0 hidden (400 symbols); outline a.rs NAME shows one subtree");
+    }
+
+    #[cfg(feature = "lang-rust")]
+    #[test]
+    fn outline_depth_zero_over_cap_cuts_rows() {
+        let mut t = String::new();
+        for i in 0..401 {
+            t.push_str(&format!("fn f{i}() {{}}\n"));
+        }
+        let out = ask("outline a.rs", &[("a.rs", &t)]);
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(lines.len(), 1 + 400 + 1);
+        assert_eq!(lines[1], row("1", 0, "fn f0() {}"));
+        assert_eq!(lines[400], row("400", 0, "fn f399() {}"));
+        assert_eq!(lines[401], "… 1 more");
+    }
+
+    #[cfg(feature = "lang-rust")]
+    #[test]
+    fn body_text_is_byte_exact_with_tabs() {
+        let src = "fn f() {\n\tlet x = 1; \n}\n";
+        assert_eq!(ask("body a.rs f", &[("a.rs", src)]), "# body a.rs f  a.rs:1-3\n1\tfn f() {\n2\t\tlet x = 1; \n3\t}\n");
+    }
+
+    #[cfg(feature = "lang-rust")]
+    #[test]
+    fn body_includes_doc_and_attribute_lines() {
+        let src = "fn before() {}\n\n/// doc\n#[inline]\nfn f() {}\n";
+        assert_eq!(ask("body a.rs f", &[("a.rs", src)]), "# body a.rs f  a.rs:3-5\n3\t/// doc\n4\t#[inline]\n5\tfn f() {}\n");
+        // the blank line stops the walk
+        assert!(!ask("body a.rs f", &[("a.rs", src)]).contains("before"));
+    }
+
+    #[cfg(feature = "lang-rust")]
+    #[test]
+    fn body_at_line_picks_innermost() {
+        let files = [("a.rs", NEST)];
+        assert_eq!(ask("body a.rs:3", &files), "# body a.rs:3  a.rs:3\n3\t    fn a(&self) {}\n");
+        assert_eq!(ask("body a.rs:5", &files), "# body a.rs:5  a.rs:4-5\n4\t    fn b(&self) {\n5\t    }\n");
+        assert_eq!(ask("body a.rs:0", &files), "# body a.rs:0\nnone\n");
+        let out = "// c\nfn f() {}\n\n\nlet z = 1;\n";
+        assert_eq!(ask("body a.rs:4", &[("a.rs", out)]), "# body a.rs:4\nnone\n");
+    }
+
+    #[cfg(feature = "lang-rust")]
+    #[test]
+    fn body_over_cap_ends_with_more_lines() {
+        let mut t = String::from("fn big() {\n");
+        for i in 0..448 {
+            t.push_str(&format!("    let v{i} = {i};\n"));
+        }
+        t.push_str("}\n");
+        let total = 450;
+        let out = ask("body a.rs big", &[("a.rs", &t)]);
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(lines[0], format!("# body a.rs big  a.rs:1-{total}"));
+        assert_eq!(lines.len(), 1 + 400 + 1);
+        assert_eq!(lines[400], "400\t    let v398 = 398;");
+        assert_eq!(lines[401], format!("… {} more lines", total - 400));
+    }
+
+    #[cfg(feature = "lang-rust")]
+    #[test]
+    fn body_name_chains() {
+        let src = "mod m {\n    struct Type;\n    impl Type {\n        fn method() {}\n    }\n}\n";
+        let files = [("a.rs", src)];
+        for name in ["Type::method", "Type.method", "m::Type::method", "m::method", "method"] {
+            let out = ask(&format!("body a.rs {name}"), &files);
+            assert_eq!(out, format!("# body a.rs {name}  a.rs:4\n4\t        fn method() {{}}\n"), "{name}");
+        }
+        assert_eq!(ask("body a.rs Nope::method", &files), "# body a.rs Nope::method\nnone\n");
+        assert_eq!(ask("body a.rs method::Type", &files), "# body a.rs method::Type\nnone\n");
+        assert_eq!(ask("body a.rs ::", &files), "# body a.rs ::\nnone\n");
+    }
+
+    #[cfg(feature = "lang-rust")]
+    #[test]
+    fn body_name_with_several_matches_stays_none() {
+        let src = "fn f() {}\nfn f() {}\n";
+        assert_eq!(ask("body a.rs f", &[("a.rs", src)]), "# body a.rs f\nnone\n");
+    }
+
+    #[test]
+    fn missing_and_unindexable_files() {
+        assert_eq!(ask("outline x.rs", &[]), "# outline x.rs\nno such file: x.rs\n");
+        assert_eq!(ask("body x.rs f", &[]), "# body x.rs f\nno such file: x.rs\n");
+        assert_eq!(ask("outline a.txt", &[("a.txt", "hello\n")]), "# outline a.txt\nnot indexable: a.txt\n");
+        assert_eq!(ask("body a.txt:1", &[("a.txt", "hello\n")]), "# body a.txt:1\nnot indexable: a.txt\n");
     }
 }
