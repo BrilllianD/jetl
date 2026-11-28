@@ -15,6 +15,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The symbol index cache is written at most once a minute while jetl runs, and always on quit and when switching projects; before, every index run that changed a file rewrote the whole cache file (yman 567).
 
+### Fixed
+
+- Unbinding the last chord under a prefix (`Ctrl+K ...`) frees the prefix key, and a keymap entry under an unknown context such as `[edtior]` is reported instead of ignored silently (yman 519).
+
 ## [0.15.0] - 2026-11-24
 
 ### Changed

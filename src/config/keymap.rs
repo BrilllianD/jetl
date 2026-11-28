@@ -237,6 +237,12 @@ impl Table {
     }
     pub fn unbind(&mut self, chord: &[KeyCombo]) {
         self.bindings.remove(chord);
+        self.prefixes.clear();
+        for c in self.bindings.keys() {
+            for n in 1..c.len() {
+                self.prefixes.insert(c[..n].to_vec());
+            }
+        }
     }
 }
 
@@ -262,6 +268,9 @@ impl Keymap {
 
     /// Bind (or with `"none"` unbind) one entry. The error names the entry.
     pub fn bind_str(&mut self, ctx: &str, keys: &str, id: &str) -> Result<(), String> {
+        if !CONTEXTS.contains(&ctx) {
+            return Err(format!("[{ctx}] {keys:?}: unknown context {ctx:?}"));
+        }
         let chord = parse_chord(keys).map_err(|e| format!("[{ctx}] {keys:?}: {e}"))?;
         let table = self.tables.entry(ctx.to_string()).or_default();
         if id == "none" || id.is_empty() {
@@ -429,8 +438,7 @@ fn ancestors(ctx: &str) -> Vec<&str> {
 
 impl Keymap {
     /// Bindings that hide or are hidden by another one, computed from
-    /// `bindings` only, never from `Table::prefixes`, which may be stale
-    /// after `Table::unbind`. Contexts sorted by name, chords by
+    /// `bindings` only. Contexts sorted by name, chords by
     /// `(len, text)`; per chord its `Shadows` (nearest ancestor first), then
     /// its `Prefix` entries.
     pub fn conflicts(&self) -> Vec<Conflict> {
@@ -491,6 +499,39 @@ pub fn chord_key(chord: &[KeyCombo]) -> String {
         .collect::<Vec<_>>()
         .join(" ")
 }
+
+/// Every context name a keymap table may use: the tables of the default
+/// keymap, `App::contexts`, `PanelId::context`, `Action::contexts` and
+/// `Mode::table`.
+pub const CONTEXTS: &[&str] = &[
+    "global",
+    "dialog",
+    "palette",
+    "editor",
+    "editor.find",
+    "editor.snippet",
+    "editor.snippet_prefix",
+    "editor.merge",
+    "tree",
+    "worktrees",
+    "git",
+    "find",
+    "structure",
+    "event_log",
+    "run",
+    "terminal",
+    "problems",
+    "local_history",
+    "tasks",
+    "todo",
+    "hierarchy",
+    "debug",
+    "debug.active",
+    "debug.suspended",
+    "mode.normal",
+    "mode.insert",
+    "mode.visual",
+];
 
 /// Context order in the generated key reference; other contexts follow
 /// alphabetically.
@@ -643,10 +684,10 @@ mod tests {
             ("tree", "f5", "tree.refresh"),
             ("tree", "f6", "app.about"),
             ("git", "f5", "git.refresh"),
-            ("git.changes", "f5", "git.refresh"),
-            ("mode", "f7", "app.about"),
             ("mode.normal", "f7", "app.quit"),
         ]);
+        km.tables.entry("git.changes".into()).or_default().bind(ch("f5"), a("git.refresh"));
+        km.tables.entry("mode".into()).or_default().bind(ch("f7"), a("app.about"));
         let c = |ctx: &str, chord: &str, other_ctx: &str, id: &str, kind| Conflict {
             ctx: ctx.into(),
             chord: ch(chord),
@@ -871,6 +912,50 @@ mod tests {
         let key = crossterm::event::KeyEvent::new(KeyCode::Char('q'), KeyModifiers::CONTROL);
         let r = d.dispatch(key, &["editor", "global"], None, &km);
         assert!(matches!(r, crate::dispatch::Dispatch::Unmapped(_)));
+    }
+
+    #[test]
+    fn unbinding_the_last_long_chord_drops_its_prefix() {
+        let mut km = default_keymap();
+        km.merge_toml("[editor]\n\"ctrl-k ctrl-x\" = \"app.quit\"\n").unwrap();
+        km.merge_toml("[editor]\n\"ctrl-k ctrl-x\" = \"none\"\n[global]\n\"ctrl-k\" = \"none\"\n").unwrap();
+        let ck = parse_chord("ctrl-k").unwrap();
+        assert!(!km.table("editor").unwrap().prefixes.contains(&ck));
+        let mut d = crate::dispatch::Dispatcher::new(false);
+        let key = crossterm::event::KeyEvent::new(KeyCode::Char('k'), KeyModifiers::CONTROL);
+        let r = d.dispatch(key, &["editor", "global"], None, &km);
+        assert!(matches!(r, crate::dispatch::Dispatch::Unmapped(_)));
+    }
+
+    #[test]
+    fn unknown_context_is_rejected() {
+        let text = FileText::Text("[edtior]\n\"f2\" = \"app.about\"\n".into());
+        let (km, errors) = Keymap::from_file_text(&text, Path::new("/cfg/keymap.toml")).unwrap();
+        assert_eq!(errors, vec!["/cfg/keymap.toml: [edtior] \"f2\": unknown context \"edtior\" (entry ignored)".to_string()]);
+        assert!(km.table("edtior").is_none());
+        let mut km = Keymap::default();
+        assert!(km.bind_str("edtior", "f2", "none").is_err());
+        assert!(km.table("edtior").is_none());
+    }
+
+    #[test]
+    fn contexts_cover_every_known_context() {
+        use crate::dispatch::Mode;
+        let known = |c: &str| CONTEXTS.contains(&c);
+        for ctx in default_keymap().tables.keys() {
+            assert!(known(ctx), "default keymap table {ctx}");
+        }
+        for ctx in DOC_CONTEXTS {
+            assert!(known(ctx), "DOC_CONTEXTS {ctx}");
+        }
+        for r in crate::actions::REGISTRY.iter() {
+            for ctx in r.action.contexts() {
+                assert!(known(ctx), "action {ctx}");
+            }
+        }
+        for m in [Mode::Insert, Mode::Normal, Mode::Visual] {
+            assert!(known(m.table()), "mode {}", m.table());
+        }
     }
 
     #[test]

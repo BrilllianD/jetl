@@ -495,15 +495,15 @@ mod tests {
 
     #[test]
     fn keymap_bind_nested_context() {
-        let out = apply_keymap_edits("", &[bind("git.changes", "f5", "app.about")]).unwrap();
+        let out = apply_keymap_edits("", &[bind("debug.active", "f5", "app.about")]).unwrap();
         let mut km = Keymap::default();
         assert!(km.merge_toml(&out).unwrap().is_empty());
-        assert_eq!(km.table("git.changes").unwrap().bindings.get(&ch("f5")), crate::actions::Action::from_id("app.about").as_ref());
-        assert!(!out.lines().any(|l| l == "[git]"), "{out}");
-        let out = apply_keymap_edits("[git.changes]\n\"f5\" = \"app.about\"\n", &[bind("global", "ctrl-alt-y", "app.quit")]).unwrap();
+        assert_eq!(km.table("debug.active").unwrap().bindings.get(&ch("f5")), crate::actions::Action::from_id("app.about").as_ref());
+        assert!(!out.lines().any(|l| l == "[debug]"), "{out}");
+        let out = apply_keymap_edits("[debug.active]\n\"f5\" = \"app.about\"\n", &[bind("global", "ctrl-alt-y", "app.quit")]).unwrap();
         let mut km = Keymap::default();
         km.merge_toml(&out).unwrap();
-        assert!(km.table("git.changes").unwrap().bindings.contains_key(&ch("f5")));
+        assert!(km.table("debug.active").unwrap().bindings.contains_key(&ch("f5")));
         assert!(km.table("global").unwrap().bindings.contains_key(&ch("ctrl-alt-y")));
     }
 
@@ -533,9 +533,9 @@ mod tests {
         let input = "[global]\n# about\n\"f2\" = \"app.about\"   # keep me\n\"f3\" = \"app.quit\"\n";
         let out = apply_keymap_edits(input, &[unbind("global", "f2"), bind("global", "f4", "app.about")]).unwrap();
         assert_eq!(out, "[global]\n# about\nF4 = \"app.about\"   # keep me\n\"f3\" = \"app.quit\"\n");
-        let input = "[git.changes]\n\"f5\" = \"app.about\" # x\n\"f6\" = \"app.quit\"\n";
-        let out = apply_keymap_edits(input, &[unbind("git.changes", "f5"), bind("git.changes", "f7", "app.about")]).unwrap();
-        assert_eq!(out, "[git.changes]\nF7 = \"app.about\" # x\n\"f6\" = \"app.quit\"\n");
+        let input = "[debug.active]\n\"f5\" = \"app.about\" # x\n\"f6\" = \"app.quit\"\n";
+        let out = apply_keymap_edits(input, &[unbind("debug.active", "f5"), bind("debug.active", "f7", "app.about")]).unwrap();
+        assert_eq!(out, "[debug.active]\nF7 = \"app.about\" # x\n\"f6\" = \"app.quit\"\n");
     }
 
     #[test]
