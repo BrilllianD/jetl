@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Unbinding the last chord under a prefix (`Ctrl+K ...`) frees the prefix key, and a keymap entry under an unknown context such as `[edtior]` is reported instead of ignored silently (yman 519).
+- `config.toml` unknown keys, unknown sections and out-of-range integer settings are named in the startup and reload messages, and integer settings are clamped to their catalog bounds (yman 519).
 
 ## [0.15.0] - 2026-11-24
 

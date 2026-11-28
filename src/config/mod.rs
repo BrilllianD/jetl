@@ -441,13 +441,65 @@ impl Config {
     /// a message for a startup notification.
     pub fn load(paths: &Paths) -> (Self, Option<String>) {
         let file = paths.config_file();
-        match Self::from_file_text(&FileText::read(&file), &file) {
-            Ok(cfg) => (cfg, None),
+        let text = FileText::read(&file);
+        let mut parts = Vec::new();
+        let cfg = match Self::from_file_text(&text, &file) {
+            Ok(cfg) => cfg,
             Err(e) => {
                 tracing::error!("{e}; using defaults");
-                (Config::default(), Some(format!("{e}; using defaults")))
+                parts.push(format!("{e}; using defaults"));
+                Config::default()
+            }
+        };
+        for w in Self::file_warnings(&text, &file) {
+            tracing::warn!("{w}");
+            parts.push(w);
+        }
+        (cfg, (!parts.is_empty()).then(|| parts.join("; ")))
+    }
+
+    /// [`Config::warnings`] of `text`, each prefixed with `file`; none when
+    /// the file is missing or unreadable.
+    pub fn file_warnings(text: &FileText, file: &Path) -> Vec<String> {
+        match text {
+            FileText::Text(t) => Self::warnings(t).into_iter().map(|w| format!("{}: {w}", file.display())).collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// What `parse` ignores or changes silently, in file order: unknown
+    /// keys and sections, and integer settings outside their bounds.
+    /// `[format]` holds free-form commands and is only checked for its two
+    /// known keys. Text that is not valid TOML gives none (`parse` reports it).
+    pub fn warnings(text: &str) -> Vec<String> {
+        let Ok(doc) = text.parse::<toml_edit::DocumentMut>() else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for (section, item) in doc.iter() {
+            let Some(table) = item.as_table_like() else {
+                out.push(format!("unknown key \"{section}\" (ignored)"));
+                continue;
+            };
+            let prefix = format!("{section}.");
+            if !reload::KEYS.iter().any(|(k, _)| k.starts_with(&prefix)) {
+                out.push(format!("unknown section [{section}] (ignored)"));
+                continue;
+            }
+            for (key, sub) in table.iter() {
+                let full = format!("{section}.{key}");
+                if reload::KEYS.iter().any(|(k, _)| *k == full) {
+                    if let Some(v) = sub.as_integer()
+                        && let Some((min, max, c)) = clamp_int(&full, v)
+                    {
+                        out.push(format!("{full} = {v} is outside {min}..={max}; using {c}"));
+                    }
+                } else if section != "format" {
+                    out.push(format!("unknown key \"{full}\" (ignored)"));
+                }
             }
         }
+        out
     }
 
     /// The config `text` (read from `file`) holds: the defaults when the
@@ -462,8 +514,31 @@ impl Config {
     }
 
     pub fn parse(text: &str) -> Result<Self, toml::de::Error> {
-        toml::from_str::<Config>(text)
+        let cfg = toml::from_str::<Config>(text)?;
+        let mut raw: toml::Table = toml::from_str(text)?;
+        let mut changed = false;
+        for (section, value) in raw.iter_mut() {
+            let toml::Value::Table(t) = value else { continue };
+            for (key, v) in t.iter_mut() {
+                if let toml::Value::Integer(i) = v
+                    && let Some((_, _, c)) = clamp_int(&format!("{section}.{key}"), *i)
+                {
+                    *i = c;
+                    changed = true;
+                }
+            }
+        }
+        if changed { toml::Value::Table(raw).try_into::<Config>() } else { Ok(cfg) }
     }
+}
+
+/// `(min, max, clamped)` for an integer setting `key` whose value `v` is
+/// outside its catalog bounds; `None` when in range or not an integer setting.
+fn clamp_int(key: &str, v: i64) -> Option<(i64, i64, i64)> {
+    let catalog::Kind::Int { min, max } = catalog::setting(key)?.kind else {
+        return None;
+    };
+    (v < min || v > max).then(|| (min, max, v.clamp(min, max)))
 }
 
 #[cfg(test)]
@@ -483,6 +558,30 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn int_settings_are_clamped() {
+        assert_eq!(Config::parse("[editor]\ntab_width = 0").unwrap().editor.tab_width, 1);
+        assert_eq!(Config::parse("[editor]\ntab_width = 99").unwrap().editor.tab_width, 32);
+        assert_eq!(Config::parse("[ui]\nleft_width = 0").unwrap().ui.left_width, 1);
+        assert_eq!(Config::parse("[editor]\ntab_width = 4").unwrap().editor.tab_width, 4);
+        assert!(Config::parse("[editor]\ntab_width = \"wide\"").is_err());
+    }
+
+    #[test]
+    fn warnings_name_unknown_keys_sections_and_clamps() {
+        let text = "[editor]\ntab_widht = 2\ntab_width = 0\n[edtor]\nx = 1\n[format]\nrust = [\"rustfmt\"]\ntimeout_ms = 5\n[[run.tasks]]\nname = \"a\"\n";
+        assert_eq!(
+            Config::warnings(text),
+            [
+                "unknown key \"editor.tab_widht\" (ignored)",
+                "editor.tab_width = 0 is outside 1..=32; using 1",
+                "unknown section [edtor] (ignored)",
+            ]
+        );
+        assert!(Config::warnings("[editor\n").is_empty());
+        assert!(Config::warnings("").is_empty());
+    }
 
     #[test]
     fn partial_config_keeps_other_defaults() {

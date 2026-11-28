@@ -158,8 +158,9 @@ impl App {
             return None;
         }
         let parsed = Config::from_file_text(&text, &file);
+        let warnings = Config::file_warnings(&text, &file);
         self.config_reload.config_text = text;
-        match parsed {
+        let out = match parsed {
             Ok(new) => {
                 report.reloaded.push("config.toml".into());
                 Some(self.apply_config(new))
@@ -168,7 +169,9 @@ impl App {
                 report.errors.push(format!("{e}; keeping the current settings"));
                 None
             }
-        }
+        };
+        report.errors.extend(warnings);
+        out
     }
 
     /// `keymap.toml`, when its text changed.
@@ -625,6 +628,25 @@ mod tests {
         let count = app.notifications.len();
         reload(&mut app, &[ConfigFile::Config]);
         assert_eq!(app.notifications.len(), count);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn config_reload_warns_about_unknown_keys_and_clamps() {
+        let (mut app, dir) = test_app("reload-warnings");
+        write(&app, "config.toml", &format!("[editor]\ntab_width = 0\ntab_widht = 2\n{NO_LSP}"));
+        let before = app.notifications.len();
+        reload(&mut app, &[ConfigFile::Config]);
+        assert_eq!(app.config.editor.tab_width, 1);
+        let file = app.paths.config_file();
+        let errors: Vec<_> = app.notifications.iter().skip(before).filter(|n| n.level == Level::Error).map(|n| n.text.clone()).collect();
+        assert_eq!(
+            errors,
+            [
+                format!("{}: editor.tab_width = 0 is outside 1..=32; using 1", file.display()),
+                format!("{}: unknown key \"editor.tab_widht\" (ignored)", file.display()),
+            ]
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
