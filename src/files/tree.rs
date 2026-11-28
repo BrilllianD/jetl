@@ -265,10 +265,17 @@ impl ProjectPanel {
     }
 
     /// Select `path` now, or when the next refresh that can contain it lands.
-    pub fn select_when_listed(&mut self, path: &Path) {
-        if !self.select_path(path) {
-            self.pending_select = Some((self.refresh_seq + 1, path.to_path_buf()));
+    /// Returns true in the second case: its folder is queued for the walk and
+    /// the caller asks for a refresh, after this call.
+    pub fn select_when_listed(&mut self, path: &Path) -> bool {
+        if self.select_path(path) {
+            return false;
         }
+        self.pending_select = Some((self.refresh_seq + 1, path.to_path_buf()));
+        if let Some(parent) = path.parent() {
+            self.queue_expand([parent.to_path_buf()]);
+        }
+        true
     }
 
     fn merge_listing(&mut self, mut listing: DirListing, targets: &[PathBuf]) {
@@ -586,26 +593,12 @@ impl ProjectPanel {
         unread
     }
 
-    /// Expand `path` reading its listing on this thread (for `select_path`).
-    fn expand_now(&mut self, path: &Path) {
-        let (sh, si) = (self.show_hidden, self.show_ignored);
-        if let Some(n) = self.node_mut(path) {
-            if !n.is_dir {
-                return;
-            }
-            n.expanded = true;
-            if n.children.is_none() {
-                n.children = Some(read_children(&n.path, sh, si));
-            }
-        }
-        self.reflatten();
-    }
-
     pub fn selected_row(&self) -> Option<&Row> {
         self.rows.get(self.list.selected)
     }
 
-    /// Expand ancestors of `path` and select it.
+    /// Expand ancestors of `path` (reading nothing) and select it when its
+    /// row is listed.
     pub fn select_path(&mut self, path: &Path) -> bool {
         let Ok(rel) = path.strip_prefix(&self.root) else { return false };
         let mut cur = self.root.clone();
@@ -613,7 +606,7 @@ impl ProjectPanel {
         for (i, c) in comps.iter().enumerate() {
             cur.push(c);
             if i + 1 < comps.len() {
-                self.expand_now(&cur.clone());
+                self.set_expanded(&cur.clone(), true);
             }
         }
         if let Some(i) = self.rows.iter().position(|r| r.path == path) {
@@ -974,7 +967,8 @@ mod tests {
         assert!(p.rows.iter().find(|r| r.name == "link").unwrap().is_dir);
         assert!(!p.rows.iter().any(|r| r.name == "dangling" && r.is_dir));
         assert!(!p.rows.iter().any(|r| r.name == "zlink.txt" && r.is_dir));
-        assert!(p.select_path(&root.join("link/two.txt")));
+        assert!(p.select_when_listed(&root.join("link/two.txt")));
+        p.refresh();
         let n = names(&p);
         let i = n.iter().position(|s| s == "link").unwrap();
         assert_eq!(n[i + 1], "  two.txt");
@@ -1010,13 +1004,27 @@ mod tests {
     fn refresh_keeps_expansion_and_selected_path() {
         let root = tmp_tree("keep");
         let mut p = ProjectPanel::new(root.clone(), false, false);
-        p.select_path(&root.join("a/deep/x.txt"));
+        p.select_when_listed(&root.join("a/deep/x.txt"));
+        p.refresh();
         assert_eq!(names(&p), ["a", "  deep", "    x.txt", "  one.txt", "b", "c", "z.txt"]);
         // A new entry sorts in above the selection.
         std::fs::write(root.join("a/deep/w.txt"), "").unwrap();
         p.refresh();
         assert_eq!(names(&p), ["a", "  deep", "    w.txt", "    x.txt", "  one.txt", "b", "c", "z.txt"]);
         assert_eq!(p.selected_row().unwrap().path, root.join("a/deep/x.txt"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn reveal_lists_every_level_in_one_walk() {
+        let root = tmp_tree("reveal");
+        let mut p = ProjectPanel::new(root.clone(), false, false);
+        let x = root.join("a/deep/x.txt");
+        assert!(p.select_when_listed(&x));
+        p.refresh();
+        assert_eq!(names(&p), ["a", "  deep", "    x.txt", "  one.txt", "b", "c", "z.txt"]);
+        assert_eq!(p.selected_row().unwrap().path, x);
+        assert!(!p.select_when_listed(&x), "listed: selected at once");
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -1112,11 +1120,11 @@ mod tests {
         let first = p.begin_refresh().unwrap();
         let first_listing = first.run();
         // Expanded while the walk runs: keeps the children it loaded.
-        p.select_path(&root.join("b/two.txt"));
+        assert!(!p.select_path(&root.join("b/two.txt")), "b is expanded, not read yet");
         assert!(p.begin_refresh().is_none(), "one walk at a time");
         std::fs::write(root.join("b/new.txt"), "").unwrap();
         let second = p.finish_refresh(first.seq, first_listing).expect("the held-back refresh runs next");
-        assert_eq!(names(&p), ["a", "b", "  two.txt", "c", "z.txt"]);
+        assert_eq!(names(&p), ["a", "b", "c", "z.txt"]);
         assert!(p.finish_refresh(second.seq, second.run()).is_none());
         assert_eq!(names(&p), ["a", "b", "  new.txt", "  two.txt", "c", "z.txt"]);
         // An older listing arriving late (its request was presumed lost) is ignored.
@@ -1126,6 +1134,8 @@ mod tests {
         let req = p.begin_refresh().unwrap();
         p.select_path(&root.join("c/three.txt"));
         p.finish_refresh(req.seq, req.run());
+        assert_eq!(names(&p), ["a", "b", "  new.txt", "  two.txt", "c", "z.txt"]);
+        p.refresh();
         assert_eq!(names(&p), ["a", "b", "  new.txt", "  two.txt", "c", "  three.txt", "z.txt"]);
         assert!(p.lists(&root.join("c")) && p.lists(&root) && !p.lists(&root.join("a")));
         let _ = std::fs::remove_dir_all(&root);

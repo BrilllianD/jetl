@@ -1437,8 +1437,10 @@ async fn app_project_tree() {
     for (name, text) in [("src/main.rs", "fn main() {}\n"), ("src/lib.rs", ""), ("Cargo.toml", ""), ("README.md", ""), ("notes.txt", "")] {
         std::fs::write(root.join(name), text).unwrap();
     }
+    let p = root.join("src/main.rs");
+    app.project.select_when_listed(&p);
     load_tree(app);
-    assert!(app.project.select_path(&root.join("src/main.rs")));
+    assert_eq!(app.project.selected_row().map(|r| r.path.clone()), Some(p));
     // A status as the service would send it: `src/main.rs` modified (its
     // folder too), `notes.txt` untracked.
     let entry = |rel: &str, section, status| ChangeEntry { section, status, rel: rel.into(), abs: root.join(rel), old_rel: None };
@@ -1480,8 +1482,10 @@ fn file_icons_fixture(app: &mut App, mode: crate::config::FileIcons) {
     for name in ["src/main.rs", "src/lib.rs", "Cargo.toml", "Makefile", "README.md", "notes.txt"] {
         std::fs::write(root.join(name), "").unwrap();
     }
+    let p = root.join("src/main.rs");
+    app.project.select_when_listed(&p);
     load_tree(app);
-    assert!(app.project.select_path(&root.join("src/main.rs")));
+    assert_eq!(app.project.selected_row().map(|r| r.path.clone()), Some(p));
     super::tests::load(app, "src/main.rs", "");
     super::tests::load(app, "Cargo.toml", "");
     app.config.ui.file_icons = mode;
@@ -3755,8 +3759,10 @@ fn tree_fixture(app: &mut App) {
     for name in ["src/main.rs", "src/lib.rs", "README.md"] {
         std::fs::write(root.join(name), "").unwrap();
     }
+    let p = root.join("src/main.rs");
+    app.project.select_when_listed(&p);
     load_tree(app);
-    assert!(app.project.select_path(&root.join("src/main.rs")));
+    assert_eq!(app.project.selected_row().map(|r| r.path.clone()), Some(p));
     app.focus.set(PanelId::Project);
     draw_app(app, 80, 24);
 }

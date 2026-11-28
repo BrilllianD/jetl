@@ -224,8 +224,8 @@ impl App {
                 // Collapsed folders drop their cache first (so the selection reads them afresh),
                 // the selection goes before the refresh is asked for: its seq is the one it waits for.
                 let listed = self.reload_dirs(path);
-                self.project.select_when_listed(path);
-                if listed {
+                let waits = self.project.select_when_listed(path);
+                if listed || waits {
                     self.refresh_tree();
                 }
                 if !is_dir {
@@ -236,8 +236,8 @@ impl App {
                 // Before the tabs follow: snapshots of the old path queued until now are carried.
                 self.history_renamed(from, to);
                 let listed = self.reload_dirs(from) | self.reload_dirs(to);
-                self.project.select_when_listed(to);
-                if listed {
+                let waits = self.project.select_when_listed(to);
+                if listed || waits {
                     self.refresh_tree();
                 }
                 self.editor.retarget(from, to, &self.theme);

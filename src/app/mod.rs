@@ -1921,8 +1921,10 @@ impl App {
         if p.starts_with(self.paths.scratches_dir()) {
             let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             self.notify(Level::Info, format!("{name} is a scratch file, outside every project (File > Scratch Files…)"));
-        } else if !self.project.select_path(&p) {
+        } else if !p.starts_with(self.project.root()) {
             self.notify(Level::Warn, format!("{} is outside the project", p.display()));
+        } else if self.project.select_when_listed(&p) {
+            self.refresh_tree();
         }
     }
 }
@@ -3330,11 +3332,12 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn create_in_a_collapsed_opened_folder_selects_at_once() {
+    async fn create_in_a_collapsed_opened_folder_selects_when_the_walk_lands() {
         let (mut app, dir) = test_app("tree-collapsed-create");
         let root = app.workspace.root.clone();
         std::fs::create_dir(root.join("src")).unwrap();
         std::fs::write(root.join("src/a.txt"), "").unwrap();
+        app.project.select_when_listed(&root.join("src/a.txt"));
         app.project.refresh();
         assert!(app.project.select_path(&root.join("src/a.txt")));
         app.perform(Action::Tree(TreeAction::Collapse));
@@ -3343,7 +3346,7 @@ pub(crate) mod tests {
         let path = root.join("src/b.txt");
         std::fs::write(&path, "").unwrap();
         app.fs_op_done(crate::files::ops::FsOp::Create { path: path.clone(), is_dir: false, overwrite: false }, false, Ok(()));
-        assert_eq!(app.project.selected_row().map(|r| r.path.clone()), Some(path), "selected without waiting for the walk");
+        tree_until(&mut app, |a| a.project.selected_row().is_some_and(|r| r.path == path)).await;
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -3523,8 +3526,8 @@ pub(crate) mod tests {
         for f in ["alpha.txt", "beta.txt", "src/lib.rs"] {
             std::fs::write(root.join(f), "").unwrap();
         }
+        app.project.select_when_listed(&root.join("src/lib.rs"));
         app.project.refresh();
-        app.project.select_path(&root.join("src/lib.rs"));
         app.focus.set(PanelId::Project);
         let key = |c| KeyEvent::new(c, KeyModifiers::NONE);
         let rows = |app: &App| app.project.row_names();
@@ -3542,6 +3545,53 @@ pub(crate) mod tests {
         assert!(app.focus.is(PanelId::Project), "the first Esc only clears");
         app.handle_key(key(KeyCode::Esc));
         assert!(app.focus.is(PanelId::Editor));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn select_in_project_reveals_after_the_walk() {
+        let (mut app, dir) = test_app("tree-select-in-project");
+        let root = app.workspace.root.clone();
+        std::fs::create_dir_all(root.join("src/deep")).unwrap();
+        let x = root.join("src/deep/x.rs");
+        std::fs::write(root.join("alpha.txt"), "").unwrap();
+        app.project.refresh();
+        load(&mut app, "src/deep/x.rs", "fn x() {}\n");
+        app.perform(Action::Tree(TreeAction::SelectInProject));
+        assert!(app.project.selected_row().is_none_or(|r| r.path != x), "nothing is read on the loop");
+        tree_until(&mut app, |a| a.project.selected_row().is_some_and(|r| r.path == x)).await;
+        assert_eq!(app.project.row_names(), ["src", "deep", "x.rs", "alpha.txt"]);
+        // A file outside the root still warns.
+        let outside = dir.join("outside.rs");
+        std::fs::write(&outside, "").unwrap();
+        let generation = app.workspace.generation;
+        app.handle_msg(AppMsg::FileLoaded {
+            generation,
+            path: outside.clone(),
+            mtime: crate::editor::buffer::file_mtime(&outside),
+            result: Ok(Vec::new()),
+            focus: true,
+            view: None,
+        });
+        app.perform(Action::Tree(TreeAction::SelectInProject));
+        let want = format!("{} is outside the project", outside.display());
+        assert!(app.notifications.iter().any(|n| n.text == want), "{:?}", app.notifications);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn tree_expand_reads_off_the_loop() {
+        let (mut app, dir) = test_app("tree-expand");
+        let root = app.workspace.root.clone();
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join("src/lib.rs"), "").unwrap();
+        std::fs::write(root.join("alpha.txt"), "").unwrap();
+        app.project.refresh();
+        assert!(app.project.select_path(&root.join("src")));
+        app.focus.set(PanelId::Project);
+        app.perform(Action::Tree(TreeAction::Expand));
+        assert_eq!(app.project.row_names(), ["src", "alpha.txt"], "no children yet");
+        tree_until(&mut app, |a| a.project.row_names().iter().any(|n| n.contains("lib.rs"))).await;
         let _ = std::fs::remove_dir_all(&dir);
     }
 
