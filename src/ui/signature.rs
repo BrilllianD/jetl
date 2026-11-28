@@ -62,7 +62,9 @@ impl SignaturePopup {
     pub fn render(&mut self, frame: &mut Frame, area: Rect, anchor: (u16, u16), theme: &Theme) {
         self.rect = Rect::default();
         let (ax, ay) = anchor;
-        let labels: Vec<String> = self.help.signatures.iter().take(MAX_ROWS).map(|s| s.label.replace('\t', " ")).collect();
+        let (active, param) = self.active();
+        let start = (active + 1).saturating_sub(MAX_ROWS);
+        let labels: Vec<String> = self.help.signatures.iter().skip(start).take(MAX_ROWS).map(|s| s.label.replace('\t', " ")).collect();
         let max_w = MAX_WIDTH.min(area.width);
         if max_w < 12 || ay < area.y || ay >= area.bottom() {
             return;
@@ -80,7 +82,6 @@ impl SignaturePopup {
         let x = ax.min(area.right() - w).max(area.x);
         let rect = Rect::new(x, y, w, h);
         self.rect = rect;
-        let (active, param) = self.active();
         frame.render_widget(Clear, rect);
         let bg = Style::default().bg(theme.popup_bg).fg(theme.fg);
         let mut block = Block::default().borders(Borders::ALL).border_style(theme.popup_border).style(bg);
@@ -93,12 +94,12 @@ impl SignaturePopup {
         let buf = frame.buffer_mut();
         for (i, label) in labels.iter().enumerate() {
             let row = inner.y + i as u16;
-            let style = if i == active { bg } else { theme.dim.bg(theme.popup_bg) };
+            let style = if start + i == active { bg } else { theme.dim.bg(theme.popup_bg) };
             buf.set_stringn(inner.x + 1, row, label, room, style);
-            if i != active {
+            if start + i != active {
                 continue;
             }
-            let sig = &self.help.signatures[i];
+            let sig = &self.help.signatures[start + i];
             let range = param.and_then(|p| sig.parameters.as_ref()?.get(p as usize)).and_then(|p| param_range(label, &p.label));
             let Some(range) = range else { continue };
             let mut cell = 0usize;
@@ -168,5 +169,51 @@ mod tests {
         assert_eq!(param_range(l, &ParameterLabel::Simple("b: &str".into())), Some(13..20));
         // The middle of a surrogate pair is no boundary.
         assert_eq!(param_range(l, &ParameterLabel::LabelOffsets([6, 12])), None);
+    }
+
+    fn popup(n: usize, active: u32) -> SignaturePopup {
+        use lsp_types::{ParameterInformation, SignatureInformation};
+        let signatures = (0..n)
+            .map(|i| SignatureInformation {
+                label: format!("fn f{i}(a: u32)"),
+                documentation: None,
+                parameters: Some(vec![ParameterInformation { label: ParameterLabel::Simple("a: u32".into()), documentation: None }]),
+                active_parameter: None,
+            })
+            .collect();
+        let help = SignatureHelp { signatures, active_signature: Some(active), active_parameter: Some(0) };
+        SignaturePopup::new(0, 1, help).unwrap()
+    }
+
+    /// Draw on an 80x20 screen; the popup rows (inside the border) and the buffer.
+    fn drawn(p: &mut SignaturePopup) -> (Vec<String>, ratatui::buffer::Buffer) {
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 20)).unwrap();
+        term.draw(|f| p.render(f, Rect::new(0, 0, 80, 19), (2, 15), &Theme::default())).unwrap();
+        let buf = term.backend().buffer().clone();
+        let r = p.rect;
+        let row = |y: u16| (r.x..r.right()).map(|x| buf[(x, y)].symbol().to_string()).collect::<String>();
+        let rows = (r.y + 1..r.bottom() - 1).map(row).collect();
+        (rows, buf)
+    }
+
+    #[test]
+    fn active_signature_past_the_first_rows_is_drawn() {
+        let mut p = popup(12, 9);
+        let (rows, buf) = drawn(&mut p);
+        assert_eq!(rows.len(), MAX_ROWS);
+        let at = rows.iter().position(|r| r.contains("fn f9(")).expect("active row drawn");
+        assert!(rows.iter().all(|r| !r.contains("fn f0(") && !r.contains("fn f1(")), "{rows:?}");
+        let r = p.rect;
+        let bottom: String = (r.x..r.right()).map(|x| buf[(x, r.bottom() - 1)].symbol().to_string()).collect();
+        assert!(bottom.contains("10/12"), "{bottom:?}");
+        let y = r.y + 1 + at as u16;
+        assert!(buf[(r.x + 2 + 6, y)].modifier.contains(Modifier::BOLD));
+        assert!(!buf[(r.x + 2, y)].modifier.contains(Modifier::BOLD));
+
+        let mut p = popup(12, 0);
+        let (rows, _) = drawn(&mut p);
+        for i in 0..8 {
+            assert!(rows[i].contains(&format!("fn f{i}(")), "{rows:?}");
+        }
     }
 }
