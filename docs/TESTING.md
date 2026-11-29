@@ -72,6 +72,7 @@ and the merge on the loop, not the walk that runs off it.
 | tree expand | 20k-entry directory | 16.04 | 2.42 | `cargo test --release --lib tree_expand_20k_timing -- --ignored --nocapture` |
 | tree session expand_paths | 20k-entry directory | 16.07 | 1.05 | `cargo test --release --lib tree_expand_20k_timing -- --ignored --nocapture` |
 | Watch batch (cargo build; watcher thread, the loop gets the filtered `Changes`) | 20 000 `target/` + 10 `src/` paths | 20431.0 | 31.1 | `cargo test --release --lib watch_cargo_build_batch_timing -- --ignored --nocapture` |
+| Symbol invalidation | 20 010 rels, 20 000-file index | 1199.17 (one run; includes about 590 of one-time language-table init) | 10.10 | `cargo test --release --lib symbols_invalidate_batch_timing -- --ignored --nocapture` |
 
 ## Snapshot tests
 

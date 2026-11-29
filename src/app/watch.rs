@@ -1,7 +1,7 @@
 //! Changes made outside jetl: starting the watcher and acting on its
 //! batches (tree, git state, open buffers).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::App;
 use crate::editor::DiskChange;
@@ -50,7 +50,8 @@ impl App {
         if changes.git || changes.paths.iter().any(|p| p.starts_with(&yman_dir)) {
             self.yman.refresh();
         }
-        if changes.paths.iter().any(|p| p.parent().is_some_and(|d| self.project.lists(d))) {
+        let parents: std::collections::HashSet<&Path> = changes.paths.iter().filter_map(|p| p.parent()).collect();
+        if parents.into_iter().any(|d| self.project.lists(d)) {
             self.refresh_tree();
         }
         self.symbols_changed(&changes.paths);

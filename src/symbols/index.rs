@@ -251,28 +251,44 @@ impl SymbolIndex {
     /// file it does not know appeared (the file index is out of date).
     pub fn invalidate(&mut self, rels: &[String]) -> (bool, bool) {
         let (mut queued, mut unknown) = (false, false);
+        let mut dirs: HashSet<&str> = HashSet::new();
         for rel in rels {
-            let prefix = format!("{rel}/");
-            let mut drop: Vec<String> = self.data.files.keys().filter(|f| f.starts_with(&prefix)).map(|f| f.to_string()).collect();
             if self.knows(rel) {
-                drop.push(rel.clone());
-            } else if indexable(Path::new(rel)) {
-                unknown = true;
-            }
-            for f in drop {
-                let held = self.data.files.contains_key(f.as_str());
-                if held {
-                    Arc::make_mut(&mut self.data.files).remove(f.as_str());
-                }
-                self.dirty |= held;
-                self.queue.insert(f);
+                self.drop_and_queue(rel.clone());
                 queued = true;
+            } else {
+                unknown |= indexable(Path::new(rel));
+                if !rel.is_empty() {
+                    dirs.insert(rel);
+                }
+            }
+        }
+        if !dirs.is_empty() {
+            let under: Vec<String> = self
+                .data
+                .files
+                .keys()
+                .filter(|f| f.match_indices('/').any(|(i, _)| dirs.contains(&f[..i])))
+                .map(|f| f.to_string())
+                .collect();
+            queued |= !under.is_empty();
+            for f in under {
+                self.drop_and_queue(f);
             }
         }
         if queued {
             self.data_changed();
         }
         (queued, unknown)
+    }
+
+    fn drop_and_queue(&mut self, f: String) {
+        let held = self.data.files.contains_key(f.as_str());
+        if held {
+            Arc::make_mut(&mut self.data.files).remove(f.as_str());
+        }
+        self.dirty |= held;
+        self.queue.insert(f);
     }
 
     /// Whether `rel` is indexed or listed for indexing.
@@ -675,6 +691,52 @@ mod tests {
         assert!(idx.defs_of("f").is_empty());
         idx.reset();
         assert!(idx.defs_of("g").is_empty());
+    }
+
+    fn loaded(rels: &[String]) -> SymbolIndex {
+        let mut idx = SymbolIndex::default();
+        let seq = idx.start(PathBuf::from("/nonexistent")).seq;
+        let files = rels
+            .iter()
+            .map(|r| (r.clone(), Some(FileSymbols { mtime: None, size: 0, symbols: vec![], refs: vec![], imports: vec![] })))
+            .collect();
+        assert!(idx.on_batch(seq, SymbolBatch { files, done: true, changed: true }).is_some());
+        idx
+    }
+
+    #[test]
+    #[ignore]
+    fn symbols_invalidate_batch_timing() {
+        let files: Vec<String> = (0..20_000).map(|i| format!("d{:03}/f{i:05}.rs", i % 200)).collect();
+        let mut idx = loaded(&files);
+        assert_eq!(idx.data.files.len(), 20_000);
+        let mut rels: Vec<String> = (0..20_000).map(|i| format!("target/debug/deps/f{i:05}.o")).collect();
+        rels.extend((0..10).map(|i| format!("d{i:03}/f{i:05}.rs")));
+        // The first language lookup builds the language table (about 590 ms once); the app has done it already.
+        indexable(Path::new("warm.rs"));
+        let t = std::time::Instant::now();
+        let got = idx.invalidate(&rels);
+        eprintln!("symbols invalidate 20010 rels: {:.2} ms", t.elapsed().as_secs_f64() * 1000.0);
+        assert_eq!(got, (true, false));
+        assert_eq!(idx.data.files.len(), 19_990);
+        for i in 0..10 {
+            assert!(idx.queue.contains(&format!("d{i:03}/f{i:05}.rs")));
+        }
+    }
+
+    #[test]
+    fn invalidate_drops_files_under_a_changed_directory() {
+        let files: Vec<String> = ["d/a.rs", "d/e/b.rs", "dx/c.rs", "top.rs"].map(String::from).to_vec();
+        let mut idx = loaded(&files);
+        assert_eq!(idx.invalidate(&["d".into()]), (true, false));
+        let mut left: Vec<&str> = idx.data.files.keys().map(|k| &**k).collect();
+        left.sort();
+        assert_eq!(left, ["dx/c.rs", "top.rs"]);
+        assert!(idx.queue.contains("d/a.rs") && idx.queue.contains("d/e/b.rs") && !idx.queue.contains("dx/c.rs"));
+        assert_eq!(idx.invalidate(&["top.rs".into()]), (true, false));
+        assert!(!idx.data.files.contains_key("top.rs"));
+        #[cfg(feature = "lang-rust")]
+        assert_eq!(idx.invalidate(&["new.rs".into()]), (false, true));
     }
 
     #[cfg(feature = "lang-rust")]
