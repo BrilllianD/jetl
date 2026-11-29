@@ -206,6 +206,11 @@ impl ProjectPanel {
         }
         if let Some((m, _)) = &mut self.pending_expand {
             *m = min.max(*m);
+            // A waiting selection goes with the targets: an earlier walk must
+            // not consume it while it skips them.
+            if let Some((s, _)) = &mut self.pending_select {
+                *s = (*m).max(*s);
+            }
         }
         queued
     }
@@ -901,8 +906,8 @@ mod tests {
             visibility.push(main);
             assert_eq!(p.row_names().len(), 20_200);
         }
-        eprintln!("reload_dir 20k: off loop median {:.2} ms", median_ms(reload));
-        eprintln!("visibility 20k: off loop median {:.2} ms", median_ms(visibility));
+        eprintln!("reload_dir 20k: main thread median {:.2} ms", median_ms(reload));
+        eprintln!("visibility 20k: main thread median {:.2} ms", median_ms(visibility));
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -922,8 +927,12 @@ mod tests {
         let big = root.join("big");
         let mut p = ProjectPanel::new(root.clone(), false, false);
         let ms = |t: Instant| t.elapsed().as_secs_f64() * 1000.0;
-        let (mut expand, mut restore) = (Vec::new(), Vec::new());
+        let (mut before, mut expand, mut restore) = (Vec::new(), Vec::new(), Vec::new());
         for _ in 0..5 {
+            // `before`: the read that expand and session restore did on the loop.
+            let t = Instant::now();
+            assert_eq!(read_children(&big, false, false).len(), 20_200);
+            before.push(ms(t));
             p.set_expanded(&big, false);
             p.node_mut(&big).unwrap().children = None;
             let t = Instant::now();
@@ -949,8 +958,28 @@ mod tests {
             restore.push(main);
             assert_eq!(q.row_names().len(), 20_201);
         }
-        eprintln!("after tree expand 20k: off loop median {:.2} ms", median_ms(expand));
-        eprintln!("after tree session expand_paths 20k: off loop median {:.2} ms", median_ms(restore));
+        eprintln!("before tree expand and session expand_paths 20k: main thread median {:.2} ms", median_ms(before));
+        eprintln!("after tree expand 20k: main thread median {:.2} ms", median_ms(expand));
+        eprintln!("after tree session expand_paths 20k: main thread median {:.2} ms", median_ms(restore));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_reveal_queued_during_a_walk_keeps_the_earlier_selection() {
+        let root = tmp_tree("reveal-during-walk");
+        let mut p = ProjectPanel::new(root.clone(), false, false);
+        let target = root.join("a/deep/x.txt");
+        assert!(p.select_when_listed(&target));
+        let first = p.begin_refresh().unwrap();
+        // Another reveal is queued while the first walk runs.
+        assert!(p.expand_paths(&[root.join("b")]));
+        let listing = first.run();
+        let next = p.finish_refresh(first.seq, listing);
+        assert!(next.is_none());
+        let second = p.begin_refresh().unwrap();
+        let listing = second.run();
+        assert!(p.finish_refresh(second.seq, listing).is_none());
+        assert_eq!(p.selected_row().map(|r| r.path.clone()), Some(target));
         let _ = std::fs::remove_dir_all(&root);
     }
 
