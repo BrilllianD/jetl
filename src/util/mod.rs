@@ -3,6 +3,7 @@ pub mod coalesce;
 pub mod format;
 pub mod fs;
 pub mod proc;
+pub mod seq;
 pub mod text;
 
 /// Whether process `pid` is gone, polling `/proc` for up to 10 s (tests):

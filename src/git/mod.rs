@@ -18,12 +18,12 @@ pub mod repo;
 pub mod shelf;
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::Result;
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::event::AppMsg;
+use crate::util::seq::SeqSource;
 pub use model::{
     Blame, BranchInfo, CommitDetails, DiffKey, InProgress, InProgressKind, LogFilter, LogRev, Section, StashEntry, StatusSnapshot,
 };
@@ -454,11 +454,11 @@ pub struct GitService {
     pub generation: u64,
     tx: UnboundedSender<AppMsg>,
     next_id: u64,
-    status_seq: AtomicU64,
+    status_seq: SeqSource,
     /// At most one status walk at a time.
     status: crate::util::coalesce::Coalesce,
-    blob_seq: AtomicU64,
-    blame_seq: AtomicU64,
+    blob_seq: SeqSource,
+    blame_seq: SeqSource,
     /// Running operations (id, label), oldest first.
     pub busy: Vec<(u64, String)>,
     pub tab_width: usize,
@@ -481,10 +481,10 @@ impl GitService {
             generation,
             tx,
             next_id: 1,
-            status_seq: AtomicU64::new(0),
+            status_seq: SeqSource::new(),
             status: Default::default(),
-            blob_seq: AtomicU64::new(0),
-            blame_seq: AtomicU64::new(0),
+            blob_seq: SeqSource::new(),
+            blame_seq: SeqSource::new(),
             busy: Vec::new(),
             tab_width: 4,
             messages_dir: PathBuf::new(),
@@ -543,13 +543,13 @@ impl GitService {
     }
 
     fn spawn_status(&self) {
-        let seq = self.status_seq.fetch_add(1, Ordering::SeqCst) + 1;
+        let seq = self.status_seq.next();
         self.blocking(repo::status, move |generation, result| GitMsg::Status { generation, seq, result });
     }
 
     pub fn load_blob(&self, path: PathBuf, which: BlobWhich, fallback: Option<PathBuf>) {
         let p = path.clone();
-        let seq = self.blob_seq.fetch_add(1, Ordering::SeqCst) + 1;
+        let seq = self.blob_seq.next();
         let (root, generation, tx) = (self.root.clone(), self.generation, self.tx.clone());
         tokio::spawn(async move {
             let text = blob_text_filtered(root, p, which, fallback).await;
@@ -568,7 +568,7 @@ impl GitService {
 
     pub fn load_blame(&self, path: PathBuf, fallback: Option<PathBuf>) {
         let p = path.clone();
-        let seq = self.blame_seq.fetch_add(1, Ordering::SeqCst) + 1;
+        let seq = self.blame_seq.next();
         self.blocking(
             move |root| repo::blame(root, &p, fallback.as_deref()),
             move |generation, result| GitMsg::Blame { generation, seq, path, result },
