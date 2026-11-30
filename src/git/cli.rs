@@ -1,7 +1,7 @@
 //! The `git` command line, for network, branch switching, log/show and
 //! worktree operations, clean work-tree content for diffs, and smudged blobs for the editor gutter. Never prompts: no controlling terminal, ssh in batch
 //! mode, no editor (and no sequence editor of the user's), no `GPG_TTY` (a gpg passphrase prompt cannot target
-//! jetl's terminal), stdin closed; after a timeout its whole process group (hooks, ssh) is ended, SIGTERM then SIGKILL. Git's messages are
+//! jetl's terminal), stdin closed; after a timeout, or when the call is dropped, its whole process group (hooks, ssh) is ended. Git's messages are
 //! in the C locale (`LC_MESSAGES=C`), so they are the English ones jetl
 //! parses; the charset of hooks and helpers stays the user's.
 
@@ -14,11 +14,11 @@ use std::time::{Duration, SystemTime};
 
 use anyhow::{Result, anyhow};
 
+use crate::util::proc::{GroupGuard, end_group, new_session};
+
 use super::model::{CommitDetails, CommitFile, LogCommit, LogFilter, LogRev};
 
 pub const TIMEOUT: Duration = Duration::from_secs(120);
-/// How long git gets to exit after SIGTERM before its group is SIGKILLed.
-const KILL_GRACE: Duration = Duration::from_secs(2);
 
 /// Field separator in `--format` strings.
 pub const SEP: char = '\x1f';
@@ -96,8 +96,7 @@ pub(crate) fn prepare_command(cmd: &mut tokio::process::Command, root: &Path, ar
         .env("GIT_PAGER", "cat")
         .stdin(if piped_stdin { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
+        .stderr(Stdio::piped());
     #[cfg(test)]
     cmd.envs(TEST_GIT_ENV);
     // git's messages are parsed (`CONFLICT`, `has no upstream branch`,
@@ -113,14 +112,7 @@ pub(crate) fn prepare_command(cmd: &mut tokio::process::Command, root: &Path, ar
     }
     // A new session has no controlling terminal, so nothing git or ssh runs
     // can open /dev/tty to prompt over the TUI or wait for an answer.
-    #[cfg(unix)]
-    // SAFETY: setsid is async-signal-safe and touches no memory of the parent.
-    unsafe {
-        cmd.pre_exec(|| {
-            libc::setsid();
-            Ok(())
-        });
-    }
+    new_session(cmd);
 }
 
 /// Environment of every git child under `cargo test`: neither the developer's
@@ -150,6 +142,7 @@ async fn run_command_within(
     use tokio::io::AsyncWriteExt;
     let mut child = cmd.spawn().map_err(|e| anyhow!("cannot run git: {e}"))?;
     let pid = child.id();
+    let mut group = GroupGuard::new(pid);
     let stdin = child.stdin.take();
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
@@ -173,11 +166,15 @@ async fn run_command_within(
     // Bound first: matching on the `.await` would keep `work`'s borrow of `child` alive in the arms.
     let result = tokio::time::timeout(limit, work).await;
     match result {
-        Ok(out) => Ok(out?),
+        Ok(out) => {
+            group.disarm();
+            Ok(out?)
+        }
         Err(_) => {
             if let Some(pid) = pid {
                 end_group(pid, &mut child).await;
             }
+            group.disarm();
             Err(anyhow!("git {} timed out after {} s", args.join(" "), limit.as_secs()))
         }
     }
@@ -190,24 +187,6 @@ async fn read_pipe<R: tokio::io::AsyncRead + Unpin>(pipe: Option<R>) -> std::io:
         pipe.read_to_end(&mut buf).await?;
     }
     Ok(buf)
-}
-
-/// End the process group of a timed-out git child (`setsid` in
-/// [`prepare_command`] makes `pid` the group id): SIGTERM first, because
-/// git's signal handler removes `index.lock` and other lock files (SIGKILL
-/// leaves them), then SIGKILL for whatever ignored it.
-async fn end_group(pid: u32, child: &mut tokio::process::Child) {
-    #[cfg(unix)]
-    if let Ok(group) = libc::pid_t::try_from(pid)
-        && group > 0
-    {
-        // SAFETY: killpg takes plain integers.
-        unsafe {
-            libc::killpg(group, libc::SIGTERM);
-        }
-    }
-    let _ = tokio::time::timeout(KILL_GRACE, child.wait()).await;
-    crate::run::process::kill_group(pid);
 }
 
 /// Locale variables for the git child: the ones to set, and whether to remove
@@ -876,6 +855,37 @@ mod tests {
         let err = run_command_within(cmd, &a, None, Duration::from_secs(3)).await.unwrap_err();
         assert!(err.to_string().contains("timed out after 3 s"), "{err}");
         let (sh, sleep) = (read_pid(&dir.join("sh")), read_pid(&dir.join("sleep")));
+        assert!(crate::util::process_gone(sh).await, "sh {sh} lives on");
+        assert!(crate::util::process_gone(sleep).await, "sleep {sleep} lives on");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn dropped_call_ends_the_whole_process_group() {
+        let dir = std::env::temp_dir().join(format!("jetl-cli-pg-drop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let d = dir.display();
+        let script = format!("!echo $$ > '{d}/sh'; sleep 30 & echo $! > '{d}/sleep'; wait");
+        let a = args(&["-c", &format!("alias.hang={script}"), "hang"]);
+        let mut cmd = tokio::process::Command::from(test_git());
+        prepare_command(&mut cmd, &dir, &a, false);
+        // Boxed, not `tokio::pin!`: dropping a pinned reference would not drop the future.
+        let mut fut = Box::pin(run_command_within(cmd, &a, None, Duration::from_secs(60)));
+        let started = std::time::Instant::now();
+        loop {
+            tokio::select! {
+                _ = &mut fut => panic!("the call completed"),
+                _ = tokio::time::sleep(Duration::from_millis(50)) => {}
+            }
+            if std::fs::read_to_string(dir.join("sleep")).is_ok_and(|s| !s.trim().is_empty()) {
+                break;
+            }
+            assert!(started.elapsed() < Duration::from_secs(10), "the hook never started");
+        }
+        let (sh, sleep) = (read_pid(&dir.join("sh")), read_pid(&dir.join("sleep")));
+        drop(fut);
         assert!(crate::util::process_gone(sh).await, "sh {sh} lives on");
         assert!(crate::util::process_gone(sleep).await, "sleep {sleep} lives on");
         let _ = std::fs::remove_dir_all(&dir);
