@@ -551,7 +551,7 @@ impl Buffer {
         }
         let sel_before = self.view.sels.clone();
         let mut folds = Vec::new();
-        let edits = change_edits(&changes);
+        let edits = change_edits(&changes, self.rope.len_chars());
         let batch = back_to_front(&edits);
         for (i, c) in changes.iter().enumerate() {
             folds.extend(self.apply_change(c, !batch).into_iter().map(|f| (i, f)));
@@ -665,7 +665,8 @@ impl Buffer {
             return false;
         }
         let Some(tx) = self.undo.pop_undo() else { return false };
-        let batch = back_to_front(&change_edits(&tx.changes));
+        let post_len = self.rope.len_chars();
+        let batch = back_to_front(&change_edits(&tx.changes, usize::MAX));
         for (i, c) in tx.changes.iter().enumerate().rev() {
             let inv = c.inverse();
             self.apply_change(&inv, !batch);
@@ -679,7 +680,7 @@ impl Buffer {
             let mut inv_edits = Vec::with_capacity(tx.changes.len());
             for c in tx.changes.iter().rev() {
                 let (old_len, new_len) = (c.old.chars().count(), c.new.chars().count());
-                inv_edits.push((c.at + add - sub, new_len, old_len));
+                inv_edits.push(clamp_edit(c.at + add - sub, new_len, old_len, post_len));
                 add += new_len;
                 sub += old_len;
             }
@@ -704,7 +705,7 @@ impl Buffer {
             return false;
         }
         let Some(tx) = self.undo.pop_redo() else { return false };
-        let edits = change_edits(&tx.changes);
+        let edits = change_edits(&tx.changes, self.rope.len_chars());
         let batch = back_to_front(&edits);
         for c in &tx.changes {
             self.apply_change(c, !batch);
@@ -2146,8 +2147,15 @@ pub fn map_one(p: usize, at: usize, old_n: usize, new_n: usize, stay_at_insert: 
 /// Input of the 10k-change timing tests: 10 000 LF lines of four semantic
 /// tokens each (40 000), ranges in buffer char offsets.
 /// The `(at, old_len, new_len)` of each change, in chars.
-fn change_edits(changes: &[Change]) -> Vec<(usize, usize, usize)> {
-    changes.iter().map(|c| (c.at, c.old.chars().count(), c.new.chars().count())).collect()
+/// Clamped to a rope of `len` chars like [`Buffer::apply_change`] does: only
+/// the highest change of a back-to-front transaction can reach past it.
+fn change_edits(changes: &[Change], len: usize) -> Vec<(usize, usize, usize)> {
+    changes.iter().map(|c| clamp_edit(c.at, c.old.chars().count(), c.new.chars().count(), len)).collect()
+}
+
+fn clamp_edit(at: usize, old_len: usize, new_len: usize, len: usize) -> (usize, usize, usize) {
+    let at = at.min(len);
+    (at, (at + old_len).min(len) - at, new_len)
 }
 
 /// More than one edit, each ending strictly before the previous one starts:
@@ -4074,6 +4082,37 @@ g()
     }
 
     #[test]
+    fn change_past_the_rope_end_maps_like_one_change_at_a_time() {
+        use crate::editor::inlay::Inlay;
+        let text = "abcdefghij";
+        let setup = || {
+            let mut buf = b(text);
+            buf.semantic.set(vec![(7..10, "variable".to_string()), (1..3, "variable".to_string())]);
+            let hints = vec![Inlay::new(10, "h", false, false, true).unwrap(), Inlay::new(4, "g", false, false, false).unwrap()];
+            buf.inlays.set(hints, 0, 0..1);
+            buf
+        };
+        let changes = vec![Change::insert(15, "zz"), Change { at: 4, old: "e".into(), new: "".into() }];
+        let (mut batch, mut each) = (setup(), setup());
+        let same = |a: &Buffer, e: &Buffer, step: &str| {
+            let toks = |buf: &Buffer| buf.semantic.in_range(0..usize::MAX).map(|(r, n)| (r, n.to_string())).collect::<Vec<_>>();
+            assert_eq!(toks(a), toks(e), "tokens after {step}");
+            assert_eq!(a.inlays.all(), e.inlays.all(), "hints after {step}");
+        };
+        batch.apply(changes.clone(), Selection::point(0), TxKind::Other);
+        for c in &changes {
+            each.apply(vec![c.clone()], Selection::point(0), TxKind::Other);
+        }
+        same(&batch, &each, "apply");
+        assert!(batch.undo());
+        assert!(each.undo() && each.undo());
+        same(&batch, &each, "undo");
+        assert!(batch.redo());
+        assert!(each.redo() && each.redo());
+        same(&batch, &each, "redo");
+    }
+
+    #[test]
     fn back_to_front_transactions_map_like_one_change_at_a_time() {
         use crate::editor::inlay::Inlay;
         let mut seed = 99u64;
@@ -4116,7 +4155,7 @@ g()
                     top = at;
                 }
             }
-            let edits = change_edits(&changes);
+            let edits = change_edits(&changes, 60);
             assert_eq!(back_to_front(&edits), case != 0 && edits.len() > 1);
             buf.apply(changes.clone(), Selection::point(0), TxKind::Other);
             for &(a, o, n) in &edits {
