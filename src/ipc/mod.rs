@@ -11,6 +11,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::workspace::fnv1a64;
 
+pub mod server;
+
 pub const PROTOCOL: u32 = 1;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

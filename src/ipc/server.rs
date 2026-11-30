@@ -1,0 +1,270 @@
+//! `jetl --serve`: the per-root daemon. Binds the socket (the bind is the one-per-root lock),
+//! answers [`Ask`] frames from one [`LiveSource`], and removes its socket file on the way out.
+
+use std::io::{BufReader, ErrorKind};
+use std::os::unix::fs::MetadataExt;
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use tokio::net::UnixListener;
+use tokio::sync::Notify;
+
+use super::{Ask, Hello, PROTOCOL, build_id, ensure_dir, read_frame, runtime_dir, socket_path, write_frame};
+use crate::query::cli::{Settings, answer_lines, resolve_root};
+use crate::query::live::LiveSource;
+use crate::query::section;
+
+pub const IDLE_EXIT: Duration = Duration::from_secs(30 * 60);
+
+pub struct ServeOpts {
+    pub root: PathBuf,
+    pub runtime_dir: PathBuf,
+    pub settings: Settings,
+    pub idle: Duration,
+    pub build: String,
+}
+
+/// Binds the socket for `opts.root` and serves until a handshake mismatch asks the daemon to
+/// leave. Returns the exit code: 0, or 1 when another daemon already serves the root.
+pub async fn serve_with(opts: ServeOpts) -> i32 {
+    if let Err(e) = ensure_dir(&opts.runtime_dir) {
+        eprintln!("jetl --serve: {e}");
+        return 1;
+    }
+    let path = socket_path(&opts.runtime_dir, &opts.root);
+    let listener = match UnixListener::bind(&path) {
+        Ok(l) => l,
+        Err(e) if e.kind() == ErrorKind::AddrInUse => match UnixStream::connect(&path) {
+            Ok(_) => {
+                eprintln!("jetl --serve: already running for {}", opts.root.display());
+                return 1;
+            }
+            Err(c) if matches!(c.kind(), ErrorKind::ConnectionRefused | ErrorKind::NotFound) => {
+                let _ = std::fs::remove_file(&path);
+                match UnixListener::bind(&path) {
+                    Ok(l) => l,
+                    Err(e) => {
+                        eprintln!("jetl --serve: {e}");
+                        return 1;
+                    }
+                }
+            }
+            Err(c) => {
+                eprintln!("jetl --serve: {c}");
+                return 1;
+            }
+        },
+        Err(e) => {
+            eprintln!("jetl --serve: {e}");
+            return 1;
+        }
+    };
+    let bound_ino = std::fs::metadata(&path).ok().map(|m| m.ino());
+
+    let cache = opts.settings.cache_dir.as_deref().map(|d| crate::symbols::cache::file(d, &opts.root));
+    let live = Arc::new(Mutex::new(LiveSource::new(opts.root.clone(), opts.settings.show_hidden, opts.settings.show_ignored, cache)));
+    let stop = Arc::new(Notify::new());
+    let build = Arc::new(opts.build);
+
+    loop {
+        tokio::select! {
+            _ = stop.notified() => break,
+            accepted = listener.accept() => {
+                let Ok((stream, _)) = accepted else { continue };
+                let Ok(stream) = stream.into_std() else { continue };
+                if stream.set_nonblocking(false).is_err() {
+                    continue;
+                }
+                let (live, stop, build) = (live.clone(), stop.clone(), build.clone());
+                tokio::task::spawn_blocking(move || handle(stream, &live, &stop, &build));
+            }
+        }
+    }
+
+    drop(listener);
+    if bound_ino.is_some() && std::fs::metadata(&path).ok().map(|m| m.ino()) == bound_ino {
+        let _ = std::fs::remove_file(&path);
+    }
+    0
+}
+
+fn handle(stream: UnixStream, live: &Mutex<LiveSource>, stop: &Notify, build: &str) {
+    let Ok(read_half) = stream.try_clone() else { return };
+    let mut reader = BufReader::new(read_half);
+    let mut writer = stream;
+    let Ok(Some(client)) = read_frame::<Hello>(&mut reader) else { return };
+    let ours = Hello { hello: PROTOCOL, build: build.to_string() };
+    if write_frame(&mut writer, &ours).is_err() {
+        return;
+    }
+    if client != ours {
+        stop.notify_one();
+        return;
+    }
+    while let Ok(Some(ask)) = read_frame::<Ask>(&mut reader) {
+        live.lock().unwrap_or_else(|e| e.into_inner()).begin_request();
+        let reply = answer_lines(&ask.lines, |l| {
+            let mut g = live.lock().unwrap_or_else(|e| e.into_inner());
+            section(l, &mut *g)
+        });
+        if write_frame(&mut writer, &reply).is_err() {
+            return;
+        }
+    }
+}
+
+/// Entry of `jetl --serve [ROOT]`; `args` come after `--serve`.
+pub async fn run(args: &[String]) -> i32 {
+    if args.len() > 1 || args.first().is_some_and(|a| a.starts_with('-')) {
+        eprintln!("jetl --serve: usage: jetl --serve [ROOT]");
+        return 2;
+    }
+    let Some(runtime_dir) = runtime_dir() else {
+        eprintln!("jetl --serve: XDG_RUNTIME_DIR is not set");
+        return 2;
+    };
+    let root = match resolve_root(args.first().map(Path::new)) {
+        Ok(r) => r,
+        Err(m) => {
+            eprintln!("jetl --serve: {m}");
+            return 2;
+        }
+    };
+    serve_with(ServeOpts { root, runtime_dir, settings: Settings::load(), idle: IDLE_EXIT, build: build_id() }).await
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use std::io::BufReader;
+    use std::time::Instant;
+
+    use super::*;
+    use crate::query::cli::{HeadlessSource, Reply};
+
+    pub(crate) fn tmp(what: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("jetl-serve-{what}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::canonicalize(&dir).unwrap()
+    }
+
+    pub(crate) fn opts(root: &Path, rt: &Path, build: &str) -> ServeOpts {
+        ServeOpts {
+            root: root.to_path_buf(),
+            runtime_dir: rt.to_path_buf(),
+            settings: Settings { show_hidden: false, show_ignored: false, cache_dir: None },
+            idle: IDLE_EXIT,
+            build: build.to_string(),
+        }
+    }
+
+    /// Spawns `serve_with` and waits until the socket accepts a connection.
+    pub(crate) async fn start(opts: ServeOpts) -> (tokio::task::JoinHandle<i32>, PathBuf) {
+        let sock = socket_path(&opts.runtime_dir, &opts.root);
+        let handle = tokio::spawn(serve_with(opts));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while UnixStream::connect(&sock).is_err() {
+            assert!(Instant::now() < deadline, "daemon did not come up");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        (handle, sock)
+    }
+
+    /// Blocking client: sends `hello`, reads the daemon's, then one reply per ask.
+    pub(crate) fn exchange(sock: &Path, hello: Hello, asks: &[Vec<String>]) -> (Hello, Vec<Reply>) {
+        let stream = UnixStream::connect(sock).unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut writer = stream;
+        write_frame(&mut writer, &hello).unwrap();
+        let theirs = read_frame::<Hello>(&mut reader).unwrap().unwrap();
+        let mut replies = Vec::new();
+        for lines in asks {
+            write_frame(&mut writer, &Ask { lines: lines.clone() }).unwrap();
+            let Some(r) = read_frame::<Reply>(&mut reader).unwrap() else { break };
+            replies.push(r);
+        }
+        (theirs, replies)
+    }
+
+    fn lines(l: &[&str]) -> Vec<String> {
+        l.iter().map(|s| s.to_string()).collect()
+    }
+
+    fn hello(build: &str) -> Hello {
+        Hello { hello: PROTOCOL, build: build.into() }
+    }
+
+    #[cfg(feature = "lang-rust")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn daemon_answers_like_headless() {
+        let root = tmp("ans");
+        std::fs::write(root.join("a.rs"), "fn alpha() {}\nfn beta() { alpha(); }\n").unwrap();
+        let rt = root.join("rt");
+        let (handle, sock) = start(opts(&root, &rt, "b")).await;
+        let asks = vec![lines(&["outline a.rs", "defs beta"]), lines(&["frobnicate x"])];
+        let (theirs, replies) = {
+            let asks = asks.clone();
+            tokio::task::spawn_blocking(move || exchange(&sock, hello("b"), &asks)).await.unwrap()
+        };
+        assert_eq!(theirs, hello("b"));
+        assert_eq!(replies.len(), 2);
+        for (ask, reply) in asks.iter().zip(&replies) {
+            let mut h = HeadlessSource::new(root.clone(), false, false, None);
+            assert_eq!(*reply, answer_lines(ask, |l| section(l, &mut h)));
+        }
+        assert_eq!(replies[1].code, 2);
+        assert_eq!(replies[1].err, "jetl --query: unknown verb: frobnicate x\n");
+        handle.abort();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn second_daemon_exits_one() {
+        let root = tmp("two");
+        let rt = root.join("rt");
+        let (handle, sock) = start(opts(&root, &rt, "b")).await;
+        assert_eq!(serve_with(opts(&root, &rt, "b")).await, 1);
+        let (theirs, _) = tokio::task::spawn_blocking(move || exchange(&sock, hello("b"), &[])).await.unwrap();
+        assert_eq!(theirs, hello("b"));
+        assert!(!handle.is_finished());
+        handle.abort();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn stale_socket_file_is_rebound() {
+        let root = tmp("stale");
+        let rt = root.join("rt");
+        ensure_dir(&rt).unwrap();
+        let sock = socket_path(&rt, &root);
+        drop(std::os::unix::net::UnixListener::bind(&sock).unwrap());
+        assert!(sock.exists());
+        let (handle, sock) = start(opts(&root, &rt, "b")).await;
+        let (theirs, _) = tokio::task::spawn_blocking(move || exchange(&sock, hello("b"), &[])).await.unwrap();
+        assert_eq!(theirs, hello("b"));
+        handle.abort();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn handshake_mismatch_stops_the_daemon() {
+        let root = tmp("mis");
+        let rt = root.join("rt");
+        for (n, bad) in
+            [Hello { hello: PROTOCOL, build: "other".into() }, Hello { hello: PROTOCOL + 1, build: "b".into() }].into_iter().enumerate()
+        {
+            let sub = rt.join(n.to_string());
+            let (handle, sock) = start(opts(&root, &sub, "b")).await;
+            let probe = sock.clone();
+            let (theirs, replies) = tokio::task::spawn_blocking(move || exchange(&probe, bad, &[])).await.unwrap();
+            assert_eq!(theirs, hello("b"));
+            assert!(replies.is_empty());
+            let code = tokio::time::timeout(Duration::from_secs(5), handle).await.unwrap().unwrap();
+            assert_eq!(code, 0);
+            assert!(!sock.exists());
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
