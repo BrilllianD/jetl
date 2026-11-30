@@ -22,7 +22,8 @@
 //! file and are told apart when reading. Several jetl instances may write
 //! at once: blobs go through a temp file named after the id and the pid,
 //! then a rename (idempotent); an index line is one `write_all` on an
-//! `O_APPEND` file; prune holds `prune.lock` and deletes an unreferenced
+//! `O_APPEND` file, written while holding `prune.lock` (waiting up to
+//! [`APPEND_WAIT`] for it, then unlocked); prune holds `prune.lock` and deletes an unreferenced
 //! blob only once it is older than [`BLOB_GRACE`].
 //!
 //! A blob's id is the git blob sha1 of its raw bytes, whichever way it is
@@ -39,7 +40,9 @@
 //! automatic one of the same run (the run's first one taken less than
 //! [`AUTOSAVE_RUN`] ago) replaces that entry instead of adding one:
 //! [`record`] rewrites the line in place (temp file and rename) while
-//! holding `prune.lock`, or appends when another instance holds it. The
+//! holding `prune.lock`; the replace and every append wait up to
+//! [`APPEND_WAIT`] for the lock and go unlocked after that (an append
+//! only, the replace is skipped). The
 //! replaced entry's blob is collected by the next [`prune`] unless another
 //! entry still names it. The window is measured from the run's first
 //! snapshot (the entry's `since`), so a long editing session still leaves
@@ -99,6 +102,12 @@ pub const LOCK_STALE: Duration = Duration::from_secs(60 * 60);
 /// How long a prune waits before trying a held lock once more: a
 /// [`record`] merging an autosave holds it for a moment.
 const LOCK_RETRY: Duration = Duration::from_millis(50);
+
+/// How long [`record`] waits for `prune.lock` before it appends without it.
+const APPEND_WAIT: Duration = Duration::from_secs(1);
+
+/// How often [`record`] tries a held `prune.lock` while it waits.
+const APPEND_POLL: Duration = Duration::from_millis(10);
 
 /// A rename that carries nothing new and repeats the newest "Renamed from"
 /// marker within this long is an echo of the same move seen twice (the
@@ -454,9 +463,12 @@ pub fn record(
         |p: &Entry| kind.automatic() && p.kind.automatic() && at_ms.saturating_sub(p.run_start()) < AUTOSAVE_RUN.as_millis() as u64;
     // An entry still under the path as given (not yet migrated) is left be.
     let prev = last.filter(|p| p.path == key && (promote || in_run(p)));
-    if let Some(prev) = prev {
+    // Held across the replace or the append, so that no prune rewrites the
+    // index file between our read and our write.
+    let lock = PruneLock::wait(dir, APPEND_WAIT);
+    if let (Some(prev), Some(lock)) = (prev, &lock) {
         entry.since = in_run(prev).then(|| prev.run_start());
-        if replace_last(dir, &index, prev, &entry)? {
+        if replace_last(lock, &index, prev, &entry)? {
             return Ok(Recorded::Replaced(entry));
         }
         entry.since = None;
@@ -465,18 +477,17 @@ pub fn record(
     line.push('\n');
     std::fs::create_dir_all(index_dir(dir))?;
     // One write of one short line on an append-only file: lines of two
-    // instances never interleave.
+    // instances never interleave. Under `prune.lock` when it could be taken.
     std::fs::OpenOptions::new().create(true).append(true).open(&index)?.write_all(line.as_bytes())?;
+    drop(lock);
     Ok(Recorded::Added(entry))
 }
 
 /// Replace `prev`, the last line of its path in index file `index`, by
-/// `entry`, holding `prune.lock` so that no prune rewrites the file
-/// meanwhile; other lines stay as they are. `false`, with nothing written,
-/// when another instance holds the lock or `prev` is no longer the path's
-/// last line.
-fn replace_last(dir: &Path, index: &Path, prev: &Entry, entry: &Entry) -> io::Result<bool> {
-    let Ok(Some(_lock)) = PruneLock::take(dir) else { return Ok(false) };
+/// `entry`; the caller holds `prune.lock` (`_lock`) so that no prune
+/// rewrites the file meanwhile. Other lines stay as they are. `false`, with
+/// nothing written, when `prev` is no longer the path's last line.
+fn replace_last(_lock: &PruneLock, index: &Path, prev: &Entry, entry: &Entry) -> io::Result<bool> {
     let Ok(text) = std::fs::read_to_string(index) else { return Ok(false) };
     let mut lines: Vec<&str> = text.lines().collect();
     let parse = |l: &str| serde_json::from_str::<Entry>(l).ok().filter(|e| e.path == prev.path);
@@ -977,6 +988,20 @@ pub fn read_blob(dir: &Path, id: &str) -> io::Result<Vec<u8>> {
 struct PruneLock(PathBuf);
 
 impl PruneLock {
+    /// [`take`](Self::take) until it succeeds or `within` has passed; `None`
+    /// when the lock stays held or cannot be created.
+    fn wait(dir: &Path, within: Duration) -> Option<Self> {
+        let start = std::time::Instant::now();
+        loop {
+            match Self::take(dir) {
+                Ok(Some(lock)) => return Some(lock),
+                Err(_) => return None,
+                Ok(None) if start.elapsed() >= within => return None,
+                Ok(None) => std::thread::sleep(APPEND_POLL),
+            }
+        }
+    }
+
     fn take(dir: &Path) -> io::Result<Option<Self>> {
         let file = dir.join("prune.lock");
         for _ in 0..2 {
@@ -1854,6 +1879,7 @@ mod tests {
     }
 
     #[test]
+    // The fallback: the lock stays held past `APPEND_WAIT`, so the append goes in unlocked.
     fn an_autosave_appends_while_another_instance_prunes() {
         let dir = temp("autolock");
         auto(&dir, "/p/a.txt", "a", 1);
@@ -1864,6 +1890,26 @@ mod tests {
         // The appended entry starts the run the next autosave joins.
         assert!(matches!(auto(&dir, "/p/a.txt", "c", 3), Recorded::Replaced(_)));
         assert_eq!(runs(&dir, "/p/a.txt").iter().map(|(at, since, _)| (*at, *since)).collect::<Vec<_>>(), [(3, Some(2)), (1, None)]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_append_waits_for_a_running_prune() {
+        let dir = temp("appendwait");
+        rec(&dir, "/p/a.txt", "1", 1);
+        let index = std::fs::read_dir(index_dir(&dir)).unwrap().next().unwrap().unwrap().path();
+        let before = std::fs::read_to_string(&index).unwrap();
+        std::fs::write(dir.join("prune.lock"), "1").unwrap();
+        let worker = {
+            let dir = dir.clone();
+            std::thread::spawn(move || rec(&dir, "/p/a.txt", "2", 2))
+        };
+        std::thread::sleep(Duration::from_millis(200));
+        // The prune renames its rewrite of the text it read before.
+        write_index(&index, &before).unwrap();
+        std::fs::remove_file(dir.join("prune.lock")).unwrap();
+        worker.join().unwrap();
+        assert_eq!(list(&dir, Path::new("/p/a.txt")).len(), 2);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
