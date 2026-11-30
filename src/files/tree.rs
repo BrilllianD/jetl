@@ -204,7 +204,7 @@ impl ProjectPanel {
                 queued = true;
             }
         }
-        if let Some((m, _)) = &mut self.pending_expand {
+        if let (true, Some((m, _))) = (queued, &mut self.pending_expand) {
             *m = min.max(*m);
             // A waiting selection goes with the targets: an earlier walk must
             // not consume it while it skips them.
@@ -979,6 +979,22 @@ mod tests {
         let second = p.begin_refresh().unwrap();
         let listing = second.run();
         assert!(p.finish_refresh(second.seq, listing).is_none());
+        assert_eq!(p.selected_row().map(|r| r.path.clone()), Some(target));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn an_expand_that_queues_nothing_leaves_the_waiting_selection() {
+        let root = tmp_tree("expand-nothing");
+        let mut p = ProjectPanel::new(root.clone(), false, false);
+        let target = root.join("a/new.txt");
+        assert!(p.select_when_listed(&target));
+        let walk = p.begin_refresh().unwrap();
+        std::fs::write(&target, "x").unwrap();
+        // A restore with only the root queues nothing and asks for no refresh.
+        assert!(!p.expand_paths(std::slice::from_ref(&root)));
+        let listing = walk.run();
+        assert!(p.finish_refresh(walk.seq, listing).is_none());
         assert_eq!(p.selected_row().map(|r| r.path.clone()), Some(target));
         let _ = std::fs::remove_dir_all(&root);
     }
