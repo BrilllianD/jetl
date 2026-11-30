@@ -712,6 +712,7 @@ mod tests {
         assert!(!ColorMode::Ansi256.truecolor(Some("truecolor")));
     }
 
+    #[cfg(all(feature = "lang-rust", feature = "lang-ts"))]
     #[test]
     fn format_commands_are_keyed_by_language() {
         let cfg = Config::default().format;

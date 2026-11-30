@@ -597,7 +597,7 @@ A debug block says how a run configuration is debugged. It is
 named after the configuration (`[debug."web tests"]` for a name with a
 space); a block of the same name in the project file replaces the other
 whole. `[debug.<name>]` is the form for `.jetl/run.toml`, `[run.debug.<name>]`
-for `config.toml`; the other form in either file is ignored with a warning. Renaming a configuration in Edit Configurations does not rename its
+for `config.toml`. A `[debug.<name>]` table in `config.toml` is ignored with a warning; a `[run.debug.<name>]` table in `.jetl/run.toml` is ignored without one. Renaming a configuration in Edit Configurations does not rename its
 block. `adapter` names an adapter; unset, it is the first found for
 `language`, which defaults to the active buffer's language. `launch` is a
 table passed to the adapter's `launch` request as it stands, so what it can
