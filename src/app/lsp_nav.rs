@@ -5,7 +5,7 @@
 //! A request is sent after a sync, so the server has the text it refers
 //! to, and carries a [`DocTag`]: its answer is used only while the buffer,
 //! its version and the caret are what they were, and only for the newest
-//! request of its method ([`super::lsp::Inflight`]; a newer one cancels the
+//! request of its purpose ([`super::lsp::Inflight`]; a newer one cancels the
 //! older with `$/cancelRequest`). Locations open in the Locations palette
 //! with a preview of their line (from the open buffer, else read from disk
 //! off the main thread); a single definition is jumped to, and a definition
@@ -41,6 +41,11 @@ use crate::lsp::caps::{
     Caps, DECLARATION, DEFINITION, HOVER, IMPLEMENTATION, PREPARE_CALL_HIERARCHY, PREPARE_TYPE_HIERARCHY, REFERENCES, SIGNATURE_HELP,
     TYPE_DEFINITION, WILL_RENAME_FILES, WORKSPACE_SYMBOL,
 };
+
+/// In-flight slot of Quick Definition: apart from Go to Definition's `DEFINITION`.
+pub(super) const QUICK_DEFINITION_SLOT: &str = "quick definition";
+/// In-flight slot of the completion docs resolve: apart from an accept's `RESOLVE`.
+pub(super) const COMPLETION_DOCS_SLOT: &str = "completion docs";
 
 /// What [`UsagesJob::run`] needs, taken on the main thread (`App::usages_job`): O(1) clones only.
 pub(crate) struct UsagesJob {
@@ -206,8 +211,10 @@ pub struct FallbackUsages {
     pub items: Vec<LocationItem>,
 }
 
-/// The method a tag was sent with.
-fn method_of(tag: &PendingTag) -> &'static str {
+/// The in-flight slot of a tag: the method it was sent with, except for
+/// Quick Definition and completion docs, which have slots of their own so
+/// they do not cancel a Go to Definition or an accept's resolve.
+fn slot_of(tag: &PendingTag) -> &'static str {
     match tag {
         PendingTag::Definition(_) => DEFINITION,
         PendingTag::TypeDefinition(_) => TYPE_DEFINITION,
@@ -215,10 +222,11 @@ fn method_of(tag: &PendingTag) -> &'static str {
         PendingTag::Declaration(_) => DECLARATION,
         PendingTag::References(_) => REFERENCES,
         PendingTag::Hover(_) => HOVER,
-        PendingTag::QuickDefinition(_) => DEFINITION,
+        PendingTag::QuickDefinition(_) => QUICK_DEFINITION_SLOT,
         PendingTag::SignatureHelp(_) => SIGNATURE_HELP,
         PendingTag::Completion(_) => COMPLETION,
-        PendingTag::CompletionResolve(_) | PendingTag::CompletionDocs(_) => RESOLVE,
+        PendingTag::CompletionResolve(_) => RESOLVE,
+        PendingTag::CompletionDocs(_) => COMPLETION_DOCS_SLOT,
         PendingTag::PrepareRename(_) => PREPARE_RENAME,
         PendingTag::Rename(_) => RENAME,
         PendingTag::CodeAction(_) | PendingTag::Refactor(_) | PendingTag::OrganizeImports(_) | PendingTag::RefactorKind(..) => CODE_ACTION,
@@ -239,7 +247,7 @@ fn method_of(tag: &PendingTag) -> &'static str {
         PendingTag::WorkspaceSymbols(_) => WORKSPACE_SYMBOL,
         PendingTag::CallHierarchy(_) => PREPARE_CALL_HIERARCHY,
         PendingTag::TypeHierarchy(_) => PREPARE_TYPE_HIERARCHY,
-        // Never looked up: routed before `method_of`.
+        // Never looked up: routed before `slot_of`.
         PendingTag::HierarchyChildren { .. } => "hierarchy children",
     }
 }
@@ -430,25 +438,27 @@ impl App {
         newest: bool,
     ) -> Result<super::lsp::Inflight, String> {
         let version = self.editor.index_of_id(id).map(|i| self.editor.buffers[i].version).ok_or_else(String::new)?;
+        self.lsp.last_seq += 1;
+        let seq = self.lsp.last_seq;
+        let group = self.editor.focused_group().id;
+        let tag = tag(DocTag { buffer: id, version, pos, seq, group });
+        let slot = slot_of(&tag);
         if newest
-            && let Some(old) = self.lsp.inflight.remove(method)
+            && let Some(old) = self.lsp.inflight.remove(slot)
             && let Some(c) = self.lsp.clients.get(&old.server)
         {
             c.cancel(old.id);
         }
-        self.lsp.last_seq += 1;
-        let seq = self.lsp.last_seq;
         if about_document(method)
             && let Some(p) = params.as_object_mut()
         {
             p.insert("textDocument".into(), json!({"uri": uri}));
         }
-        let group = self.editor.focused_group().id;
         let client = self.lsp.clients.get_mut(&server).expect("checked above");
-        let rid = client.request(method, params, tag(DocTag { buffer: id, version, pos, seq, group }));
+        let rid = client.request(method, params, tag);
         let sent = super::lsp::Inflight { server, id: rid, seq };
         if newest {
-            self.lsp.inflight.insert(method, sent.clone());
+            self.lsp.inflight.insert(slot, sent.clone());
         }
         Ok(sent)
     }
@@ -807,14 +817,14 @@ impl App {
         self.completion_close();
         let Some((id, pos)) = self.caret_position() else { return };
         match self.lsp_doc_request(id, pos, DEFINITION, json!({}), PendingTag::QuickDefinition) {
-            Ok(seq) => self.lsp.nav_seq = seq,
+            Ok(seq) => self.lsp.quick_seq = seq,
             Err(why) if !why.is_empty() => self.lsp_hint(why),
             Err(_) => {}
         }
     }
 
     /// The answer to one of the requests above: dropped unless it is the
-    /// newest of its method and the buffer, its version and the caret are
+    /// newest of its slot and the buffer, its version and the caret are
     /// as they were when it was sent.
     pub(super) fn lsp_response(&mut self, name: &str, tag: PendingTag, result: Result<Value, ResponseError>) {
         if let PendingTag::WillFileOp(seq) = tag {
@@ -857,12 +867,12 @@ impl App {
         if let PendingTag::SemanticTokens(t) = tag {
             return self.semantic_answer(t, result);
         }
-        let method = method_of(&tag);
-        match self.lsp.inflight.get(method) {
+        let slot = slot_of(&tag);
+        match self.lsp.inflight.get(slot) {
             Some(f) if f.seq == t.seq => {
-                self.lsp.inflight.remove(method);
+                self.lsp.inflight.remove(slot);
             }
-            _ => return tracing::debug!("dropping a superseded {method} answer"),
+            _ => return tracing::debug!("dropping a superseded {slot} answer"),
         }
         // Completion checks its answers itself: they stay good while the
         // word at the caret is typed.
@@ -880,7 +890,7 @@ impl App {
             return;
         }
         if !self.doc_tag_current(&t) {
-            return tracing::debug!("dropping a stale {method} answer");
+            return tracing::debug!("dropping a stale {slot} answer");
         }
         if let (PendingTag::CodeAction(t), Err(_)) = (&tag, &result) {
             self.context_main_failed(t.seq);
@@ -1029,7 +1039,7 @@ impl App {
     }
 
     /// `AppMsg::QuickDefinition`: shown unless the root, the newest
-    /// definition request or the caret, version or group changed.
+    /// quick definition request or the caret, version or group changed.
     pub(super) fn quick_definition_loaded(
         &mut self,
         generation: u64,
@@ -1039,7 +1049,8 @@ impl App {
         lang: Option<&'static str>,
     ) {
         if generation != self.workspace.generation
-            || tag.seq != self.lsp.nav_seq
+            // Newest quick definition request only (util::seq::is_newest).
+            || !crate::util::seq::is_newest(tag.seq, self.lsp.quick_seq)
             || self.caret_position() != Some((tag.buffer, tag.pos))
             || self.editor.active_buffer().is_none_or(|b| b.version != tag.version)
             || self.editor.focused_group().id != tag.group
@@ -2192,6 +2203,33 @@ mod tests {
         draw(&mut app, 100, 24);
         answer(&mut app, &mut server, "textDocument/hover", hover("doc")).await;
         assert!(app.hover.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn quick_definition_does_not_cancel_a_running_definition() {
+        let (mut app, dir) = test_app("lsp-quickdef-slot");
+        let mut servers = with_fake_servers(&mut app, caps());
+        let mut server = open_on_server(&mut app, &mut servers, "a.rs", A).await;
+        let a = app.workspace.root.join("a.rs");
+        let b = app.workspace.root.join("b.rs");
+        std::fs::write(&b, B).unwrap();
+        goto(&mut app, 1, 21);
+        act(&mut app, LspAction::GotoDefinition);
+        let def = server.recv("textDocument/definition").await["id"].as_i64().unwrap();
+        act(&mut app, LspAction::QuickDefinition);
+        let quick = server.recv("textDocument/definition").await["id"].as_i64().unwrap();
+        server.respond(quick, loc(&a, range(0, 3, 0, 7)));
+        handle_next(&mut app, is_lsp).await;
+        handle_next(&mut app, |m| matches!(m, AppMsg::QuickDefinition { .. })).await;
+        assert!(app.hover.is_some(), "the quick definition is shown");
+        server.respond(def, json!([loc(&a, range(0, 3, 0, 7)), loc(&b, range(1, 16, 1, 22))]));
+        handle_next(&mut app, is_lsp).await;
+        handle_next(&mut app, |m| matches!(m, AppMsg::Locations { .. })).await;
+        assert_eq!(app.palette.as_ref().expect("the Locations palette").kind, PaletteKind::Locations);
+        let client = app.lsp.clients.get("rust-analyzer").unwrap();
+        let cancels = server.sent_so_far(client).await.iter().filter(|m| m["method"] == "$/cancelRequest").count();
+        assert_eq!(cancels, 0, "no request was cancelled");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -65,8 +65,9 @@ pub struct LspService {
     progress: Vec<(ServerId, String, Progress)>,
     /// What the servers published (`textDocument/publishDiagnostics`).
     pub(crate) diagnostics: DiagnosticStore,
-    /// The request in flight per method (`app/lsp_nav.rs`): only its
-    /// answer is used, and a newer request of the method cancels it.
+    /// The request in flight per purpose (`app/lsp_nav.rs`; the method, or a
+    /// `*_SLOT` const): only its answer is used, and a newer request of the
+    /// purpose cancels it.
     pub(super) inflight: HashMap<&'static str, Inflight>,
     /// The last seq handed to a request (`DocTag::seq`).
     pub(super) last_seq: u64,
@@ -75,6 +76,9 @@ pub struct LspService {
     /// The seq of the newest definition or usages request: the one whose
     /// locations may still open the palette.
     pub(super) nav_seq: u64,
+    /// The seq of the newest Quick Definition request: the one whose popup
+    /// may still show. Apart from `nav_seq`, so it leaves a definition alone.
+    pub(super) quick_seq: u64,
     /// Whether the newest signature help request came from Ctrl+P: only
     /// then an empty answer or a failure is told to the user.
     pub(super) signature_explicit: bool,

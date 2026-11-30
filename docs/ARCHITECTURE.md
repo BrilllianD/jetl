@@ -335,14 +335,14 @@ Four tags, and one rule for popups:
   of the current client for that server name: a restarted or stopped
   server's late messages are dropped; requests carry a `PendingTag` with
   the buffer, its version, the position and a seq: only the newest request
-  of a method is answered (`LspService::inflight`; a newer one cancels it
+  of a purpose is answered (its method; Quick Definition and completion docs have their own slots; `LspService::inflight`; a newer one cancels it
   with `$/cancelRequest`), and only while the buffer, its version and the
   caret are unchanged; completion answers instead while the caret is in
   the word they were asked for, `lsp::completion::Origin`; formatting
   answers match their buffer's format job; document highlight answers (`PendingTag::DocumentHighlight`) match `LspService::doc_highlight`'s seq and the buffer version; inlay hint answers (`PendingTag::InlayHints`)
   match `LspService::inlay`'s seq and the buffer version; semantic token answers (`PendingTag::SemanticTokens`) match `LspService::semantic`'s seq and the buffer version; a command's answer only reports
   errors), `workspace/symbol` answers (only the newest palette query's seq, `LspService::ws_symbols`), `Locations` (only the newest definition or usages
-  request, `LspService::nav_seq`), `RenamePreview` (only for the current root and the Find seq `rename_preview_start` left; a `FindPanel::reset` or a new search drops it), `EditsApplied` (only for the current root; a previous root's renames still reach local history, as FsOpDone). A result is applied when its seq is not
+  request, `LspService::nav_seq`), `QuickDefinition` (only the newest quick definition request, `LspService::quick_seq`), `RenamePreview` (only for the current root and the Find seq `rename_preview_start` left; a `FindPanel::reset` or a new search drops it), `EditsApplied` (only for the current root; a previous root's renames still reach local history, as FsOpDone). A result is applied when its seq is not
   older than the last applied one. Results keyed by what they describe
   need no seq: diffs by `DiffKey` (each diff pane ignores keys it does not
   show), commit details by sha (the Log or Stash tab, whichever has it
@@ -795,7 +795,7 @@ registration; options it needs from `Caps::dynamic`) and a name in
 `lsp_nav::what`, add a `PendingTag` variant carrying what
 the answer must still match (buffer id, `Buffer::version`, a seq; a request
 about the caret uses `DocTag` and `App::lsp_doc_request`, which also cancels
-the method's request in flight; `App::lsp_tagged_request` takes other
+the purpose's request in flight; `App::lsp_tagged_request` takes other
 params, as `completionItem/resolve` does), send with
 `Client::request` once the client is `Running`, and handle the tag in
 `App::lsp_msg` (`App::lsp_response` for `DocTag` requests): deserialize the `Value` there, drop it when the buffer

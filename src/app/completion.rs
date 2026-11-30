@@ -44,7 +44,7 @@ use nucleo_matcher::Matcher;
 use serde_json::{Value, json};
 
 use super::App;
-use super::lsp_nav::{COMPLETION, RESOLVE};
+use super::lsp_nav::{COMPLETION, COMPLETION_DOCS_SLOT, RESOLVE};
 use crate::dispatch::Mode;
 use crate::editor::selection::{Selection, is_word_char};
 use crate::editor::snippet::SnippetSession;
@@ -248,8 +248,8 @@ impl App {
     /// Forget the docs request and cancel its `completionItem/resolve`.
     fn completion_docs_forget(&mut self) {
         if let Some((seq, ..)) = self.lsp.completion.docs.take()
-            && self.lsp.inflight.get(RESOLVE).is_some_and(|f| f.seq == seq)
-            && let Some(old) = self.lsp.inflight.remove(RESOLVE)
+            && self.lsp.inflight.get(COMPLETION_DOCS_SLOT).is_some_and(|f| f.seq == seq)
+            && let Some(old) = self.lsp.inflight.remove(COMPLETION_DOCS_SLOT)
             && let Some(c) = self.lsp.clients.get(&old.server)
         {
             c.cancel(old.id);
