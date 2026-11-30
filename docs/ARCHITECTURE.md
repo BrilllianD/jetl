@@ -422,7 +422,8 @@ trigger (git status, tree refresh, symbol index runs) also go through
 `util::Coalesce`: at most one runs, a request meanwhile runs once after it,
 and a root switch resets it. A long run that reports in batches calls
 `Coalesce::touch` so it is not taken for lost. `GitMsg::OpDone` clears
-its busy id before the generation check, so the spinner never sticks.
+its busy id before the generation check, so the spinner never sticks, and, when
+it failed for a previous root, still reports.
 
 
 The daemon (`jetl --serve`) has no `AppMsg` and no generations. Every index run is
