@@ -1,0 +1,144 @@
+//! Per-root daemon wire contract: one Unix socket per project root under the runtime dir,
+//! line-delimited JSON frames. The client sends a [`Hello`], the daemon answers with its own,
+//! then each [`Ask`] gets one [`crate::query::cli::Reply`].
+
+use std::ffi::OsString;
+use std::io::{self, BufRead, Write};
+use std::path::{Path, PathBuf};
+
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+
+use crate::workspace::fnv1a64;
+
+pub const PROTOCOL: u32 = 1;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Hello {
+    pub hello: u32,
+    pub build: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Ask {
+    pub lines: Vec<String>,
+}
+
+/// Version plus the mtime of the running binary, so a reinstalled binary replaces a daemon.
+pub fn build_id() -> String {
+    let nanos = std::env::current_exe()
+        .ok()
+        .and_then(|p| std::fs::metadata(p).ok())
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_nanos());
+    format!("{} {}", env!("CARGO_PKG_VERSION"), nanos)
+}
+
+/// `$XDG_RUNTIME_DIR/jetl`; `None` when the variable is unset or empty.
+pub fn runtime_dir() -> Option<PathBuf> {
+    runtime_dir_from(std::env::var_os("XDG_RUNTIME_DIR"))
+}
+
+fn runtime_dir_from(var: Option<OsString>) -> Option<PathBuf> {
+    var.filter(|v| !v.is_empty()).map(|v| PathBuf::from(v).join("jetl"))
+}
+
+/// The socket of the daemon for `root` (canonical); same hash as the symbol cache file name.
+pub fn socket_path(runtime_dir: &Path, root: &Path) -> PathBuf {
+    runtime_dir.join(format!("{:016x}.sock", fnv1a64(root.as_os_str().as_encoded_bytes())))
+}
+
+/// Creates the runtime dir and sets it to `0o700`, also when it already existed.
+pub fn ensure_dir(dir: &Path) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::create_dir_all(dir)?;
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+}
+
+pub fn write_frame<T: Serialize>(w: &mut impl Write, msg: &T) -> io::Result<()> {
+    let mut line = serde_json::to_string(msg).map_err(io::Error::other)?;
+    line.push('\n');
+    w.write_all(line.as_bytes())?;
+    w.flush()
+}
+
+/// `Ok(None)` on EOF; `InvalidData` on a line that is not a `T`.
+pub fn read_frame<T: DeserializeOwned>(r: &mut impl BufRead) -> io::Result<Option<T>> {
+    let mut line = String::new();
+    if r.read_line(&mut line)? == 0 {
+        return Ok(None);
+    }
+    serde_json::from_str(&line).map(Some).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Cursor;
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::*;
+    use crate::query::cli::Reply;
+
+    fn tmp(what: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("jetl-ipc-{what}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    #[test]
+    fn runtime_dir_from_handles_unset_and_empty() {
+        assert_eq!(runtime_dir_from(None), None);
+        assert_eq!(runtime_dir_from(Some(OsString::new())), None);
+        assert_eq!(runtime_dir_from(Some("/r".into())), Some(PathBuf::from("/r/jetl")));
+    }
+
+    #[test]
+    fn socket_path_shares_the_cache_hash() {
+        let root = Path::new("/some/root");
+        let sock = socket_path(Path::new("/rt"), root);
+        let cache = crate::symbols::cache::file(Path::new("/c"), root);
+        assert_eq!(sock.file_stem(), cache.file_stem());
+        assert_eq!(sock.extension().and_then(|e| e.to_str()), Some("sock"));
+    }
+
+    #[test]
+    fn frames_round_trip_in_order() {
+        let hello = Hello { hello: PROTOCOL, build: "b".into() };
+        let ask = Ask { lines: vec!["outline a.rs".into()] };
+        let reply = Reply { out: "o".into(), err: "e".into(), code: 2 };
+        let mut buf = Vec::new();
+        write_frame(&mut buf, &hello).unwrap();
+        write_frame(&mut buf, &ask).unwrap();
+        write_frame(&mut buf, &reply).unwrap();
+        let mut r = Cursor::new(buf);
+        assert_eq!(read_frame::<Hello>(&mut r).unwrap(), Some(hello));
+        assert_eq!(read_frame::<Ask>(&mut r).unwrap(), Some(ask));
+        assert_eq!(read_frame::<Reply>(&mut r).unwrap(), Some(reply));
+        assert_eq!(read_frame::<Reply>(&mut r).unwrap(), None);
+    }
+
+    #[test]
+    fn bad_json_is_invalid_data() {
+        let mut r = Cursor::new(b"{bad\n".to_vec());
+        let e = read_frame::<Ask>(&mut r).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn build_id_starts_with_the_version() {
+        assert!(build_id().starts_with(concat!(env!("CARGO_PKG_VERSION"), " ")));
+    }
+
+    #[test]
+    fn ensure_dir_sets_0700() {
+        let base = tmp("dir");
+        let nested = base.join("a").join("b");
+        ensure_dir(&nested).unwrap();
+        assert_eq!(std::fs::metadata(&nested).unwrap().permissions().mode() & 0o777, 0o700);
+        std::fs::set_permissions(&nested, std::fs::Permissions::from_mode(0o755)).unwrap();
+        ensure_dir(&nested).unwrap();
+        assert_eq!(std::fs::metadata(&nested).unwrap().permissions().mode() & 0o777, 0o700);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+}

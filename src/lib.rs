@@ -11,6 +11,8 @@ pub mod files;
 pub mod git;
 pub mod history;
 pub mod http;
+#[cfg(unix)]
+pub mod ipc;
 pub mod layouts;
 pub mod lsp;
 pub mod macros;

@@ -7,6 +7,8 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 
+use serde::{Deserialize, Serialize};
+
 use super::{GrepHit, PathKind, Source, section};
 use crate::editor::syntax;
 use crate::files::find::{MAX_HITS, Query, Search, is_binary, search_text};
@@ -149,32 +151,83 @@ impl HeadlessSource {
     }
 }
 
-struct Settings {
-    show_hidden: bool,
-    show_ignored: bool,
-    cache_dir: Option<PathBuf>,
+#[derive(Debug, Clone)]
+pub struct Settings {
+    pub show_hidden: bool,
+    pub show_ignored: bool,
+    pub cache_dir: Option<PathBuf>,
+}
+
+impl Settings {
+    /// The config read `--query` does: file-tree flags and the cache directory.
+    pub fn load() -> Settings {
+        let mut settings = Settings { show_hidden: false, show_ignored: false, cache_dir: None };
+        match crate::config::Paths::new() {
+            Ok(paths) => {
+                let (cfg, problem) = crate::config::Config::load(&paths);
+                if let Some(m) = problem {
+                    eprintln!("jetl --query: config: {m}");
+                }
+                settings.show_hidden = cfg.files.show_hidden;
+                settings.show_ignored = cfg.files.show_ignored;
+                settings.cache_dir = Some(paths.cache_dir);
+            }
+            Err(_) => {
+                let cfg = crate::config::Config::default();
+                settings.show_hidden = cfg.files.show_hidden;
+                settings.show_ignored = cfg.files.show_ignored;
+            }
+        }
+        settings
+    }
+}
+
+/// The answer to a batch of request lines: stdout text, stderr text, exit code.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reply {
+    pub out: String,
+    pub err: String,
+    pub code: i32,
+}
+
+/// Sections joined by one blank line; each Err adds `jetl --query: <msg>\n` to `err`, code 2.
+pub fn answer_lines(lines: &[String], mut one: impl FnMut(&str) -> Result<String, String>) -> Reply {
+    let mut reply = Reply { out: String::new(), err: String::new(), code: 0 };
+    let mut first = true;
+    for line in lines {
+        match one(line) {
+            Ok(s) => {
+                if !first {
+                    reply.out.push('\n');
+                }
+                first = false;
+                reply.out.push_str(&s);
+            }
+            Err(m) => {
+                reply.err.push_str(&format!("jetl --query: {m}\n"));
+                reply.code = 2;
+            }
+        }
+    }
+    reply
+}
+
+/// `None`: the git work tree of the cwd, else the cwd. Then canonicalised.
+pub fn resolve_root(dir: Option<&Path>) -> Result<PathBuf, String> {
+    let root = match dir {
+        Some(d) => d.to_path_buf(),
+        None => {
+            let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+            git2::Repository::discover(&cwd).ok().and_then(|r| r.workdir().map(Path::to_path_buf)).unwrap_or(cwd)
+        }
+    };
+    std::fs::canonicalize(&root).map_err(|e| format!("cannot open {}: {e}", root.display()))
 }
 
 /// Runs the requests of `args` (after `--query`) and returns the exit code: 0, or 2 on a usage
 /// error. Reads stdin when there are no request arguments.
 pub fn run(args: &[String]) -> i32 {
-    let mut settings = Settings { show_hidden: false, show_ignored: false, cache_dir: None };
-    match crate::config::Paths::new() {
-        Ok(paths) => {
-            let (cfg, problem) = crate::config::Config::load(&paths);
-            if let Some(m) = problem {
-                eprintln!("jetl --query: config: {m}");
-            }
-            settings.show_hidden = cfg.files.show_hidden;
-            settings.show_ignored = cfg.files.show_ignored;
-            settings.cache_dir = Some(paths.cache_dir);
-        }
-        Err(_) => {
-            let cfg = crate::config::Config::default();
-            settings.show_hidden = cfg.files.show_hidden;
-            settings.show_ignored = cfg.files.show_ignored;
-        }
-    }
+    let settings = Settings::load();
     let stdin = std::io::stdin();
     let mut lock = stdin.lock();
     let input: Option<&mut dyn BufRead> = if stdin_is_terminal() { None } else { Some(&mut lock) };
@@ -192,17 +245,15 @@ fn run_with(args: &[String], settings: &Settings, input: Option<&mut dyn BufRead
         let _ = writeln!(err, "jetl --query: {m}");
         2
     };
-    let (root, requests) = if args.first().is_some_and(|a| a == "--root") {
+    let (dir, requests) = if args.first().is_some_and(|a| a == "--root") {
         let Some(dir) = args.get(1) else { return usage(err, "--root needs a directory") };
-        (PathBuf::from(dir), &args[2..])
+        (Some(Path::new(dir)), &args[2..])
     } else {
-        let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-        let root = git2::Repository::discover(&cwd).ok().and_then(|r| r.workdir().map(Path::to_path_buf)).unwrap_or(cwd);
-        (root, args)
+        (None, args)
     };
-    let root = match std::fs::canonicalize(&root) {
+    let root = match resolve_root(dir) {
         Ok(r) => r,
-        Err(e) => return usage(err, &format!("cannot open {}: {e}", root.display())),
+        Err(m) => return usage(err, &m),
     };
     let lines: Vec<String> = if requests.is_empty() {
         match input {
@@ -217,22 +268,11 @@ fn run_with(args: &[String], settings: &Settings, input: Option<&mut dyn BufRead
     }
     let cache = settings.cache_dir.as_ref().map(|d| crate::symbols::cache::file(d, &root));
     let mut src = HeadlessSource::new(root, settings.show_hidden, settings.show_ignored, cache);
-    let mut code = 0;
-    let mut first = true;
-    for line in &lines {
-        match section(line, &mut src) {
-            Ok(s) => {
-                if !first {
-                    let _ = out.write_all(b"\n");
-                }
-                first = false;
-                let _ = out.write_all(s.as_bytes());
-            }
-            Err(m) => code = usage(err, &m),
-        }
-    }
+    let reply = answer_lines(&lines, |l| section(l, &mut src));
+    let _ = out.write_all(reply.out.as_bytes());
+    let _ = err.write_all(reply.err.as_bytes());
     let _ = out.flush();
-    code
+    reply.code
 }
 
 #[cfg(test)]
@@ -263,6 +303,19 @@ mod tests {
         let mut cur = input.map(std::io::Cursor::new);
         let code = run_with(&args, st, cur.as_mut().map(|c| c as &mut dyn std::io::BufRead), &mut out, &mut err);
         (code, String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap())
+    }
+
+    #[test]
+    fn answer_lines_joins_sections_and_collects_errors() {
+        let lines: Vec<String> = ["a", "b", "c"].iter().map(|s| s.to_string()).collect();
+        let r = answer_lines(&lines, |l| match l {
+            "a" => Ok("# a\nx\n".to_string()),
+            "b" => Err("bad: y".to_string()),
+            _ => Ok("# b\n".to_string()),
+        });
+        assert_eq!(r, Reply { out: "# a\nx\n\n# b\n".into(), err: "jetl --query: bad: y\n".into(), code: 2 });
+        let ok = answer_lines(&lines, |l| Ok(format!("# {l}\n")));
+        assert_eq!((ok.out.as_str(), ok.err.as_str(), ok.code), ("# a\n\n# b\n\n# c\n", "", 0));
     }
 
     fn fresh(root: &Path) -> HeadlessSource {
