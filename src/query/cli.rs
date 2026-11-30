@@ -143,7 +143,7 @@ impl Source for HeadlessSource {
 
 impl HeadlessSource {
     /// Symbols of one file without the index: no size limit.
-    fn parse_alone(&mut self, rel: &str) -> Option<Arc<FileSymbols>> {
+    pub(crate) fn parse_alone(&mut self, rel: &str) -> Option<Arc<FileSymbols>> {
         let text = self.text(rel)?;
         let def = syntax::detect(Path::new(rel))?;
         let (symbols, refs) = extract_text_all(def, &mut self.parser, &text);
