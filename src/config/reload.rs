@@ -63,6 +63,28 @@ pub fn class_of(key: &str) -> Option<ReloadClass> {
     KEYS.iter().find(|(k, _)| *k == key).map(|(_, c)| *c)
 }
 
+/// A dotted key of the `sections!` table; only the generated `keys` consts exist.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Key(&'static str);
+
+impl Key {
+    /// The dotted key, e.g. `ui.toolbar_items`.
+    pub const fn name(self) -> &'static str {
+        self.0
+    }
+}
+
+/// A section of the `sections!` table; only the generated `keys` consts exist.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Section(&'static str);
+
+impl Section {
+    /// The section name, e.g. `clipboard`.
+    pub const fn name(self) -> &'static str {
+        self.0
+    }
+}
+
 /// The keys whose values differ between two configs, with their class.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct ConfigDiff {
@@ -75,13 +97,23 @@ impl ConfigDiff {
     }
 
     /// Whether the dotted key (`git.log_all`) changed.
-    pub fn has(&self, key: &str) -> bool {
-        self.changed.iter().any(|(k, _)| *k == key)
+    ///
+    /// ```compile_fail
+    /// let d = jetl::config::reload::ConfigDiff::default();
+    /// d.has("ui.toolbar_itemz");
+    /// ```
+    ///
+    /// ```compile_fail
+    /// let d = jetl::config::reload::ConfigDiff::default();
+    /// d.has(jetl::config::reload::keys::ui::toolbar_itemz);
+    /// ```
+    pub fn has(&self, key: Key) -> bool {
+        self.changed.iter().any(|(k, _)| *k == key.0)
     }
 
     /// Whether any key of a section (`clipboard`) changed.
-    pub fn has_section(&self, section: &str) -> bool {
-        self.changed.iter().any(|(k, _)| k.split_once('.').is_some_and(|(s, _)| s == section))
+    pub fn has_section(&self, section: Section) -> bool {
+        self.changed.iter().any(|(k, _)| k.split_once('.').is_some_and(|(s, _)| s == section.0))
     }
 
     /// The changed keys of one class, in table order.
@@ -96,6 +128,18 @@ macro_rules! sections {
         pub const KEYS: &[(&str, ReloadClass)] = &[
             $($( (concat!(stringify!($sec), ".", stringify!($f)), ReloadClass::$class), )*)*
         ];
+
+        /// One const per key, `keys::<section>::<field>`, plus `keys::<section>::SECTION`.
+        #[allow(non_upper_case_globals)]
+        pub mod keys {
+            $(
+                pub mod $sec {
+                    use super::super::{Key, Section};
+                    pub const SECTION: Section = Section(stringify!($sec));
+                    $( pub const $f: Key = Key(concat!(stringify!($sec), ".", stringify!($f))); )*
+                }
+            )*
+        }
 
         /// The keys whose values differ from `old` to `new`.
         pub fn diff(old: &Config, new: &Config) -> ConfigDiff {
@@ -253,10 +297,18 @@ mod tests {
                 ("lsp.servers", ReloadClass::LspRestart),
             ]
         );
-        assert!(d.has("ui.left_width") && !d.has("ui.theme"));
-        assert!(d.has_section("lsp") && !d.has_section("clipboard") && !d.has_section("l"));
+        assert!(d.has(keys::ui::left_width) && !d.has(keys::ui::theme));
+        assert!(d.has_section(keys::lsp::SECTION) && !d.has_section(keys::clipboard::SECTION));
         assert_eq!(d.keys(ReloadClass::Restart), ["ui.left_width"]);
         assert!(d.keys(ReloadClass::Live).is_empty());
+    }
+
+    #[test]
+    fn keys_name_their_table_rows() {
+        assert_eq!(keys::ui::toolbar_items.name(), "ui.toolbar_items");
+        assert_eq!(keys::local_history::SECTION.name(), "local_history");
+        assert_eq!(class_of(keys::lsp::servers.name()), Some(ReloadClass::LspRestart));
+        assert_eq!(class_of(keys::debug::adapters.name()), Some(ReloadClass::NextDebugSession));
     }
 
     #[test]

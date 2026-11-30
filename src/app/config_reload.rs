@@ -120,7 +120,7 @@ impl App {
         let mut diff = ConfigDiff::default();
         if files.contains(&ConfigFile::Config) {
             if let Some(d) = self.reload_config_file(&mut report) {
-                force_theme = d.has("ui.theme") || d.has("ui.colors");
+                force_theme = d.has(reload::keys::ui::theme) || d.has(reload::keys::ui::colors);
                 diff = d;
             }
             // Also retries directories that could not be watched before.
@@ -288,7 +288,7 @@ impl App {
             return diff;
         }
         // The row reads `config` every frame; only the unknown names need a word.
-        if diff.has("ui.toolbar_items") {
+        if diff.has(reload::keys::ui::toolbar_items) {
             self.warn_toolbar_items();
         }
         self.editor.apply_config(&self.config);
@@ -296,14 +296,14 @@ impl App {
         self.git.tab_width = self.config.editor.tab_width;
         self.git_panel.set_log_page(self.config.git.log_page);
         self.git_panel.set_log_all(self.config.git.log_all);
-        if diff.has("git.log_all") && self.git_panel.log_loaded() {
+        if diff.has(reload::keys::git::log_all) && self.git_panel.log_loaded() {
             let mut cx = ctx!(self);
             self.git_panel.request_log(&mut cx);
             let fx = cx.effects;
             self.apply_effects(fx);
         }
         self.dispatcher.double_tap = Duration::from_millis(self.config.ui.double_click_ms);
-        if diff.has("keymap.mode") {
+        if diff.has(reload::keys::keymap::mode) {
             let modal = self.config.keymap.mode == "vim";
             self.dispatcher.modal = modal;
             self.dispatcher.reset();
@@ -313,47 +313,47 @@ impl App {
         // The theme follows through `reload_theme`; a shell already running
         // keeps the COLORTERM it started with.
         self.theme_truecolor = self.config.ui.colors.truecolor(crate::config::color::colorterm_env().as_deref());
-        if diff.has_section("clipboard") {
+        if diff.has_section(reload::keys::clipboard::SECTION) {
             // Detected again, from the new commands, on next use.
             self.clipboard.tools = None;
         }
-        if diff.has("files.watch") {
+        if diff.has(reload::keys::files::watch) {
             self.start_watcher();
         }
-        if diff.has("lsp.enabled") || diff.has("lsp.scratches") {
+        if diff.has(reload::keys::lsp::enabled) || diff.has(reload::keys::lsp::scratches) {
             self.lsp_restart();
         }
-        if diff.has("lsp.inlay_hints") {
+        if diff.has(reload::keys::lsp::inlay_hints) {
             self.set_inlays_shown(self.config.lsp.inlay_hints);
         }
-        if diff.has("debug.inline_values") {
+        if diff.has(reload::keys::debug::inline_values) {
             if self.config.debug.inline_values {
                 self.debug_panel.fetch_auto_scopes();
             }
             self.debug_sync_vars();
         }
-        if diff.has("lsp.semantic_tokens") {
+        if diff.has(reload::keys::lsp::semantic_tokens) {
             self.set_semantic_tokens(self.config.lsp.semantic_tokens);
         }
-        if diff.has_section("local_history") {
+        if diff.has_section(reload::keys::local_history::SECTION) {
             self.history.set_settings(self.config.local_history.clone());
-            if diff.has("local_history.keep_days") || diff.has("local_history.max_total_mb") {
+            if diff.has(reload::keys::local_history::keep_days) || diff.has(reload::keys::local_history::max_total_mb) {
                 self.history.prune();
             }
-            if diff.has("local_history.snapshot_unsaved_secs") {
+            if diff.has(reload::keys::local_history::snapshot_unsaved_secs) {
                 self.unsaved_due = self.config.local_history.unsaved_every().map(|d| Instant::now() + d);
             }
         }
-        if diff.has("index.scip") {
+        if diff.has(reload::keys::index::scip) {
             // Another file: the old one's index must not answer while it loads or if it fails.
             self.scip.index = None;
             self.scip.failed_mtime = None;
             self.load_scip();
         }
-        if diff.has("coverage.lcov") {
+        if diff.has(reload::keys::coverage::lcov) {
             self.coverage_restart();
         }
-        if diff.has_section("run") {
+        if diff.has_section(reload::keys::run::SECTION) {
             self.load_run_tasks();
         }
         tracing::info!("config reloaded: {:?}", diff.changed);
