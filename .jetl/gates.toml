@@ -1,0 +1,16 @@
+# Gate chain for `jetl --query gates` (docs/AGENT_QUERY.md); runs in order, stops at the first failure.
+[[gate]]
+name = "fmt"
+run = "cargo fmt --check"
+
+[[gate]]
+name = "clippy"
+run = "cargo clippy --all-targets -- -D warnings"
+
+[[gate]]
+name = "test"
+run = "cargo test"
+
+[[gate]]
+name = "msrv"
+run = "CARGO_INCREMENTAL=0 cargo +1.90 test"

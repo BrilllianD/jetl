@@ -8,6 +8,7 @@ use crate::symbols::index::{FileSymbols, IndexSnapshot};
 use crate::symbols::{Symbol, enclosing};
 
 pub mod cli;
+pub mod gates;
 
 /// Body lines shown before the rest is cut.
 pub const BODY_MAX_LINES: usize = 400;
