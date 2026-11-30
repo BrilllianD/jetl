@@ -1019,16 +1019,6 @@ impl Editor {
         changed
     }
 
-    /// Re-read unmodified buffers whose file changed on disk (after a branch
-    /// switch or pull). The reload is one undoable transaction; the texts
-    /// replaced go to `sink` as local history snapshots. Returns the number
-    /// of reloaded buffers. The app reads off the loop instead; yman 521
-    /// task 3 removes this synchronous form.
-    pub fn reload_clean_from_disk(&mut self, sink: &mut Vec<crate::history::Capture>) -> usize {
-        let (seq, reads) = self.clean_reload_requests();
-        self.apply_clean_reloads(seq, read_clean(reads), sink)
-    }
-
     pub fn handle_action(&mut self, a: &EditorAction, cx: &mut Ctx) -> bool {
         use EditorAction as E;
         if self.merge_guard(a, cx) {
@@ -3907,9 +3897,11 @@ mod tests {
         ed.buffers[0].disk_mtime = Some(std::time::UNIX_EPOCH);
         ed.buffers[0].insert("x", TxKind::Typing);
         assert!(!ed.reload_clean(&path, "newer\n".into(), &mut sink), "unsaved edits are not reloaded");
-        assert_eq!(ed.reload_clean_from_disk(&mut sink), 0);
+        let (seq, reads) = ed.clean_reload_requests();
+        assert_eq!(ed.apply_clean_reloads(seq, read_clean(reads), &mut sink), 0);
         ed.buffers[0].undo();
-        assert_eq!(ed.reload_clean_from_disk(&mut sink), 1);
+        let (seq, reads) = ed.clean_reload_requests();
+        assert_eq!(ed.apply_clean_reloads(seq, read_clean(reads), &mut sink), 1);
         assert!(matches!(sink.as_slice(), [Capture { text: CaptureText::Rope(r), .. }] if r == "new\n"));
         let _ = std::fs::remove_dir_all(&dir);
     }

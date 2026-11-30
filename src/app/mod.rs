@@ -3963,6 +3963,7 @@ pub(crate) mod tests {
         app.finish_dialog(d.id, DialogResult::Button(0));
         handle_next(&mut app, git_op_done).await;
         assert_eq!(std::fs::read_to_string(&a).unwrap(), "a\n");
+        handle_next(&mut app, |m| matches!(m, AppMsg::CleanTexts { .. })).await;
         assert_eq!(app.editor.buffers[0].text(), "a\n", "the clean tab reloads");
         let _ = std::fs::remove_dir_all(&dir);
     }

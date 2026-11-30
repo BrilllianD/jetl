@@ -96,11 +96,13 @@ impl App {
             AppMsg::DiskText { generation, path, mtime, result } if generation == self.workspace.generation => {
                 self.disk_text(path, mtime, result)
             }
+            AppMsg::CleanTexts { generation, seq, texts } if generation == self.workspace.generation => self.clean_texts(seq, texts),
             AppMsg::FsChanged { .. }
             | AppMsg::WatcherStarted { .. }
             | AppMsg::LspWatched { .. }
             | AppMsg::LspWatcherStarted { .. }
-            | AppMsg::DiskText { .. } => {
+            | AppMsg::DiskText { .. }
+            | AppMsg::CleanTexts { .. } => {
                 tracing::debug!("dropping stale watcher message");
             }
             AppMsg::FsOpDone { generation, op, is_dir, result } if generation == self.workspace.generation => {
@@ -339,14 +341,7 @@ impl App {
                 GitOp::WorktreeAdd { .. } | GitOp::WorktreeRemove { .. } | GitOp::WorktreePrune => {}
             }
             if op.touches_worktree() {
-                let mut sink = Vec::new();
-                let n = self.editor.reload_clean_from_disk(&mut sink);
-                for c in sink {
-                    self.history.capture(c);
-                }
-                if n > 0 {
-                    tracing::info!("reloaded {n} buffer(s) after {label}");
-                }
+                self.reload_clean_tabs();
             }
         } else if op == GitOp::Push && (output.contains("has no upstream branch") || output.contains("No configured push destination")) {
             // No upstream (one remote) or no default remote (several): ask
@@ -626,6 +621,30 @@ impl App {
         }
         Some((text, lossy))
     }
+
+    /// Read the clean tabs again off the loop after a git operation; `clean_texts` swaps them in.
+    fn reload_clean_tabs(&mut self) {
+        let (seq, reads) = self.editor.clean_reload_requests();
+        if reads.is_empty() {
+            return;
+        }
+        let (generation, tx) = (self.workspace.generation, self.bus_tx.clone());
+        tokio::task::spawn_blocking(move || {
+            let texts = crate::editor::read_clean(reads);
+            let _ = tx.send(AppMsg::CleanTexts { generation, seq, texts });
+        });
+    }
+
+    fn clean_texts(&mut self, seq: u64, texts: Vec<crate::editor::CleanText>) {
+        let mut sink = Vec::new();
+        let n = self.editor.apply_clean_reloads(seq, texts, &mut sink);
+        for c in sink {
+            self.history.capture(c);
+        }
+        if n > 0 {
+            tracing::info!("reloaded {n} buffer(s) after a git operation");
+        }
+    }
 }
 
 /// Where `open_file_at` and `open_file_at_utf16` put the caret.
@@ -651,7 +670,7 @@ fn error_line(output: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::tests::{load, test_app};
+    use crate::app::tests::{handle_next, load, test_app};
     use crate::editor::undo::TxKind;
     use crate::git::model::ResetMode;
 
@@ -937,6 +956,7 @@ mod tests {
         done(&mut app, GitOp::Pull, "git pull", false, "fatal: boom");
         assert_eq!(text(&app), "one\n");
         done(&mut app, GitOp::Pull, "git pull", true, "");
+        handle_next(&mut app, |m| matches!(m, AppMsg::CleanTexts { .. })).await;
         assert_eq!(text(&app), "two\n");
         let i = app.editor.index_of(&path).unwrap();
         assert!(!app.editor.buffers[i].dirty());
@@ -945,6 +965,35 @@ mod tests {
         std::fs::write(&path, "three\n").unwrap();
         done(&mut app, GitOp::Pull, "git pull", true, "");
         assert_eq!(text(&app), "xtwo\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn clean_tab_edited_before_its_read_lands_is_not_reloaded() {
+        let (mut app, dir) = test_app("msg-reload-edited");
+        let path = load(&mut app, "a.txt", "one\n");
+        std::fs::write(&path, "two\n").unwrap();
+        done(&mut app, GitOp::Pull, "git pull", true, "");
+        let i = app.editor.index_of(&path).unwrap();
+        app.editor.buffers[i].insert("x", TxKind::Typing);
+        handle_next(&mut app, |m| matches!(m, AppMsg::CleanTexts { .. })).await;
+        assert_eq!(app.editor.buffers[i].rope.to_string(), "xone\n");
+        assert!(app.editor.buffers[i].dirty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn stale_clean_texts_are_dropped() {
+        let (mut app, dir) = test_app("msg-reload-stale");
+        let path = load(&mut app, "a.txt", "one\n");
+        std::fs::write(&path, "two\n").unwrap();
+        let (seq, reads) = app.editor.clean_reload_requests();
+        let texts = crate::editor::read_clean(reads);
+        assert_eq!(texts.len(), 1);
+        let generation = app.workspace.generation + 1;
+        app.handle_msg(AppMsg::CleanTexts { generation, seq, texts });
+        let i = app.editor.index_of(&path).unwrap();
+        assert_eq!(app.editor.buffers[i].rope.to_string(), "one\n");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

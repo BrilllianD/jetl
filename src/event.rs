@@ -115,6 +115,13 @@ pub enum AppMsg {
         mtime: Option<std::time::SystemTime>,
         result: std::io::Result<Vec<u8>>,
     },
+    /// Clean tabs read again after a git operation (`App::reload_clean_tabs`); dropped when the root
+    /// or the request number moved on.
+    CleanTexts {
+        generation: u64,
+        seq: u64,
+        texts: Vec<crate::editor::CleanText>,
+    },
     /// A rename preview built (`App::rename_preview_start`); dropped when the root or the Find seq moved on.
     RenamePreview {
         generation: u64,
