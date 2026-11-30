@@ -1,10 +1,26 @@
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use anyhow::Result;
 use jetl::{app::App, config, tui};
 
-#[tokio::main]
-async fn main() -> Result<()> {
+/// How long quit waits for `spawn_blocking` jobs still running after the loop ends.
+const QUIT_GRACE: Duration = Duration::from_secs(2);
+
+/// Runs `fut` on a fresh multi-thread runtime (all drivers enabled, as `#[tokio::main]`),
+/// then shuts the runtime down waiting at most `grace` for blocking jobs.
+fn run_bounded<F: std::future::Future>(fut: F, grace: Duration) -> std::io::Result<F::Output> {
+    let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
+    let out = rt.block_on(fut);
+    rt.shutdown_timeout(grace);
+    Ok(out)
+}
+
+fn main() -> Result<()> {
+    run_bounded(app_main(), QUIT_GRACE)?
+}
+
+async fn app_main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let Some(i) = args.iter().position(|a| a == "--query") {
         std::process::exit(jetl::query::cli::run(&args[i + 1..]));
@@ -167,6 +183,24 @@ fn parse_target(arg: &str, exists: impl Fn(&Path) -> bool) -> (PathBuf, Option<u
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quit_does_not_wait_for_a_sleeping_blocking_job() {
+        let t = std::time::Instant::now();
+        run_bounded(
+            async {
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                tokio::task::spawn_blocking(move || {
+                    let _ = tx.send(());
+                    std::thread::sleep(Duration::from_secs(5));
+                });
+                rx.await.unwrap();
+            },
+            Duration::from_millis(200),
+        )
+        .unwrap();
+        assert!(t.elapsed() < Duration::from_secs(3), "quit waited {:?}", t.elapsed());
+    }
 
     fn parse(arg: &str, existing: &[&str]) -> (PathBuf, Option<usize>, Option<usize>) {
         parse_target(arg, |p| existing.iter().any(|e| Path::new(e) == p))

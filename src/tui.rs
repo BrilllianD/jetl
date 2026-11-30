@@ -128,9 +128,13 @@ pub fn keyboard_enhanced() -> bool {
 
 pub fn init(root: &Path) -> Result<Term> {
     enable_raw_mode()?;
+    ACTIVE.store(true, Ordering::Relaxed); // before any write, so restore() undoes raw mode
+    enter(root).inspect_err(|_| restore())
+}
+
+fn enter(root: &Path) -> Result<Term> {
     let mut out = stdout();
     execute!(out, EnterAlternateScreen, EnableMouseCapture, EnableBracketedPaste, EnableFocusChange, SetTitle(title(root)),)?;
-    ACTIVE.store(true, Ordering::Relaxed);
     if supports_keyboard_enhancement().unwrap_or(false) {
         execute!(
             out,
