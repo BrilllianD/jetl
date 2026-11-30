@@ -101,7 +101,9 @@ impl Editor {
     pub fn reload_clean_bytes(&mut self, path: &Path, bytes: Vec<u8>, sink: &mut Vec<Capture>) -> bool {
         let Some(i) = self.index_of(path) else { return false };
         let b = &mut self.buffers[i];
-        if b.dirty() || !b.changed_on_disk() || bytes[..bytes.len().min(8192)].contains(&0) {
+        // A tab opened for a missing file has no mtime; the file now exists.
+        let appeared = b.disk_mtime.is_none() && super::buffer::file_mtime(path).is_some();
+        if b.dirty() || !(b.changed_on_disk() || appeared) || bytes[..bytes.len().min(8192)].contains(&0) {
             return false;
         }
         let (text, lossy) = match String::from_utf8(bytes) {

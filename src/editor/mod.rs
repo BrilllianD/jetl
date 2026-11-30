@@ -3957,6 +3957,19 @@ mod tests {
     }
 
     #[test]
+    fn reload_clean_bytes_takes_file_created_after_open() {
+        let dir = reload_dir("reload-bytes-created");
+        let path = dir.join("a.txt");
+        let mut ed = Editor::new(&Config::default());
+        ed.open_text(path.clone(), "", false, &Theme::default());
+        assert!(ed.buffers[0].disk_mtime.is_none());
+        std::fs::write(&path, "new\n").unwrap();
+        assert!(ed.reload_clean_bytes(&path, b"new\n".to_vec(), &mut Vec::new()));
+        assert_eq!(ed.buffers[0].text(), "new\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn reload_clean_bytes_skips_binary() {
         let dir = reload_dir("reload-bytes-binary");
         let path = dir.join("a.bin");

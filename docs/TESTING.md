@@ -73,7 +73,7 @@ and the merge on the loop, not the walk that runs off it.
 | tree session expand_paths | 20k-entry directory | 16.07 | 1.05 | `cargo test --release --lib tree_expand_20k_timing -- --ignored --nocapture` |
 | Watch batch (cargo build; watcher thread, the loop gets the filtered `Changes`) | 20 000 `target/` + 10 `src/` paths | 20431.0 | 31.1 | `cargo test --release --lib watch_cargo_build_batch_timing -- --ignored --nocapture` |
 | Symbol invalidation | 20 010 rels, 20 000-file index | 554.79 | 10.10 | `cargo test --release --lib symbols_invalidate_batch_timing -- --ignored --nocapture` |
-| `reload_clean_from_disk` (before: read + apply; after: apply, the read is off the loop) | 50 clean 10k-line tabs, all rewritten | 112.51 | 102.86 | `cargo test --release --lib reload_clean_50_tabs_timing -- --ignored --nocapture` |
+| `reload_clean_from_disk` (before: read + apply; after: request + apply on the main thread, the read is off the loop) | 50 clean 10k-line tabs, all rewritten | 156.78 | 145.04 | `cargo test --release --lib reload_clean_50_tabs_timing -- --ignored --nocapture` |
 | `reload_clean_from_disk` (same) | 50 clean 10k-line tabs, none rewritten | 0.05 | 0.00 | `cargo test --release --lib reload_clean_50_tabs_timing -- --ignored --nocapture` |
 
 ## Snapshot tests
