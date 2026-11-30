@@ -121,12 +121,20 @@ impl App {
     }
 
     pub(super) fn file_index_loaded(&mut self, generation: u64, seq: u64, files: Vec<String>) {
-        if generation != self.workspace.generation || seq <= self.file_index.seq {
+        // Newer than the shown walk applies (util::seq::Applied); loading until the newest (is_newest).
+        let mut applied = self.file_index.seq;
+        if generation != self.workspace.generation || !applied.accept(seq) {
             tracing::debug!("dropping stale file index");
             return;
         }
         let requested = self.file_index.requested;
-        self.file_index = FileIndex { generation, seq, requested, files: std::sync::Arc::new(files), loading: seq < requested };
+        self.file_index = FileIndex {
+            generation,
+            seq: applied,
+            requested,
+            files: std::sync::Arc::new(files),
+            loading: !crate::util::seq::is_newest(seq, requested),
+        };
         if let Some(p) = self.palette.as_mut().filter(|p| p.wants(Source::Files)) {
             p.set_files(self.file_index.files.clone(), false);
         }

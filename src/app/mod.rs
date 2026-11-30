@@ -134,8 +134,8 @@ pub struct FileIndex {
     /// Workspace generation the files belong to.
     pub generation: u64,
     /// Request order of the walk that produced `files`; older walks that
-    /// finish later are dropped.
-    pub seq: u64,
+    /// finish later are dropped (`util::seq::Applied`).
+    pub seq: crate::util::seq::Applied,
     /// Walks requested so far.
     pub requested: u64,
     pub files: std::sync::Arc<Vec<String>>,

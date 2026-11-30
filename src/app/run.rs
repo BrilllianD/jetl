@@ -17,6 +17,7 @@ use crate::run::testing::{Runner, rerun_failed};
 use crate::run::{MatcherKind, Origin, RunTask, TaskCommand, quote_word};
 use crate::ui::focus::{PanelId, ToolWindowId};
 use crate::ui::palette::Source;
+use crate::util::seq::{Applied, is_newest};
 
 /// The process words to start and the command shown in the Run window. A
 /// word-list command whose output is read as tests gets the flag its runner
@@ -62,7 +63,7 @@ pub struct RunState {
     /// The picker's tasks from the last load, and the loads' order.
     pub(crate) tasks: Vec<RunTask>,
     tasks_requested: u64,
-    tasks_seq: u64,
+    tasks_seq: Applied,
     /// The Run window's selected configuration, by name: the last one
     /// picked, kept in the session.
     pub(crate) selected: Option<String>,
@@ -394,11 +395,12 @@ impl App {
         error: Option<String>,
         warnings: Vec<String>,
     ) {
-        if generation != self.workspace.generation || seq <= self.run.tasks_seq {
+        // Any list newer than the last applied one applies (Applied); only the newest request's answer
+        // settles the pending run and menu (is_newest).
+        if generation != self.workspace.generation || !self.run.tasks_seq.accept(seq) {
             tracing::debug!("dropping a stale task list");
             return;
         }
-        self.run.tasks_seq = seq;
         self.run.tasks_loaded = true;
         self.run.tasks = tasks;
         if let Some(e) = error {
@@ -410,14 +412,14 @@ impl App {
             }
         }
         self.run.launch_warned = warnings;
-        let loading = seq < self.run.tasks_requested;
+        let loading = !is_newest(seq, self.run.tasks_requested);
         if let Some(p) = self.palette.as_mut().filter(|p| p.wants(Source::Tasks)) {
             p.set_tasks(self.run.tasks.clone(), loading);
         }
-        if seq == self.run.tasks_requested && std::mem::take(&mut self.run.run_selected_pending) {
+        if is_newest(seq, self.run.tasks_requested) && std::mem::take(&mut self.run.run_selected_pending) {
             self.run_selected();
         }
-        if seq == self.run.tasks_requested
+        if is_newest(seq, self.run.tasks_requested)
             && let Some((x, y)) = self.run.menu_pending.take()
             && !crate::ui::tool_strip::overlay_open(self)
         {
@@ -501,6 +503,17 @@ mod tests {
     use crate::run::matcher::Severity;
     #[cfg(target_os = "linux")]
     use crate::util::process_gone;
+
+    #[tokio::test]
+    async fn older_task_list_is_dropped() {
+        let (mut app, dir) = test_app("run-older-tasks");
+        let g = app.workspace.generation;
+        app.run_tasks_loaded(g, 2, vec![], None, vec![]);
+        app.run_tasks_loaded(g, 1, vec![], Some("older".into()), vec![]);
+        assert_eq!(app.run.tasks_seq.get(), 2);
+        assert!(app.notifications.iter().all(|n| !n.text.contains("older")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn shell(name: &str, script: &str) -> RunTask {
         let text = format!("[[run.tasks]]\nname = {name:?}\ncommand = {script:?}\n");

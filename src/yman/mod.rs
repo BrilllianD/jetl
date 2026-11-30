@@ -16,6 +16,7 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use crate::event::AppMsg;
 use crate::util::coalesce::Coalesce;
+use crate::util::seq::{Applied, is_newest};
 
 pub use cli::YmanError;
 pub use model::{Attachment, Comment, Snapshot, TagCount, TaskDetails, TaskRow, TrackerStatus};
@@ -100,14 +101,14 @@ pub struct YmanService {
     wanted: bool,
     snapshot: Coalesce,
     snapshot_seq: u64,
-    applied_snapshot: u64,
+    applied_snapshot: Applied,
     task_load: Coalesce,
     task_seq: u64,
     /// The task the newest `load_task` asked for.
     task_want: Option<String>,
     tags_load: Coalesce,
     tags_seq: u64,
-    applied_tags: u64,
+    applied_tags: Applied,
     pub state: TrackerState,
     pub task: Option<LoadedTask>,
     pub tags: Option<Result<Vec<TagCount>, YmanError>>,
@@ -150,13 +151,13 @@ impl YmanService {
             wanted: false,
             snapshot: Coalesce::default(),
             snapshot_seq: 0,
-            applied_snapshot: 0,
+            applied_snapshot: Applied::default(),
             task_load: Coalesce::default(),
             task_seq: 0,
             task_want: None,
             tags_load: Coalesce::default(),
             tags_seq: 0,
-            applied_tags: 0,
+            applied_tags: Applied::default(),
             state: TrackerState::Idle,
             task: None,
             tags: None,
@@ -305,8 +306,8 @@ impl YmanService {
         match msg {
             YmanMsg::Snapshot { seq, result, .. } => {
                 let again = self.snapshot.done();
-                if seq > self.applied_snapshot {
-                    self.applied_snapshot = seq;
+                // Any snapshot newer than the last applied one (util::seq::Applied).
+                if self.applied_snapshot.accept(seq) {
                     self.state = match result {
                         Ok(s) => TrackerState::Ready(s),
                         Err(e) => TrackerState::Unavailable(e),
@@ -320,8 +321,8 @@ impl YmanService {
             }
             YmanMsg::Task { seq, id, result, .. } => {
                 let again = self.task_load.done();
-                // Only the newest load of the id still wanted counts.
-                if seq == self.task_seq && self.task_want.as_deref() == Some(id.as_str()) {
+                // Only the newest load of the id still wanted counts (util::seq::is_newest).
+                if is_newest(seq, self.task_seq) && self.task_want.as_deref() == Some(id.as_str()) {
                     self.task = Some(LoadedTask { id, result });
                     self.revision += 1;
                 }
@@ -332,8 +333,8 @@ impl YmanService {
             }
             YmanMsg::Tags { seq, result, .. } => {
                 let again = self.tags_load.done();
-                if seq > self.applied_tags {
-                    self.applied_tags = seq;
+                // Any tag list newer than the last applied one (util::seq::Applied).
+                if self.applied_tags.accept(seq) {
                     self.tags = Some(result);
                     self.revision += 1;
                 }
@@ -543,6 +544,16 @@ mod tests {
         assert_eq!(done.result.unwrap_err(), YmanError::NoSuchTask("task 9 not found".into()));
         assert_eq!(s.snapshot_requests(), 0);
         assert_eq!(s.busy(), None);
+    }
+
+    #[tokio::test]
+    async fn older_snapshot_is_dropped() {
+        let (mut s, _rx) = service();
+        s.on_msg(YmanMsg::Snapshot { generation: 1, seq: 2, result: Err(YmanError::NoBinary) });
+        let revision = s.revision;
+        s.on_msg(YmanMsg::Snapshot { generation: 1, seq: 1, result: Err(YmanError::NotGitRepo) });
+        assert_eq!(s.state, TrackerState::Unavailable(YmanError::NoBinary));
+        assert_eq!(s.revision, revision);
     }
 
     #[tokio::test]
