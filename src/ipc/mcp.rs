@@ -13,7 +13,7 @@ use crate::query::cli::{Reply, Settings, answer, resolve_root};
 /// Protocol versions the server accepts; `[0]` is the default.
 const PROTOCOLS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 
-const QUERY_DESCRIPTION: &str = "Read code by symbol: outline PATH, body NAME or PATH:LINE, defs NAME, refs NAME, grep [PATH] REGEX; one request per item (docs/AGENT_QUERY.md).";
+const QUERY_DESCRIPTION: &str = "Read code by symbol: outline PATH, body NAME or PATH:LINE, defs NAME, refs NAME, grep [PATH] REGEX; git: status, diff [PATH]; one request per item (docs/AGENT_QUERY.md).";
 
 const GATES_DESCRIPTION: &str = "Run the repo's gate chain (.jetl/gates.toml); a repeat on an unchanged tree answers from cache.";
 

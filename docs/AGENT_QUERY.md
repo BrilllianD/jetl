@@ -32,6 +32,9 @@ A request line is split on ASCII whitespace; the first token is the verb.
 | `grep REGEX...` | regex search over the project |
 | `grep PATH REGEX...` | regex search under a file or directory |
 | `gates` | runs the repo's gate chain (`.jetl/gates.toml`); no arguments; never parsed by the query engine, see `## Gates` |
+| `status` | branch and changed files of the work tree; no arguments, see `## Git` |
+| `diff` | worktree against HEAD, changed lines grouped by definition, see `## Git` |
+| `diff PATH` | the same for one file or directory |
 
 PATH is relative to the root and `/`-separated; an absolute path under the root is accepted. A path with a `..` component, or an absolute path outside the root, is treated as missing.
 
@@ -130,6 +133,8 @@ A cut answer ends with one line starting `… `, such as `… 212 more lines` or
 | `defs` | 50 rows |
 | `refs` | 100 rows |
 | `grep` | 100 rows |
+| `status` | 200 rows |
+| `diff` | 200 rows |
 
 An outline over its cap is reduced by depth instead of cut: the deepest level whose rows fit is shown, and the last line is `… depth > D hidden (N symbols); outline PATH NAME shows one subtree`. If depth 0 alone exceeds the cap, the first 400 rows are shown and `… N more`.
 
@@ -184,9 +189,29 @@ The daemon runs one chain at a time. A `gates` request that arrives during a run
 
 The daemon (not headless `--query`, which is what `JETL_NO_DAEMON=1` or a missing runtime dir gives) remembers passing verdicts in memory, keyed by HEAD, the gate file and the content of every changed, staged and untracked (not ignored) file. A repeat on the same tree answers `verdict: pass (cached)` with the seconds of the original run. A failing verdict is never cached, so a flaky failure is re-run by asking again, and a run whose gates change the tree is not cached either. Untracked files over 8 MiB count by size and mtime, not content. Outside a git work tree nothing is cached, and a tree whose status lists a directory (a submodule or a nested repository) is never cached. The daemon keeps at most 8 verdicts and loses them when it exits.
 
+## Git
+
+Two requests answer from `git` run in the root. Neither writes anything, and a git failure (not a work tree, no HEAD yet) is still exit code 0 with one line under the header: `git: <first stderr line>`.
+
+`status` runs `git status --porcelain=v2 --branch`. The first row is `branch NAME ahead N behind M` (`branch NAME` without an upstream, `branch HEAD detached` on a detached HEAD). Then one row per entry, `XY PATH` as in `git status --short`: staged letter, worktree letter, a space for "unchanged" (` M` modified in the worktree, `A ` staged new file), `?? PATH` untracked, `R  OLD -> NEW` renamed. Ignored files are left out. At most 200 entries, then `… K more`.
+
+    $ jetl --query status
+    # status
+    branch main ahead 1 behind 0
+     M src/lib.rs
+    ?? notes.md
+
+`diff [PATH]` compares the work tree with HEAD (`git diff HEAD`): staged and unstaged changes together, untracked files left out. Under a root that is a subdirectory of the work tree (`--root DIR`) only that subdirectory is shown, with root-relative paths. It prints one row per changed file: `PATH +A -D` (lines added and removed), `PATH binary` or `PATH deleted`. Under each text file row come rows indented by two spaces, `NAME:LINE +a -d`, one per definition (the innermost one around the line) with the added and removed counts of that definition, or `(top level)` outside any; LINE is the 1-based first line of the definition. A removed line counts for the definition that holds the line just before it, so a deletion right after a closing brace lands on that definition: approximate. At most 200 rows (file and definition rows alike), then `… K more in M files`. No changes: `none`.
+
+    $ jetl --query diff
+    # diff
+    a.rs +2 -1
+      two:5 +1 -1
+      (top level) +1 -0
+
 ## MCP
 
-`jetl --mcp` serves the same requests to MCP clients over stdio (newline-delimited JSON-RPC 2.0). It is rooted as `--query` roots itself: the git work tree of the current directory, else the current directory. The tool `query` takes `{"requests": [string]}`, one request line per item as in `## Requests`. The text it returns is byte for byte what `jetl --query` prints on stdout; when a request fails, `isError` is true and the stderr lines are appended. It asks the project's daemon and falls back to headless exactly as `--query` does (`JETL_NO_DAEMON=1` included). Accepted protocol versions: `2025-06-18`, `2025-03-26`, `2024-11-05`.
+`jetl --mcp` serves the same requests to MCP clients over stdio (newline-delimited JSON-RPC 2.0). It is rooted as `--query` roots itself: the git work tree of the current directory, else the current directory. The tool `query` takes `{"requests": [string]}`, one request line per item as in `## Requests` (`status` and `diff` included). The text it returns is byte for byte what `jetl --query` prints on stdout; when a request fails, `isError` is true and the stderr lines are appended. It asks the project's daemon and falls back to headless exactly as `--query` does (`JETL_NO_DAEMON=1` included). Accepted protocol versions: `2025-06-18`, `2025-03-26`, `2024-11-05`.
 
 The tool `gates` takes no input and returns the same text as `jetl --query gates`. The call lasts as long as the chain (minutes here); the server answers nothing else meanwhile and replies in order afterwards. A client with a shorter tool timeout needs it raised. Claude Code needs nothing: `MCP_TOOL_TIMEOUT` (milliseconds) defaults to about 28 hours. Its limit that matters is the idle window, 30 minutes for a stdio server that sends no response and no progress notification (`CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT`).
 

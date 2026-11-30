@@ -221,6 +221,14 @@ pub fn route(line: &str, io: &mut dyn Io, engine: impl FnOnce(&str) -> Result<St
             }
             Ok(super::git::status(&header(), io.root()))
         }
+        Some("diff") => {
+            let path = tokens.next();
+            if tokens.next().is_some() {
+                return Err(format!("wrong argument count: {}", line.trim()));
+            }
+            let root = io.root().to_path_buf();
+            Ok(super::git::diff(&header(), &root, path, &mut |rel| io.file(rel)))
+        }
         _ => engine(line),
     }
 }
@@ -466,6 +474,14 @@ mod tests {
         let out = route(" status ", &mut io, |_| panic!("engine must not run")).unwrap();
         assert!(out.starts_with("# status\n"), "{out}");
         assert_eq!(io.0, 0);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn diff_route_arg_count() {
+        let root = tmp("diff-route");
+        let r = headless(&root, &["diff a b".to_string()], &settings(&root));
+        assert_eq!((r.code, r.err.as_str()), (2, "jetl --query: wrong argument count: diff a b\n"));
         let _ = std::fs::remove_dir_all(&root);
     }
 
