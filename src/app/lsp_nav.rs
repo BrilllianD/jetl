@@ -124,6 +124,60 @@ impl DiskLines {
     }
 }
 
+/// One SCIP row: `occ`'s columns converted to chars with the line's `text`; `word_len` marks a
+/// multi-line span.
+fn scip_row(abs: PathBuf, text: Option<&str>, occ: &Occ, enc: scip::Encoding, word_len: usize) -> LocationItem {
+    let line = occ.span.line as usize;
+    let (col, len) = match text {
+        Some(t) => {
+            let col = scip::to_chars(t, occ.span.start, enc);
+            let len = if occ.span.single_line() { scip::to_chars(t, occ.span.end, enc).saturating_sub(col) } else { word_len };
+            (col, len)
+        }
+        None => (occ.span.start as usize, word_len),
+    };
+    LocationItem::at_name(abs, line, col, len, text)
+}
+
+/// Everything SCIP Find Usages reads to build its rows; owned, runs in `spawn_blocking`.
+struct ScipRowsJob {
+    ix: Arc<scip::ScipIndex>,
+    root: PathBuf,
+    sym: SymId,
+    word_len: usize,
+    /// Root-relative '/'-separated paths of dirty open buffers (not fresh).
+    dirty: HashSet<String>,
+    /// Every open buffer with a path, for preview lines.
+    open: HashMap<PathBuf, ropey::Rope>,
+}
+
+impl ScipRowsJob {
+    /// The rows of the fresh files, in index order.
+    fn run(self) -> Vec<(String, LocationItem)> {
+        let mut fresh: HashMap<&str, bool> = HashMap::new();
+        let mut disk = DiskLines::default();
+        let mut rows = Vec::new();
+        for (rel, occ) in self.ix.occurrences_of(self.sym).into_iter().filter(|(_, o)| !o.definition) {
+            let ok = *fresh.entry(rel).or_insert_with(|| {
+                self.ix.doc(rel).is_some() && scip::file_fresh(&self.root.join(rel), self.dirty.contains(rel), self.ix.mtime())
+            });
+            if !ok {
+                continue;
+            }
+            let abs = self.root.join(rel);
+            let line = occ.span.line as usize;
+            let open = self.open.get(&abs).filter(|r| line < r.len_lines());
+            let text = match open {
+                Some(r) => Some(rope_line(r, line)),
+                None => disk.line(&abs, line).map(str::to_string),
+            };
+            let enc = self.ix.doc(rel).map_or(scip::Encoding::Utf16, |d| d.encoding);
+            rows.push((rel.to_string(), scip_row(abs, text.as_deref(), occ, enc, self.word_len)));
+        }
+        rows
+    }
+}
+
 /// Line `line` of `rope` without its line break (`Buffer::line_text`).
 fn rope_line(rope: &ropey::Rope, line: usize) -> String {
     let n = crate::editor::selection::line_len_no_eol(rope, line);
@@ -505,14 +559,25 @@ impl App {
     /// new seq, which is returned (the caller stores it where `purpose` says).
     /// None without an active buffer.
     pub(super) fn fallback_spawn(&mut self, name: &str, from: &Path, purpose: UsagesFor) -> Option<u64> {
+        let job = self.usages_job(name, from);
+        self.usages_spawn(Some(job), None, purpose)
+    }
+
+    /// [`Self::fallback_spawn`] with the jobs given: the tags `fallback` (none: no candidates) and the
+    /// SCIP `scip` rows (stored in `purpose`'s `rows`).
+    fn usages_spawn(&mut self, fallback: Option<UsagesJob>, scip: Option<ScipRowsJob>, purpose: UsagesFor) -> Option<u64> {
         let (buffer, pos) = self.caret_position()?;
         let version = self.editor.active_buffer()?.version;
         self.lsp.last_seq += 1;
         let seq = self.lsp.last_seq;
         let tag = DocTag { buffer, version, pos, seq, group: self.editor.focused_group().id };
-        let (job, tx, generation) = (self.usages_job(name, from), self.bus_tx.clone(), self.workspace.generation);
+        let (tx, generation) = (self.bus_tx.clone(), self.workspace.generation);
         tokio::task::spawn_blocking(move || {
-            let items = job.run();
+            let mut purpose = purpose;
+            if let (Some(j), UsagesFor::Scip { rows, .. }) = (scip, &mut purpose) {
+                *rows = j.run();
+            }
+            let items = fallback.map_or_else(Vec::new, UsagesJob::run);
             let _ = tx.send(AppMsg::FallbackUsages(Box::new(FallbackUsages { generation, tag, purpose, items })));
         });
         Some(seq)
@@ -613,15 +678,7 @@ impl App {
         let line = occ.span.line as usize;
         let text = self.line_of(&abs, line, disk);
         let enc = self.scip.index.as_ref().and_then(|ix| ix.doc(rel)).map_or(scip::Encoding::Utf16, |d| d.encoding);
-        let (col, len) = match &text {
-            Some(t) => {
-                let col = scip::to_chars(t, occ.span.start, enc);
-                let len = if occ.span.single_line() { scip::to_chars(t, occ.span.end, enc).saturating_sub(col) } else { word_len };
-                (col, len)
-            }
-            None => (occ.span.start as usize, word_len),
-        };
-        LocationItem::at_name(abs, line, col, len, text.as_deref())
+        scip_row(abs, text.as_deref(), occ, enc, word_len)
     }
 
     /// Go to Definition without a server document, from the SCIP index. On a
@@ -679,30 +736,24 @@ impl App {
         let Some(path) = b.path.clone() else { return false };
         let word = word_at(b, b.view.sel().head);
         let has_tags = b.language().is_some_and(|d| d.tags.is_some());
-        let wlen = word.chars().count();
-        let occs: Vec<(String, Occ)> = match &self.scip.index {
-            Some(ix) => {
-                ix.occurrences_of(sym).into_iter().filter(|(_, o)| !o.definition).map(|(r, o)| (r.to_string(), o.clone())).collect()
-            }
-            None => return false,
-        };
-        let mut fresh: HashMap<String, bool> = HashMap::new();
-        let mut disk = DiskLines::default();
-        let mut items: Vec<(String, LocationItem)> = Vec::new();
-        for (rel, occ) in &occs {
-            let ok = *fresh.entry(rel.clone()).or_insert_with(|| self.scip_fresh(rel));
-            if ok {
-                items.push((rel.clone(), self.scip_item(rel, occ, wlen, &mut disk)));
+        let Some(ix) = self.scip.index.clone() else { return false };
+        let root = self.workspace.root.clone();
+        let mut dirty = HashSet::new();
+        let mut open = HashMap::new();
+        for b in &self.editor.buffers {
+            let Some(p) = &b.path else { continue };
+            open.insert(p.clone(), b.rope.clone());
+            if b.dirty()
+                && let Ok(r) = p.strip_prefix(&root)
+            {
+                dirty.insert(r.to_string_lossy().replace('\\', "/"));
             }
         }
-        if has_tags && !word.is_empty() {
-            let name = word.clone();
-            if let Some(seq) = self.fallback_spawn(&name, &path, UsagesFor::Scip { word, from_rel, rows: items }) {
-                self.lsp.nav_seq = seq;
-            }
-            return true;
-        }
-        self.scip_usages_show(word, from_rel, items, Vec::new());
+        let job = ScipRowsJob { ix, root, sym, word_len: word.chars().count(), dirty, open };
+        let fallback = (has_tags && !word.is_empty()).then(|| self.usages_job(&word, &path));
+        let purpose = UsagesFor::Scip { word, from_rel, rows: Vec::new() };
+        let Some(seq) = self.usages_spawn(fallback, Some(job), purpose) else { return false };
+        self.lsp.nav_seq = seq;
         true
     }
 
@@ -1862,6 +1913,28 @@ mod tests {
             assert_eq!(p.shown_locations().len(), 2000);
         }
         eprintln!("scip_definition runs ms {runs:.2?}, median {:.2}", median_ms(runs.clone()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Main-thread cost of SCIP Find Usages over 2000 occurrences in 500 files. Run in release:
+    /// `cargo test --release --lib scip_usages_timing -- --ignored --nocapture`.
+    #[tokio::test]
+    #[ignore]
+    async fn scip_usages_timing() {
+        let (mut app, dir, id) = scip_big_app("scip-usages-timing", false).await;
+        let mut runs = Vec::new();
+        for _ in 0..5 {
+            app.palette = None;
+            let t = std::time::Instant::now();
+            let handled = app.scip_usages(id);
+            runs.push(t.elapsed().as_secs_f64() * 1000.0);
+            assert!(handled);
+            handle_next(&mut app, is_fallback).await;
+            let p = app.palette.as_ref().expect("Locations");
+            assert_eq!(p.kind, PaletteKind::Locations);
+            assert_eq!(p.shown_locations().len(), 2000);
+        }
+        eprintln!("scip_usages runs ms {runs:.2?}, median {:.2}", median_ms(runs.clone()));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
