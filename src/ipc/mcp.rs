@@ -15,6 +15,8 @@ const PROTOCOLS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 
 const QUERY_DESCRIPTION: &str = "Read code by symbol: outline PATH, body NAME or PATH:LINE, defs NAME, refs NAME, grep [PATH] REGEX; one request per item (docs/AGENT_QUERY.md).";
 
+const GATES_DESCRIPTION: &str = "Run the repo's gate chain (.jetl/gates.toml); a repeat on an unchanged tree answers from cache.";
+
 const BAD_REQUESTS: &str = "query needs \"requests\": a non-empty array of strings";
 
 /// Serves MCP on stdin and stdout; `args` are the arguments after `--mcp`. Returns the exit code.
@@ -105,6 +107,11 @@ fn tools() -> Value {
                 "required": ["requests"],
             },
         },
+        {
+            "name": "gates",
+            "description": GATES_DESCRIPTION,
+            "inputSchema": {"type": "object", "properties": {}},
+        },
     ])
 }
 
@@ -126,6 +133,7 @@ fn call_tool(params: &Value, answer: &mut dyn FnMut(&[String]) -> Reply) -> Resu
             }
             Ok(tool_result(&answer(&lines)))
         }
+        "gates" => Ok(tool_result(&answer(&["gates".to_string()]))),
         other => Err((-32602, format!("unknown tool: {other}"))),
     }
 }
@@ -181,9 +189,28 @@ mod tests {
         assert_eq!(tool["name"], "query");
         assert_eq!(tool["inputSchema"]["required"], json!(["requests"]));
         assert_eq!(tool["description"], QUERY_DESCRIPTION);
+        assert_eq!(outs[1]["result"]["tools"].as_array().unwrap().len(), 2);
+        assert_eq!(outs[1]["result"]["tools"][1]["name"], "gates");
+        assert_eq!(outs[1]["result"]["tools"][1]["description"], GATES_DESCRIPTION);
         assert_eq!(outs[2]["result"]["content"][0]["text"], "# outline a.rs\nfn a\n");
         assert_eq!(outs[2]["result"]["isError"], false);
         assert_eq!(seen, [vec!["outline a.rs".to_string()]]);
+    }
+
+    #[test]
+    fn gates_tool_asks_for_gates() {
+        let a = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"gates"}}"#;
+        let b = r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"gates","arguments":{}}}"#;
+        let mut seen: Vec<Vec<String>> = Vec::new();
+        let outs = drive(&[a, b], &mut |l| {
+            seen.push(l.to_vec());
+            Reply { out: "# gates\n".into(), err: String::new(), code: 0 }
+        });
+        assert_eq!(seen, [vec!["gates".to_string()], vec!["gates".to_string()]]);
+        for o in &outs {
+            assert_eq!(o["result"]["isError"], false);
+            assert_eq!(o["result"]["content"][0]["text"], "# gates\n");
+        }
     }
 
     #[test]

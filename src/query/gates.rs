@@ -100,8 +100,12 @@ fn run_one(root: &Path, gate: &Gate) -> (bool, f64, String) {
         drop(cmd);
         let mut child = spawned?;
         let mut buf = Vec::new();
-        reader.read_to_end(&mut buf)?;
-        let status = child.wait()?;
+        let read = reader.read_to_end(&mut buf);
+        // Closed before `wait`: a child still writing gets SIGPIPE instead of blocking forever.
+        drop(reader);
+        let status = child.wait();
+        read?;
+        let status = status?;
         Ok((status.success(), String::from_utf8_lossy(&buf).into_owned()))
     };
     match go() {
