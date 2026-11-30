@@ -12,7 +12,8 @@
 //! arrives the old hints stay, shifted by the edits (no flicker). An error
 //! answer is logged; a timeout or content-modified answer for the current key
 //! makes the next ticks ask again (a server still loading answers that way),
-//! and so does the end of the server's last `$/progress`.
+//! at most [`MAX_RETRIES`] times per buffer version, after 300, 600 and
+//! 1200 ms (a good answer resets the count), and so does the end of the server's last `$/progress`.
 //! `workspace/inlayHint/refresh` forgets what was fetched, so the next ticks
 //! ask again. So does a `client/registerCapability` of `textDocument/inlayHint`.
 //! Nothing is asked while
@@ -41,6 +42,39 @@ pub(super) const INLAY_DELAY: Duration = Duration::from_millis(300);
 /// (`lsp::client`).
 pub(super) const TIMED_OUT: i64 = -32803;
 
+/// Most retries of one request kind after a not-ready answer, per buffer
+/// version.
+pub(super) const MAX_RETRIES: u32 = 3;
+
+/// Retries of one request kind after a not-ready answer, per buffer version.
+#[derive(Debug, Default)]
+pub(super) struct Retries {
+    at: Option<(BufferId, u64)>,
+    count: u32,
+}
+
+impl Retries {
+    /// A not-ready failure for `buffer` at `version`: the wait before asking
+    /// again (`base * 2^(n-1)` for retry n), or `None` once [`MAX_RETRIES`]
+    /// are used. Another (buffer, version) starts the count over.
+    pub(super) fn next(&mut self, buffer: BufferId, version: u64, base: Duration) -> Option<Duration> {
+        if self.at != Some((buffer, version)) {
+            self.at = Some((buffer, version));
+            self.count = 0;
+        }
+        if self.count >= MAX_RETRIES {
+            return None;
+        }
+        self.count += 1;
+        Some(base * 2u32.pow(self.count - 1))
+    }
+
+    /// A good answer: forget the count.
+    pub(super) fn reset(&mut self) {
+        *self = Self::default();
+    }
+}
+
 /// The hints' debounce and its request in flight (in `LspService`).
 #[derive(Debug, Default)]
 pub(super) struct InlayReqs {
@@ -48,6 +82,11 @@ pub(super) struct InlayReqs {
     key: Option<(BufferId, u64, Range<usize>)>,
     /// When `key` last changed.
     since: Option<Instant>,
+    /// How long `key` must have held since `since`: [`INLAY_DELAY`], or the
+    /// back-off after a not-ready answer.
+    wait: Duration,
+    /// Not-ready answers for the current buffer version.
+    retries: Retries,
     /// The request for `key` was made (or found pointless).
     done: bool,
     /// The request in flight and the lines it asks for.
@@ -73,10 +112,11 @@ impl App {
             let state = &mut self.lsp.inlay;
             state.key = Some(key);
             state.since = Some(now);
+            state.wait = INLAY_DELAY;
             state.done = false;
             return;
         }
-        if state.done || state.since.is_none_or(|since| now < since + INLAY_DELAY) {
+        if state.done || state.since.is_none_or(|since| now < since + state.wait) {
             return;
         }
         if b.inlays.fetched().is_some_and(|(v, r)| v == b.version && r.start <= visible.start && visible.end <= r.end) {
@@ -124,16 +164,24 @@ impl App {
             return tracing::debug!("dropping a stale inlay hints answer");
         }
         let value = match result {
-            Ok(v) => v,
+            Ok(v) => {
+                self.lsp.inlay.retries.reset();
+                v
+            }
             Err(e) => {
                 tracing::debug!("inlay hints: {e}");
                 // Still the current key and the server only was not ready (timeout,
-                // content modified): ask again once the delay has passed.
+                // content modified): ask again after a growing wait, at most
+                // `MAX_RETRIES` times per version.
                 let state = &mut self.lsp.inlay;
                 let retry = [TIMED_OUT, ResponseError::CONTENT_MODIFIED].contains(&e.code);
-                if retry && state.key.as_ref().is_some_and(|(id, v, _)| *id == t.buffer && *v == t.version) {
+                if retry
+                    && state.key.as_ref().is_some_and(|(id, v, _)| *id == t.buffer && *v == t.version)
+                    && let Some(w) = state.retries.next(t.buffer, t.version, INLAY_DELAY)
+                {
                     state.done = false;
                     state.since = Some(Instant::now());
+                    state.wait = w;
                 }
                 return;
             }
@@ -424,6 +472,38 @@ mod tests {
         settle(&mut app);
         server.recv("textDocument/inlayHint").await;
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_server_never_ready_is_asked_at_most_three_more_times() {
+        let (mut app, mut server, dir) = setup("inlay-never-ready", true).await;
+        ask_and_fail(&mut app, &mut server, TIMED_OUT).await;
+        for n in 0..3 {
+            if n == 1 {
+                // The second retry waits 600 ms: 300 are not enough.
+                app.inlay_tick(Instant::now() + INLAY_DELAY);
+                assert_eq!(inlay_requests(&app, &mut server).await, 0);
+            }
+            app.inlay_tick(Instant::now() + Duration::from_secs(10));
+            let req = server.recv("textDocument/inlayHint").await;
+            server.respond_error(req["id"].as_i64().unwrap(), TIMED_OUT, "no");
+            handle_next(&mut app, is_lsp).await;
+        }
+        app.inlay_tick(Instant::now() + Duration::from_secs(60));
+        assert_eq!(inlay_requests(&app, &mut server).await, 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn retries_back_off_and_stop() {
+        let mut r = Retries::default();
+        let b = BufferId::default();
+        let ms = |n| Some(Duration::from_millis(n));
+        assert_eq!([r.next(b, 1, INLAY_DELAY), r.next(b, 1, INLAY_DELAY), r.next(b, 1, INLAY_DELAY)], [ms(300), ms(600), ms(1200)]);
+        assert_eq!(r.next(b, 1, INLAY_DELAY), None);
+        assert_eq!(r.next(b, 2, INLAY_DELAY), ms(300));
+        r.reset();
+        assert_eq!(r.next(b, 2, INLAY_DELAY), ms(300));
     }
 
     #[tokio::test]

@@ -17,7 +17,8 @@
 //! a newer answer arrives the old tokens stay, shifted by the edits. A
 //! `/range` answer replaces all stored tokens. An error answer is logged; a
 //! timeout or content-modified answer for the current key makes the next
-//! ticks ask again, and so does the end of the server's last `$/progress`.
+//! ticks ask again, at most 3 times per buffer version after 300, 600 and
+//! 1200 ms (a good answer resets the count), and so does the end of the server's last `$/progress`.
 //! `workspace/semanticTokens/refresh` forgets what was fetched. So does a
 //! `client/registerCapability` of `textDocument/semanticTokens`. Nothing is
 //! asked while `[lsp] semantic_tokens` is off, and turning it off clears
@@ -30,7 +31,7 @@ use lsp_types::{Position, SemanticTokensLegend};
 use serde_json::{Value, json};
 
 use super::App;
-use super::inlay::TIMED_OUT;
+use super::inlay::{Retries, TIMED_OUT};
 use super::lsp::Inflight;
 use crate::editor::buffer::BufferId;
 use crate::lsp::caps::{SEMANTIC_TOKENS_FULL, SEMANTIC_TOKENS_RANGE};
@@ -49,6 +50,11 @@ pub(super) struct SemanticReqs {
     key: Option<(BufferId, u64, Range<usize>)>,
     /// When `key` last changed.
     since: Option<Instant>,
+    /// How long `key` must have held since `since`: [`SEMANTIC_DELAY`], or
+    /// the back-off after a not-ready answer.
+    wait: Duration,
+    /// Not-ready answers for the current buffer version.
+    retries: Retries,
     /// The request for `key` was made (or found pointless).
     done: bool,
     /// The request in flight, the legend it decodes with, and the lines it asks for (`None` = `/full`).
@@ -75,10 +81,11 @@ impl App {
             let state = &mut self.lsp.semantic;
             state.key = Some(key);
             state.since = Some(now);
+            state.wait = SEMANTIC_DELAY;
             state.done = false;
             return;
         }
-        if state.done || state.since.is_none_or(|since| now < since + SEMANTIC_DELAY) {
+        if state.done || state.since.is_none_or(|since| now < since + state.wait) {
             return;
         }
         let covered = match b.semantic.fetched() {
@@ -132,16 +139,24 @@ impl App {
             return tracing::debug!("dropping a stale semantic tokens answer");
         }
         let value = match result {
-            Ok(v) => v,
+            Ok(v) => {
+                self.lsp.semantic.retries.reset();
+                v
+            }
             Err(e) => {
                 tracing::debug!("semantic tokens: {e}");
                 // Still the current key and the server only was not ready (timeout,
-                // content modified): ask again once the delay has passed.
+                // content modified): ask again after a growing wait, at most
+                // `MAX_RETRIES` times per version.
                 let state = &mut self.lsp.semantic;
                 let retry = [TIMED_OUT, ResponseError::CONTENT_MODIFIED].contains(&e.code);
-                if retry && state.key.as_ref().is_some_and(|(id, v, _)| *id == t.buffer && *v == t.version) {
+                if retry
+                    && state.key.as_ref().is_some_and(|(id, v, _)| *id == t.buffer && *v == t.version)
+                    && let Some(w) = state.retries.next(t.buffer, t.version, SEMANTIC_DELAY)
+                {
                     state.done = false;
                     state.since = Some(Instant::now());
+                    state.wait = w;
                 }
                 return;
             }
@@ -375,6 +390,21 @@ mod tests {
         ask_and_fail(&mut app, &mut server, ResponseError::CONTENT_MODIFIED).await;
         settle(&mut app);
         server.recv(FULL).await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_server_never_ready_is_asked_at_most_three_more_times() {
+        let (mut app, mut server, dir) = setup_full("sem-never-ready").await;
+        ask_and_fail(&mut app, &mut server, TIMED_OUT).await;
+        for _ in 0..3 {
+            app.semantic_tick(Instant::now() + Duration::from_secs(10));
+            let req = server.recv(FULL).await;
+            server.respond_error(req["id"].as_i64().unwrap(), TIMED_OUT, "no");
+            handle_next(&mut app, is_lsp).await;
+        }
+        app.semantic_tick(Instant::now() + Duration::from_secs(60));
+        assert_eq!(requests(&app, &mut server, FULL).await, 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
