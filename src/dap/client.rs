@@ -26,7 +26,7 @@ use super::session::{Action, Command, Input, Phase, STOP_STAGE, Session, Session
 use super::{DapBody, DapMsg};
 use crate::lsp::client::Conn;
 use crate::lsp::transport::{read_frame, write_frame};
-use crate::run::process::kill_group;
+use crate::util::proc::kill_group;
 
 /// What moves the machine's deadlines; they can be this late.
 const TICK: Duration = Duration::from_millis(250);

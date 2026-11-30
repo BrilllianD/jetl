@@ -2,7 +2,7 @@
 //! and stderr on the same pipe (so they interleave as written), stdin
 //! closed unless the caller passes input. A reader thread splits the output into lines, strips ANSI escape
 //! codes and matches problems; [`drive`] sends the lines to the app in
-//! batches and reports the exit.
+//! batches and reports the exit. Once the leader exits, the rest of its process group is killed.
 
 use std::io::Read;
 use std::path::PathBuf;
@@ -15,6 +15,7 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use super::matcher::{Matcher, RunLine, Severity};
 use crate::event::AppMsg;
+use crate::util::proc::GroupGuard;
 
 /// Lines are sent at most this often.
 pub(crate) const BATCH: Duration = Duration::from_millis(50);
@@ -51,11 +52,14 @@ pub struct Spawned {
     pub pid: u32,
     child: tokio::process::Child,
     output: std::io::PipeReader,
+    /// Declared after `child`: dropped unfinished, the group dies while the leader is not yet reaped.
+    guard: GroupGuard,
 }
 
 /// Start `spec`. The child leads a new session (no controlling terminal,
 /// so it cannot draw over the TUI or wait on a prompt) whose process group
-/// [`kill_group`] stops.
+/// [`kill_group`] stops. The group is also killed when the leader is reaped by [`pump`], or when the
+/// [`Spawned`] is dropped before that.
 pub fn spawn(spec: &Spec) -> std::io::Result<Spawned> {
     spawn_with_input(spec, None)
 }
@@ -70,16 +74,8 @@ pub fn spawn_with_input(spec: &Spec, input: Option<Vec<u8>>) -> std::io::Result<
         .envs(spec.env.iter().map(|(k, v)| (k, v)))
         .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(writer.try_clone()?)
-        .stderr(writer)
-        .kill_on_drop(true);
-    #[cfg(unix)]
-    // SAFETY: setsid is async-signal-safe and touches no memory of the parent.
-    unsafe {
-        cmd.pre_exec(|| {
-            libc::setsid();
-            Ok(())
-        });
-    }
+        .stderr(writer);
+    crate::util::proc::new_session(&mut cmd);
     let mut child = cmd.spawn()?;
     // `cmd` holds the pipe's write ends; dropping it lets the reader see
     // the end of the output once the child and its children close theirs.
@@ -103,21 +99,10 @@ pub fn spawn_with_input(spec: &Spec, input: Option<Vec<u8>>) -> std::io::Result<
         });
     }
     let pid = child.id().ok_or_else(|| std::io::Error::other("the process exited at once"))?;
-    Ok(Spawned { pid, child, output })
+    Ok(Spawned { pid, child, output, guard: GroupGuard::new(Some(pid)) })
 }
 
-/// SIGKILL to the process group `pid` leads (0 is no process).
-pub fn kill_group(pid: u32) {
-    #[cfg(unix)]
-    if let Ok(pid) = libc::pid_t::try_from(pid)
-        && pid > 0
-    {
-        // SAFETY: killpg takes plain integers.
-        unsafe {
-            libc::killpg(pid, libc::SIGKILL);
-        }
-    }
-}
+pub use crate::util::proc::kill_group;
 
 /// A byte gauge over the lines on their way from the reader thread to the Run window, or held on the app bus while
 /// the main thread is stalled. The reader thread charges each line and drops it, counting its bytes, when the gauge
@@ -243,14 +228,15 @@ pub async fn drive(
 /// Read `task`'s output through `feed` on a reader thread (`None` once, at
 /// the end of the output) and hand what it returns to `emit` at most every
 /// [`BATCH`], never as an empty batch. Returns how the task ended. `pid` is
-/// cleared when the leader is reaped.
+/// cleared when the leader is reaped, and the rest of its process group is killed then; dropped earlier, the
+/// future kills the group through its guard.
 pub(crate) async fn pump<T: Send + 'static>(
     task: Spawned,
     mut feed: impl FnMut(Option<&[u8]>) -> Vec<T> + Send + 'static,
     mut emit: impl FnMut(Vec<T>),
     pid: Arc<AtomicU32>,
 ) -> RunEnd {
-    let Spawned { mut child, mut output, .. } = task;
+    let Spawned { mut child, mut output, mut guard, .. } = task;
     let (item_tx, mut items) = tokio::sync::mpsc::unbounded_channel::<Vec<T>>();
     // A thread, not `spawn_blocking`: a background child that keeps the pipe
     // open must not hold up the runtime's shutdown.
@@ -289,6 +275,14 @@ pub(crate) async fn pump<T: Send + 'static>(
                 None => eof = true,
             },
             status = child.wait(), if end.is_none() => {
+                // The leader is reaped, but its background children still carry its id as their group and session
+                // id, so the kernel keeps the id allocated while any of them lives and the signal reaches only
+                // them; with none left the call finds no group. Killing them ends their hold on the output pipe,
+                // so the reader thread ends. A `pump` dropped before this arm kills the group through the guard.
+                if let Some(group) = guard.pid() {
+                    kill_group(group);
+                }
+                guard.disarm();
                 pid.store(0, Ordering::SeqCst);
                 end = Some(match status {
                     Ok(s) => exit_of(s),
@@ -406,6 +400,41 @@ mod tests {
         };
         let end = tokio::time::timeout(Duration::from_secs(10), collect).await.expect("stdin was not closed after the input");
         (texts, end)
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_finished_task_ends_its_background_children() {
+        let (texts, _) = run_with("sleep 30 & echo $!", None).await;
+        let sleep: u32 = texts[0].trim().parse().unwrap();
+        assert!(crate::util::process_gone(sleep).await, "sleep {sleep} outlived its task");
+        kill_group(sleep);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn an_aborted_drive_ends_the_group() {
+        let argv = ["sh", "-c", "sleep 30 & echo $!; wait"].map(String::from).to_vec();
+        let spawned = spawn(&Spec { argv, cwd: std::env::temp_dir(), env: vec![] }).unwrap();
+        let pgid = spawned.pid;
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let handle = tokio::spawn(drive(spawned, None, Arc::new(RunGate::new(MAX_QUEUED)), 1, 1, tx, Arc::new(AtomicU32::new(0))));
+        let sleep: u32 = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if let AppMsg::RunOutput { lines, .. } = rx.recv().await.unwrap()
+                    && let Some(l) = lines.first()
+                {
+                    break l.text.trim().parse().unwrap();
+                }
+            }
+        })
+        .await
+        .expect("no pid line");
+        handle.abort();
+        let _ = handle.await;
+        let gone = crate::util::process_gone(sleep).await;
+        kill_group(pgid);
+        assert!(gone, "sleep {sleep} outlived the aborted drive");
     }
 
     #[cfg(unix)]

@@ -861,7 +861,9 @@ One task runs at a time: starting another kills the running one first, as
 do quitting jetl and switching projects. A stop sends SIGKILL to the task's
 whole process group, so the processes it started (cargo's rustc, npm's node)
 go with it; programs that put themselves in a new session (daemons) are not
-tracked. A task that fails (a non-zero exit code, killed by a signal jetl
+tracked. When the task's own process exits, whatever it left running in the
+background of its process group is killed too; a program that must outlive
+the task starts in a session of its own (`setsid -f`). A task that fails (a non-zero exit code, killed by a signal jetl
 did not send, or a command that cannot start) gives one error notification.
 
 The Terminal window (Alt+F12) runs the shell on a pseudo terminal in the
