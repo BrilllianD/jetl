@@ -159,6 +159,47 @@ behind its feature (`#[cfg(feature = "lang-rust")]` for `.rs` folding,
 `structural` for frames that show the Find window's header); the
 rest use plain file types, so every feature set gives the same frames.
 
+## Manual: the --serve daemon
+
+Checks the per-root daemon (`jetl --serve`) by hand, without the client. Use a
+scratch runtime dir and cache dir so the real ones stay untouched. Idle exit
+(30 min) is covered by the unit test `idle_exit_flushes_and_removes_socket`.
+
+1. Start it:
+
+   ```sh
+   cargo build
+   export XDG_RUNTIME_DIR=$(mktemp -d) XDG_CACHE_HOME=$(mktemp -d)
+   target/debug/jetl --serve . & p=$!
+   ls -ld $XDG_RUNTIME_DIR/jetl; ls $XDG_RUNTIME_DIR/jetl
+   ```
+
+   Expect one `<16 hex>.sock` in a `drwx------` directory, and no output from
+   the daemon.
+2. A second `target/debug/jetl --serve .` exits 1 and prints
+   `jetl --serve: already running for <root>`.
+3. Ask by hand (the first request builds the index, so `-t 30`; a debug build
+   on a cold cache needs more than 5 s):
+
+   ```sh
+   B="$(target/debug/jetl --version | cut -d' ' -f2) $(stat -c %.9Y target/debug/jetl | tr -d .)"
+   S=$(ls $XDG_RUNTIME_DIR/jetl/*.sock)
+   printf '{"hello":1,"build":"%s"}\n{"lines":["outline src/main.rs"]}\n' "$B" | socat -t 30 - UNIX-CONNECT:$S
+   ```
+
+   Expect a `Hello` line, then a `Reply` line whose `out` equals
+   `JETL_NO_DAEMON=1 target/debug/jetl --query 'outline src/main.rs'`.
+4. Create `src/zz_tmp.rs` containing `fn zz_probe() {}`, wait a second, ask
+   `defs zz_probe` the same way: the reply names `src/zz_tmp.rs:1`. Delete the
+   file.
+5. `kill -TERM $p; wait $p; echo $?` prints `0`, the socket file is gone, and
+   `$XDG_CACHE_HOME/jetl/index/<hash>.json` exists with a fresh mtime. Repeat
+   start and stop with `kill -INT` and `kill -HUP`.
+6. `kill -9` a daemon: the socket file stays. The next `jetl --serve .` binds
+   anyway (it removes the stale file).
+7. Mismatch: ask as in step 3 but with build `x` and no `lines` frame. Expect
+   one `Hello` line back; the daemon exits 0 and its socket file is gone.
+
 ## Manual: the tmux harness
 
 Behavior that needs a real terminal (rendering, mouse, focus, timing) is
