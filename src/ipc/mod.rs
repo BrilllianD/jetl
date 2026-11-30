@@ -1,6 +1,7 @@
 //! Per-root daemon wire contract: one Unix socket per project root under the runtime dir,
 //! line-delimited JSON frames. The client sends a [`Hello`], the daemon answers with its own,
-//! then each [`Ask`] gets one [`crate::query::cli::Reply`].
+//! then each [`Ask`] gets one [`crate::query::cli::Reply`]. `mcp` serves the same answers to MCP
+//! clients over stdio.
 
 use std::ffi::OsString;
 use std::io::{self, BufRead, Read, Write};
@@ -12,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::workspace::fnv1a64;
 
 pub mod client;
+pub mod mcp;
 pub mod server;
 
 pub const PROTOCOL: u32 = 1;
