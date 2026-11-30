@@ -142,6 +142,8 @@ pub enum GitMsg {
     },
     Branches {
         generation: u64,
+        /// Request order; only the newest load applies (`util::seq::is_newest`).
+        seq: u64,
         result: Result<Vec<BranchInfo>>,
     },
     /// A log page for `filter`; the panel drops pages of another filter.
@@ -179,6 +181,8 @@ pub enum GitMsg {
     },
     Stashes {
         generation: u64,
+        /// Request order; only the newest load applies (`util::seq::is_newest`).
+        seq: u64,
         result: Result<Vec<StashEntry>>,
     },
     /// The shelf of the project; the app drops one whose `version` is not newer
@@ -199,6 +203,8 @@ pub enum GitMsg {
     /// The HEAD commit message, to prefill the box when amend turns on.
     HeadMessage {
         generation: u64,
+        /// Request order; only the newest load applies (`util::seq::is_newest`).
+        seq: u64,
         result: Result<String>,
     },
     /// The commit message history of the repository, newest first.
@@ -459,6 +465,14 @@ pub struct GitService {
     status: crate::util::coalesce::Coalesce,
     blob_seq: SeqSource,
     blame_seq: SeqSource,
+    /// Orders branch list loads.
+    pub branches_seq: SeqSource,
+    /// Orders stash list loads.
+    pub stashes_seq: SeqSource,
+    /// Orders HEAD message loads.
+    pub head_message_seq: SeqSource,
+    /// Orders worktree list loads.
+    pub worktrees_seq: SeqSource,
     /// Running operations (id, label), oldest first.
     pub busy: Vec<(u64, String)>,
     pub tab_width: usize,
@@ -485,6 +499,10 @@ impl GitService {
             status: Default::default(),
             blob_seq: SeqSource::new(),
             blame_seq: SeqSource::new(),
+            branches_seq: SeqSource::new(),
+            stashes_seq: SeqSource::new(),
+            head_message_seq: SeqSource::new(),
+            worktrees_seq: SeqSource::new(),
             busy: Vec::new(),
             tab_width: 4,
             messages_dir: PathBuf::new(),
@@ -563,7 +581,8 @@ impl GitService {
     }
 
     pub fn load_branches(&self) {
-        self.blocking(repo::branches, |generation, result| GitMsg::Branches { generation, result });
+        let seq = self.branches_seq.next();
+        self.blocking(repo::branches, move |generation, result| GitMsg::Branches { generation, seq, result });
     }
 
     pub fn load_blame(&self, path: PathBuf, fallback: Option<PathBuf>) {
@@ -576,11 +595,13 @@ impl GitService {
     }
 
     pub fn load_stashes(&self) {
-        self.blocking(repo::stashes, |generation, result| GitMsg::Stashes { generation, result });
+        let seq = self.stashes_seq.next();
+        self.blocking(repo::stashes, move |generation, result| GitMsg::Stashes { generation, seq, result });
     }
 
     pub fn load_head_message(&self) {
-        self.blocking(repo::head_message, |generation, result| GitMsg::HeadMessage { generation, result });
+        let seq = self.head_message_seq.next();
+        self.blocking(repo::head_message, move |generation, result| GitMsg::HeadMessage { generation, seq, result });
     }
 
     pub fn load_messages(&self) {
@@ -700,6 +721,7 @@ impl GitService {
     /// (same generation rule as `GitMsg`). Paths are canonicalized so they
     /// compare with the project root.
     pub fn load_worktrees(&self) {
+        let seq = self.worktrees_seq.next();
         let (root, generation, tx) = (self.root.clone(), self.generation, self.tx.clone());
         tokio::spawn(async move {
             let result = async {
@@ -713,7 +735,7 @@ impl GitService {
                 Ok(list)
             }
             .await;
-            let _ = tx.send(AppMsg::Worktrees { generation, result });
+            let _ = tx.send(AppMsg::Worktrees { generation, seq, result });
         });
     }
 

@@ -3636,7 +3636,7 @@ async fn git_stash_tab() {
         StashEntry { index: 0, message: "On main: wip parser".into(), oid: sha('1') },
         StashEntry { index: 1, message: "WIP on main: 1111111 Add a parser".into(), oid: sha('2') },
     ];
-    app.handle_msg(AppMsg::Git(GitMsg::Stashes { generation: g, result: Ok(stashes) }));
+    app.handle_msg(AppMsg::Git(GitMsg::Stashes { generation: g, seq: app.git.stashes_seq.current(), result: Ok(stashes) }));
     let details = CommitDetails {
         sha: sha('1'),
         body: "On main: wip parser".into(),

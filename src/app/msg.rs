@@ -10,6 +10,7 @@ use crate::git::{BlobWhich, GitMsg, GitOp, GitRequest};
 use crate::ui::dialog::{Dialog, DialogId};
 use crate::ui::focus::PanelId;
 use crate::ui::palette::Source;
+use crate::util::seq::is_newest;
 
 impl App {
     pub(super) fn handle_msg(&mut self, msg: AppMsg) {
@@ -41,8 +42,9 @@ impl App {
                 }
                 self.refresh_new_task_tags();
             }
-            AppMsg::Worktrees { generation, result } => {
-                if generation == self.workspace.generation {
+            AppMsg::Worktrees { generation, seq, result } => {
+                // Newest load only (util::seq::is_newest).
+                if generation == self.workspace.generation && is_newest(seq, self.git.worktrees_seq.current()) {
                     self.worktrees.set_list(result, &self.workspace.root);
                 } else {
                     tracing::debug!("dropping stale worktree list");
@@ -198,7 +200,12 @@ impl App {
                 self.editor.set_diff(&key, &result);
                 self.git_panel.set_diff(&key, result)
             }
-            GitMsg::Branches { result, .. } => {
+            GitMsg::Branches { seq, result, .. } => {
+                // Newest load only (util::seq::is_newest).
+                if !is_newest(seq, self.git.branches_seq.current()) {
+                    tracing::debug!("dropping older branch list");
+                    return;
+                }
                 let worktree = std::mem::take(&mut self.worktrees.pending_existing);
                 let palette = self.palette.as_mut().filter(|p| p.wants(Source::Branches));
                 match result {
@@ -239,7 +246,12 @@ impl App {
             GitMsg::CommitsFiles { spans, tab: None, result, .. } => self.git_panel.set_log_files(&spans, result, &self.workspace.root),
             GitMsg::PushRemote { branch, result, .. } => self.push_remote_known(branch, result),
             GitMsg::RebasePlan { result, .. } => self.rebase_plan_loaded(result),
-            GitMsg::HeadMessage { result, .. } => {
+            GitMsg::HeadMessage { seq, result, .. } => {
+                // Newest load only (util::seq::is_newest).
+                if !is_newest(seq, self.git.head_message_seq.current()) {
+                    tracing::debug!("dropping older head message");
+                    return;
+                }
                 if let Err(e) = self.git_panel.set_head_message(result) {
                     self.notify(Level::Warn, e);
                 }
@@ -251,7 +263,12 @@ impl App {
                 }
                 self.editor.update_gutters();
             }
-            GitMsg::Stashes { result, .. } => {
+            GitMsg::Stashes { seq, result, .. } => {
+                // Newest load only (util::seq::is_newest).
+                if !is_newest(seq, self.git.stashes_seq.current()) {
+                    tracing::debug!("dropping older stash list");
+                    return;
+                }
                 let mut cx = ctx!(self);
                 self.git_panel.set_stashes(result, &mut cx);
                 let fx = cx.effects;

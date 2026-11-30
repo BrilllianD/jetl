@@ -2348,9 +2348,17 @@ pub(crate) mod tests {
     async fn stale_worktree_list_and_session_are_dropped() {
         let (mut app, dir) = test_app("stale-wt-session");
         let g = app.workspace.generation;
-        app.handle_msg(AppMsg::Worktrees { generation: g - 1, result: Err(anyhow::anyhow!("old root")) });
+        app.handle_msg(AppMsg::Worktrees {
+            generation: g - 1,
+            seq: app.git.worktrees_seq.current(),
+            result: Err(anyhow::anyhow!("old root")),
+        });
         assert_eq!(app.worktrees.error, None);
-        app.handle_msg(AppMsg::Worktrees { generation: g, result: Err(anyhow::anyhow!("fatal: not a git repository")) });
+        app.handle_msg(AppMsg::Worktrees {
+            generation: g,
+            seq: app.git.worktrees_seq.current(),
+            result: Err(anyhow::anyhow!("fatal: not a git repository")),
+        });
         assert_eq!(app.worktrees.error.as_deref(), Some("fatal: not a git repository"));
 
         let path = app.workspace.root.join("a.txt");
@@ -2360,6 +2368,48 @@ pub(crate) mod tests {
         assert!(app.editor.buffers.is_empty());
         app.handle_msg(AppMsg::SessionLoaded { generation: g, session: Box::new(session), files: vec![Ok(b"x".to_vec())] });
         assert_eq!(app.editor.buffers.len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn git_loads_apply_only_the_newest_answer() {
+        use crate::git::model::{BranchInfo, StashEntry};
+        let (mut app, dir) = test_app("git-load-order");
+        let g = app.git.generation;
+        let older = || anyhow::anyhow!("older");
+        for src in [&app.git.worktrees_seq, &app.git.stashes_seq, &app.git.head_message_seq] {
+            src.next();
+            src.next();
+        }
+
+        app.handle_msg(AppMsg::Worktrees { generation: g, seq: app.git.worktrees_seq.current(), result: Ok(vec![]) });
+        app.handle_msg(AppMsg::Worktrees { generation: g, seq: app.git.worktrees_seq.current() - 1, result: Err(older()) });
+        assert_eq!(app.worktrees.error, None);
+
+        let stash = StashEntry { index: 0, message: "newer".into(), oid: "0".repeat(40) };
+        app.handle_msg(AppMsg::Git(GitMsg::Stashes { generation: g, seq: app.git.stashes_seq.current(), result: Ok(vec![stash]) }));
+        app.handle_msg(AppMsg::Git(GitMsg::Stashes { generation: g, seq: app.git.stashes_seq.current() - 1, result: Err(older()) }));
+        assert_eq!(app.git_panel.stash_count(), 1);
+
+        app.handle_msg(AppMsg::Git(GitMsg::HeadMessage {
+            generation: g,
+            seq: app.git.head_message_seq.current(),
+            result: Ok("newer".into()),
+        }));
+        app.handle_msg(AppMsg::Git(GitMsg::HeadMessage {
+            generation: g,
+            seq: app.git.head_message_seq.current() - 1,
+            result: Err(older()),
+        }));
+        assert!(!app.notifications.iter().any(|n| n.text.contains("older")));
+
+        app.open_palette(crate::actions::PaletteKind::Branches);
+        let cur = app.git.branches_seq.current();
+        let newer = BranchInfo { name: "newer".into(), upstream: None, ahead: 0, behind: 0, current: true, remote: false };
+        app.handle_msg(AppMsg::Git(GitMsg::Branches { generation: g, seq: cur, result: Ok(vec![newer]) }));
+        app.handle_msg(AppMsg::Git(GitMsg::Branches { generation: g, seq: cur - 1, result: Ok(vec![]) }));
+        assert_eq!(app.git_panel.branches.len(), 1);
+        assert_eq!(app.git_panel.branches[0].name, "newer");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -3836,7 +3886,13 @@ pub(crate) mod tests {
         let (mut app, dir) = test_app("branch-error");
         app.open_palette(crate::actions::PaletteKind::Branches);
         let errors = |app: &App| app.notifications.iter().filter(|n| n.text.starts_with("Branches:")).count();
-        let fail = |app: &App| AppMsg::Git(GitMsg::Branches { generation: app.git.generation, result: Err(anyhow::anyhow!("not a repo")) });
+        let fail = |app: &App| {
+            AppMsg::Git(GitMsg::Branches {
+                generation: app.git.generation,
+                seq: app.git.branches_seq.current(),
+                result: Err(anyhow::anyhow!("not a repo")),
+            })
+        };
         app.handle_msg(fail(&app));
         app.handle_msg(fail(&app));
         assert_eq!(errors(&app), 1);
@@ -4514,7 +4570,7 @@ pub(crate) mod tests {
         app.perform(Action::Git(GitAction::FocusMessage));
         app.perform(Action::Git(GitAction::ToggleAmend));
         let head = crate::git::repo::head_message(&app.workspace.root);
-        app.handle_msg(AppMsg::Git(GitMsg::HeadMessage { generation: g, result: head }));
+        app.handle_msg(AppMsg::Git(GitMsg::HeadMessage { generation: g, seq: app.git.head_message_seq.current(), result: head }));
         assert_eq!(app.git_panel.message.text, "init");
         // Amending needs no staged changes.
         app.handle_key(KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE));
@@ -4536,7 +4592,7 @@ pub(crate) mod tests {
         app.git_panel.message.clear();
         app.perform(Action::Git(GitAction::ToggleAmend));
         let head = crate::git::repo::head_message(&app.workspace.root);
-        app.handle_msg(AppMsg::Git(GitMsg::HeadMessage { generation: g, result: head }));
+        app.handle_msg(AppMsg::Git(GitMsg::HeadMessage { generation: g, seq: app.git.head_message_seq.current(), result: head }));
         assert_eq!(app.git_panel.message.text, "init 2");
         app.perform(Action::Git(GitAction::ToggleAmend));
         assert!(app.git_panel.message.text.is_empty());
@@ -4590,7 +4646,7 @@ pub(crate) mod tests {
         let g = app.git.generation;
         let feed_stashes = |app: &mut App| {
             let result = crate::git::repo::stashes(&app.workspace.root);
-            app.handle_msg(AppMsg::Git(GitMsg::Stashes { generation: g, result }));
+            app.handle_msg(AppMsg::Git(GitMsg::Stashes { generation: g, seq: app.git.stashes_seq.current(), result }));
         };
         app.perform(Action::Git(GitAction::TabStash));
         app.perform(Action::Git(GitAction::StashPush));

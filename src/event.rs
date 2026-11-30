@@ -58,9 +58,11 @@ pub enum AppMsg {
     Git(crate::git::GitMsg),
     /// yman results (`yman::YmanService`), tagged with the workspace generation.
     Yman(crate::yman::YmanMsg),
-    /// `git worktree list`, tagged with the workspace generation like `GitMsg`.
+    /// `git worktree list`, tagged with the workspace generation like `GitMsg`;
+    /// only the newest load applies.
     Worktrees {
         generation: u64,
+        seq: u64,
         result: anyhow::Result<Vec<crate::worktree::Worktree>>,
     },
     /// A saved session and its files (`files[i]` belongs to
