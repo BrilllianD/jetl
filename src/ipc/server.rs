@@ -6,7 +6,7 @@ use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use tokio::net::UnixListener;
@@ -15,7 +15,8 @@ use tokio::sync::Notify;
 
 use super::{Ask, Hello, PROTOCOL, build_id, ensure_dir, read_frame, runtime_dir, socket_path, write_frame};
 use crate::event::AppMsg;
-use crate::query::cli::{Settings, answer_lines, resolve_root};
+use crate::query::cli::{Io, Settings, answer_lines, resolve_root, route};
+use crate::query::gates::{self, GateRun};
 use crate::query::live::LiveSource;
 use crate::query::section;
 
@@ -115,10 +116,12 @@ pub async fn serve_with(opts: ServeOpts) -> i32 {
     // The start runs beside the accept loop: on a big tree it can take long, and asks must not wait.
     let watcher = tokio::task::spawn_blocking({
         let (root, tx) = (opts.root.clone(), tx.clone());
-        move || crate::files::watch::start(&root, 0, tx)
+        move || crate::files::watch::start(&root, 0, tx).map_err(|e| tracing::warn!("watcher: {e}")).ok()
     });
 
     let activity = Arc::new(Activity { busy: AtomicUsize::new(0), tick: Notify::new() });
+    let gates = Arc::new(GateSlot { state: Mutex::new(GateState { running: false, runs: 0, last: None }), done: Condvar::new() });
+    let root = Arc::new(opts.root.clone());
     let idle = tokio::time::sleep(opts.idle);
     tokio::pin!(idle);
 
@@ -159,7 +162,8 @@ pub async fn serve_with(opts: ServeOpts) -> i32 {
                     continue;
                 }
                 let (live, stop, build, activity) = (live.clone(), stop.clone(), build.clone(), activity.clone());
-                tokio::task::spawn_blocking(move || handle(stream, &live, &stop, &build, &activity));
+                let (gates, root) = (gates.clone(), root.clone());
+                tokio::task::spawn_blocking(move || handle(stream, &live, &stop, &build, &activity, &gates, &root));
             }
         }
     }
@@ -168,9 +172,6 @@ pub async fn serve_with(opts: ServeOpts) -> i32 {
     // A start still walking a big tree cannot be cancelled; wait a second at most, `main` then
     // leaves through `std::process::exit` and the OS drops the watch.
     if let Ok(started) = tokio::time::timeout(Duration::from_secs(1), watcher).await {
-        if let Ok(Err(e)) = &started {
-            tracing::warn!("watcher: {e}");
-        }
         drop(started);
     }
     drop(tx);
@@ -193,7 +194,67 @@ fn save_cache(live: &Mutex<LiveSource>, force: bool) {
     }
 }
 
-fn handle(stream: UnixStream, live: &Mutex<LiveSource>, stop: &Notify, build: &str, activity: &Activity) {
+struct GateState {
+    running: bool,
+    runs: u64,
+    last: Option<GateRun>,
+}
+
+/// One gate chain at a time: a request during a run waits for it and shares its result.
+struct GateSlot {
+    state: Mutex<GateState>,
+    done: Condvar,
+}
+
+/// Publishes the run's result and wakes the waiters, also when the run panicked (result `None`).
+struct Finish<'a> {
+    slot: &'a GateSlot,
+    result: Option<GateRun>,
+}
+
+impl Drop for Finish<'_> {
+    fn drop(&mut self) {
+        let mut st = self.slot.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.running = false;
+        st.runs += 1;
+        st.last = self.result.take();
+        self.slot.done.notify_all();
+    }
+}
+
+impl GateSlot {
+    /// Runs the chain, or waits for the run in progress and returns its result.
+    fn run(&self, root: &Path) -> Result<(GateRun, bool), String> {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if st.running {
+            let n = st.runs;
+            while st.runs == n {
+                st = self.done.wait(st).unwrap_or_else(|e| e.into_inner());
+            }
+            return st.last.clone().map(|r| (r, false)).ok_or_else(|| "gate run failed".to_string());
+        }
+        st.running = true;
+        drop(st);
+        let mut fin = Finish { slot: self, result: None };
+        // Slice 7: cache lookup before the run, store after it (GateCache).
+        let run = gates::run(root);
+        fin.result = Some(run.clone());
+        Ok((run, false))
+    }
+}
+
+struct DaemonIo<'a> {
+    slot: &'a GateSlot,
+    root: &'a Path,
+}
+
+impl Io for DaemonIo<'_> {
+    fn gates(&mut self) -> Result<(GateRun, bool), String> {
+        self.slot.run(self.root)
+    }
+}
+
+fn handle(stream: UnixStream, live: &Mutex<LiveSource>, stop: &Notify, build: &str, activity: &Activity, slot: &GateSlot, root: &Path) {
     let Ok(read_half) = stream.try_clone() else { return };
     let mut reader = BufReader::new(read_half);
     let mut writer = stream;
@@ -209,9 +270,12 @@ fn handle(stream: UnixStream, live: &Mutex<LiveSource>, stop: &Notify, build: &s
     while let Ok(Some(ask)) = read_frame::<Ask>(&mut reader) {
         let _busy = activity.busy();
         live.lock().unwrap_or_else(|e| e.into_inner()).begin_request();
+        let mut io = DaemonIo { slot, root };
         let reply = answer_lines(&ask.lines, |l| {
-            let mut g = live.lock().unwrap_or_else(|e| e.into_inner());
-            section(l, &mut *g)
+            route(l, &mut io, |l| {
+                let mut g = live.lock().unwrap_or_else(|e| e.into_inner());
+                section(l, &mut *g)
+            })
         });
         if write_frame(&mut writer, &reply).is_err() {
             return;
@@ -298,6 +362,112 @@ pub(crate) mod tests {
 
     fn hello(build: &str) -> Hello {
         Hello { hello: PROTOCOL, build: build.into() }
+    }
+
+    fn gate_file(root: &Path, gates: &[(&str, &str)]) {
+        let mut text = String::new();
+        for (name, run) in gates {
+            text.push_str(&format!("[[gate]]\nname = \"{name}\"\nrun = \"{run}\"\n"));
+        }
+        std::fs::create_dir_all(root.join(".jetl")).unwrap();
+        std::fs::write(root.join(".jetl/gates.toml"), text).unwrap();
+    }
+
+    /// Drops a trailing ` <digits>.<digit>s` timing from each line.
+    fn strip_secs(s: &str) -> String {
+        let one = |l: &str| -> String {
+            let timing = l.strip_suffix('s').and_then(|t| t.rsplit_once(' ')).filter(|(_, tail)| {
+                tail.split_once('.').is_some_and(|(a, b)| {
+                    !a.is_empty() && a.bytes().all(|c| c.is_ascii_digit()) && b.len() == 1 && b.bytes().all(|c| c.is_ascii_digit())
+                })
+            });
+            timing.map_or_else(|| l.to_string(), |(head, _)| head.to_string())
+        };
+        s.lines().map(one).collect::<Vec<_>>().join("\n")
+    }
+
+    async fn wait_for(path: &Path) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !path.exists() {
+            assert!(Instant::now() < deadline, "counter file never appeared");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    fn gates_ask(sock: PathBuf) -> tokio::task::JoinHandle<Reply> {
+        tokio::task::spawn_blocking(move || exchange(&sock, hello("b"), &[lines(&["gates"])]).1.remove(0))
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn daemon_gates_like_headless() {
+        let root = tmp("gl");
+        gate_file(&root, &[("a", "true"), ("b", "echo boom; false")]);
+        let rt = root.join("rt");
+        let (handle, sock) = start(opts(&root, &rt, "b")).await;
+        let got = gates_ask(sock).await.unwrap();
+        let want =
+            crate::query::cli::headless(&root, &lines(&["gates"]), &Settings { show_hidden: false, show_ignored: false, cache_dir: None });
+        assert_eq!((got.code, want.code), (0, 0));
+        assert_eq!(strip_secs(&got.out), strip_secs(&want.out));
+        assert!(got.out.contains("boom"));
+        handle.abort();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn gates_waiter_shares_the_run() {
+        let root = tmp("gw");
+        let count = tmp("gw-count").join("count");
+        gate_file(&root, &[("a", &format!("echo x >> {}; sleep 1", count.display()))]);
+        let rt = root.join("rt");
+        let (handle, sock) = start(opts(&root, &rt, "b")).await;
+        let a = gates_ask(sock.clone());
+        wait_for(&count).await;
+        let b = gates_ask(sock);
+        let (a, b) = (a.await.unwrap(), b.await.unwrap());
+        assert_eq!(a, b);
+        assert_eq!(std::fs::read_to_string(&count).unwrap().lines().count(), 1);
+        handle.abort();
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(count.parent().unwrap());
+    }
+
+    #[cfg(feature = "lang-rust")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn engine_answers_during_gate_run() {
+        let root = tmp("ge");
+        std::fs::write(root.join("a.rs"), "fn alpha() {}\nfn beta() { alpha(); }\n").unwrap();
+        let count = tmp("ge-count").join("count");
+        gate_file(&root, &[("a", &format!("echo x >> {}; sleep 2", count.display()))]);
+        let rt = root.join("rt");
+        let (handle, sock) = start(opts(&root, &rt, "b")).await;
+        let a = gates_ask(sock.clone());
+        wait_for(&count).await;
+        let sock_b = sock.clone();
+        let out =
+            tokio::task::spawn_blocking(move || exchange(&sock_b, hello("b"), &[lines(&["outline a.rs"])]).1.remove(0)).await.unwrap();
+        assert_eq!(out.code, 0);
+        assert!(out.out.contains("alpha"), "{}", out.out);
+        assert!(!a.is_finished());
+        a.await.unwrap();
+        handle.abort();
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(count.parent().unwrap());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn gate_run_holds_off_idle() {
+        let root = tmp("gi");
+        gate_file(&root, &[("a", "sleep 1.2")]);
+        let rt = root.join("rt");
+        let mut o = opts(&root, &rt, "b");
+        o.idle = Duration::from_millis(400);
+        let (handle, sock) = start(o).await;
+        let r = gates_ask(sock).await.unwrap();
+        assert_eq!(r.code, 0);
+        assert!(!handle.is_finished());
+        handle.abort();
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[cfg(feature = "lang-rust")]
