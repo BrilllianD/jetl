@@ -1293,10 +1293,8 @@ impl App {
             // are editor-global, so one still held would block another's.
             for &(k, i) in &kept {
                 let f = &set.files[k];
-                if let Some(Ok(bytes)) = files.get(k)
-                    && let Ok(text) = String::from_utf8(bytes.clone())
-                {
-                    self.editor.reload_clean(&f.path, text, &mut sink);
+                if let Some(Ok(bytes)) = files.get(k) {
+                    self.editor.reload_clean_bytes(&f.path, bytes.clone(), &mut sink);
                 }
                 self.editor.buffers[i].set_bookmarks(&f.bookmarks);
             }
@@ -2704,6 +2702,23 @@ mod tests {
         assert_eq!(a.grouped(), vec![("zeta".to_string(), 4)]);
         let b = &app.editor.buffers[app.editor.index_of(&incoming.files[0].path).unwrap()];
         assert_eq!(b.digits(), vec![(1, 3)]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_non_utf8_kept_tab_takes_the_disk_text() {
+        let new_a = b"x\n\xff\n0\n1\n2\n3\n";
+        let (mut app, dir, incoming, files) = kept_tab_swap("kept-tab-lossy", new_a);
+        let a_path = incoming.files[1].path.clone();
+        std::fs::write(&a_path, new_a).unwrap();
+        let f = std::fs::OpenOptions::new().write(true).open(&a_path).unwrap();
+        f.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(10)).unwrap();
+        land(&mut app, &incoming, files);
+        let a = &app.editor.buffers[app.editor.index_of(&a_path).unwrap()];
+        assert_eq!(a.text(), String::from_utf8_lossy(new_a));
+        assert!(a.lossy);
+        assert!(!a.dirty());
+        assert_eq!(a.bookmarks.keys().copied().collect::<Vec<_>>(), vec![1, 4]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
