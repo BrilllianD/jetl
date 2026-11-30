@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - The symbol index cache is written at most once a minute while jetl runs, and always on quit and when switching projects; before, every index run that changed a file rewrote the whole cache file (yman 567).
+- Help > Keymap Reference shows the effective key bindings, user overrides included, in a read-only tab instead of opening the project's `docs/KEYMAP.md` (yman 525).
 
 ### Fixed
 

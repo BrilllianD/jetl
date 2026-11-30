@@ -1648,13 +1648,11 @@ impl App {
     }
 
     fn keymap_reference(&mut self) {
-        let local = self.workspace.root.join("docs/KEYMAP.md");
-        if local.is_file() {
-            self.open_file(local, true);
-        } else {
-            let url = concat!(env!("CARGO_PKG_REPOSITORY"), "/src/main/docs/KEYMAP.md");
-            self.notify(Level::Info, format!("Keymap reference: {url}"));
-        }
+        let text = self.keymap.markdown();
+        let at = self.editor.open_text_tab("Keymap Reference", &text);
+        let id = self.editor.buffers[at].id;
+        self.editor.set_language(id, crate::editor::syntax::language_for_name("markdown"), &self.theme);
+        self.focus.set(PanelId::Editor);
     }
 
     /// JetBrains semantics: hidden -> show and focus; visible but unfocused ->
@@ -3670,6 +3668,28 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn keymap_reference_shows_the_effective_keymap() {
+        let (mut app, dir) = test_app("keymap-ref");
+        std::fs::create_dir_all(app.workspace.root.join("docs")).unwrap();
+        std::fs::write(app.workspace.root.join("docs/KEYMAP.md"), "decoy").unwrap();
+        app.keymap.bind_str("global", "ctrl-alt-shift-k", "app.about").unwrap();
+        app.perform(Action::App(AppAction::KeymapReference));
+        let tab = app.editor.active_buffer().unwrap();
+        assert!(tab.name == "Keymap Reference" && tab.path.is_none() && tab.read_only, "{:?}", tab.name);
+        let first = tab.rope.to_string();
+        assert!(first.contains("Ctrl+Alt+Shift+K"), "{first}");
+        assert!(!first.contains("decoy"));
+        let count = app.editor.buffers.len();
+        app.keymap.bind_str("global", "ctrl-alt-shift-k", "none").unwrap();
+        app.perform(Action::App(AppAction::KeymapReference));
+        assert_eq!(app.editor.buffers.len(), count);
+        let second = app.editor.active_buffer().unwrap().rope.to_string();
+        assert_ne!(first, second);
+        assert!(!second.contains("Ctrl+Alt+Shift+K"), "{second}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
     async fn f10_opens_the_main_menu_and_about_shows_the_version() {
         use crossterm::event::KeyModifiers;
         let (mut app, dir) = test_app("main-menu");
@@ -3704,8 +3724,9 @@ pub(crate) mod tests {
         app.handle_key(key(KeyCode::Down));
         app.handle_key(key(KeyCode::Enter));
         assert!(app.menu_bar.is_none());
-        // No docs/KEYMAP.md in this project: the online copy.
-        assert!(app.notifications.last().is_some_and(|n| n.text.ends_with("/docs/KEYMAP.md")), "{:?}", app.notifications);
+        // The reference opens as a read-only tab built from the effective keymap.
+        let tab = app.editor.active_buffer().unwrap();
+        assert!(tab.name == "Keymap Reference" && tab.read_only, "{:?}", tab.name);
         app.handle_key(key(KeyCode::F(10)));
         app.handle_key(key(KeyCode::Char('h')));
         app.handle_key(key(KeyCode::Up));

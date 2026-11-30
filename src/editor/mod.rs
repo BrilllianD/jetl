@@ -466,6 +466,39 @@ impl Editor {
         self.mru.iter().filter_map(|id| self.buffers.iter().find(|b| b.id == *id)).filter_map(|b| b.path.clone()).collect()
     }
 
+    /// Show `text` in a read-only tab named `name` that belongs to no file;
+    /// returns its index. A tab of that name is refreshed in place, so
+    /// opening the same text twice never leaves two tabs.
+    pub fn open_text_tab(&mut self, name: &str, text: &str) -> usize {
+        let reuse = self.buffers.iter().position(|b| {
+            b.path.is_none() && b.read_only && b.name == name && b.preview.is_none() && b.search_tab.is_none() && b.diff.is_none()
+        });
+        let id = reuse.map_or_else(
+            || {
+                self.next_id += 1;
+                self.next_id - 1
+            },
+            |at| self.buffers[at].id,
+        );
+        let mut buf = Buffer::from_text(id, None, text, false);
+        buf.name = name.to_string();
+        buf.read_only = true;
+        buf.indent = indent::FileSettings::default().indent(&buf.rope, self.tab_width);
+        buf.view.wrap.on = false;
+        let at = match reuse {
+            Some(at) => {
+                self.buffers[at] = buf;
+                at
+            }
+            None => {
+                self.buffers.push(buf);
+                self.buffers.len() - 1
+            }
+        };
+        self.activate_index(at);
+        at
+    }
+
     /// Add a loaded file as a new tab and make it active. The language
     /// comes from the path, else a shebang or modeline; its highlighting is
     /// attached only below `max_highlight_bytes`. The
