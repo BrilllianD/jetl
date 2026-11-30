@@ -229,7 +229,7 @@ Checks `jetl --mcp` by hand: the frames a client sends, piped into the binary.
 5. A failing request: send step 2's frames with `bogus x` in place of the
    outline request (`body` of an unknown name is a normal answer, `none`). Expect
    `isError` true and the text `jetl --query: unknown verb: bogus x`.
-6. Stop the daemon step 2 spawned: `pkill -f "target/debug/jetl --serve"`; the
+6. Stop the daemon step 2 spawned: `pkill -f "target/debug/jetl [-]-serve"`; the
    socket under `$XDG_RUNTIME_DIR/jetl` disappears.
 
 ## Manual: the tmux harness

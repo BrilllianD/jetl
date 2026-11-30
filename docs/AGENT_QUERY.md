@@ -31,6 +31,7 @@ A request line is split on ASCII whitespace; the first token is the verb.
 | `refs NAME` | where NAME is used, project-wide (`@reference.*` tags, by name) |
 | `grep REGEX...` | regex search over the project |
 | `grep PATH REGEX...` | regex search under a file or directory |
+| `gates` | runs the repo's gate chain (`.jetl/gates.toml`); no arguments; never parsed by the query engine, see `## Gates` |
 
 PATH is relative to the root and `/`-separated; an absolute path under the root is accepted. A path with a `..` component, or an absolute path outside the root, is treated as missing.
 
@@ -140,9 +141,52 @@ An outline over its cap is reduced by depth instead of cut: the deepest level wh
 2. Get a function by name with `body` instead of `Read`.
 3. Put several requests in one call: `jetl --query 'outline a.rs' 'body A::f' 'refs f'`.
 
+## Gates
+
+`jetl --query gates` runs the repo's gate chain and answers with the verdict. The chain is `.jetl/gates.toml`, a list of `[[gate]]` tables with `name` and `run`. Gates run in file order, each as `sh -c RUN` in the root, stdout and stderr combined. The chain stops at the first failure; the gates after it are `skip`. This repo's file:
+
+```toml
+# Gate chain for `jetl --query gates` (docs/AGENT_QUERY.md); runs in order, stops at the first failure.
+[[gate]]
+name = "fmt"
+run = "cargo fmt --check"
+
+[[gate]]
+name = "clippy"
+run = "cargo clippy --all-targets -- -D warnings"
+
+[[gate]]
+name = "test"
+run = "cargo test"
+
+[[gate]]
+name = "msrv"
+run = "CARGO_INCREMENTAL=0 cargo +1.90 test"
+```
+
+The section is headed `# gates`, then a verdict row (`verdict: pass (ran)` or `verdict: fail (ran)`), then one row per gate: `NAME pass 1.3s`, `NAME fail 0.0s` (seconds with one decimal) or `NAME skip`. Each failed gate then gets a `## NAME` block with the last 80 lines of its output.
+
+    $ jetl --query gates
+    # gates
+    verdict: fail (ran)
+    fmt pass 0.3s
+    clippy fail 4.1s
+    test skip
+    msrv skip
+    ## clippy
+    ...
+
+Two one-line answers: `no gate file: .jetl/gates.toml` when the file is missing, and `.jetl/gates.toml: <message>` when it does not parse.
+
+A failing verdict is still exit code 0: read the verdict row, not the code. Exit code 2 stays for usage errors.
+
+The daemon runs one chain at a time. A `gates` request that arrives during a run waits and gets that run's result. `--query` waits for `gates` without a timeout; the chain here takes minutes.
+
 ## MCP
 
 `jetl --mcp` serves the same requests to MCP clients over stdio (newline-delimited JSON-RPC 2.0). It is rooted as `--query` roots itself: the git work tree of the current directory, else the current directory. The tool `query` takes `{"requests": [string]}`, one request line per item as in `## Requests`. The text it returns is byte for byte what `jetl --query` prints on stdout; when a request fails, `isError` is true and the stderr lines are appended. It asks the project's daemon and falls back to headless exactly as `--query` does (`JETL_NO_DAEMON=1` included). Accepted protocol versions: `2025-06-18`, `2025-03-26`, `2024-11-05`.
+
+The tool `gates` takes no input and returns the same text as `jetl --query gates`. The call lasts as long as the chain (minutes here); the server answers nothing else meanwhile and replies in order afterwards. A client with a shorter tool timeout needs it raised. Claude Code needs nothing: `MCP_TOOL_TIMEOUT` (milliseconds) defaults to about 28 hours. Its limit that matters is the idle window, 30 minutes for a stdio server that sends no response and no progress notification (`CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT`).
 
 The repo's `.mcp.json` registers it as `jetl-agent --mcp` with `alwaysLoad`, so `jetl-agent` must be on `PATH` and be a build that knows `--mcp`.
 
