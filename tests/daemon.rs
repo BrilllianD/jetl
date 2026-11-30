@@ -20,6 +20,7 @@ fn env(name: &str) -> Env {
     std::fs::create_dir_all(dir.join("rt")).unwrap();
     std::fs::create_dir_all(dir.join("root")).unwrap();
     std::fs::write(dir.join("root/a.rs"), "fn alpha() {}\n").unwrap();
+    std::fs::write(dir.join("root/.h.rs"), "fn alpha() {}\n").unwrap();
     let dir = std::fs::canonicalize(&dir).unwrap();
     Env { rt: dir.join("rt"), root: dir.join("root"), dir }
 }
@@ -45,6 +46,22 @@ impl Env {
             c.env("JETL_NO_DAEMON", "1");
         }
         c.args(["--query", "--root"]).arg(&self.root).arg("grep alpha").output().unwrap()
+    }
+
+    /// Settings are read when a process starts: a daemon started before this call keeps showing
+    /// dotfiles, a headless query made after it hides them.
+    fn hide_dotfiles(&self) {
+        let cfg = self.dir.join("home/config/jetl");
+        std::fs::create_dir_all(&cfg).unwrap();
+        std::fs::write(cfg.join("config.toml"), "[lsp]\nenabled = false\n[files]\nshow_hidden = false\n").unwrap();
+    }
+
+    /// Asserts that the next daemon-backed query was answered by the running daemon.
+    fn assert_daemon_answers(&self, daemon_out: &[u8]) {
+        self.hide_dotfiles();
+        let headless = self.query(true);
+        assert_ne!(headless.stdout, daemon_out, "headless must hide the dotfile");
+        assert_eq!(self.query(false).stdout, daemon_out, "answered from the daemon's settings, not headless");
     }
 
     fn connects(&self, secs: u64) -> bool {
@@ -85,7 +102,7 @@ fn query_spawns_a_daemon() {
     assert_eq!(got.status.code(), Some(0));
     assert_eq!(got.stdout, want.stdout);
     assert!(e.connects(5), "no daemon after --query");
-    assert_eq!(e.query(false).stdout, want.stdout);
+    e.assert_daemon_answers(&want.stdout);
     e.stop();
     let _ = std::fs::remove_dir_all(&e.dir);
 }
@@ -121,6 +138,7 @@ fn other_build_is_replaced() {
     };
     assert_eq!(status.code(), Some(0));
     assert!(e.connects(5), "new daemon not listening");
+    e.assert_daemon_answers(&want.stdout);
     e.stop();
     let _ = std::fs::remove_dir_all(&e.dir);
 }

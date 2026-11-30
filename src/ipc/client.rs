@@ -35,10 +35,11 @@ pub fn ask(runtime_dir: &Path, root: &Path, lines: &[String]) -> anyhow::Result<
     ask_with(runtime_dir, root, lines, &build_id(), &mut || spawn_daemon(runtime_dir, root))
 }
 
-/// One connect and `session`: `Ok(None)` when no daemon is there.
-fn probe(sock: &Path, build: &str, lines: &[String]) -> anyhow::Result<Option<Session>> {
+/// One connect and `session`: `Ok(None)` when no daemon is there. `release` runs once the
+/// handshake matched, before the `Ask` is sent.
+fn probe(sock: &Path, build: &str, lines: &[String], release: impl FnOnce()) -> anyhow::Result<Option<Session>> {
     match UnixStream::connect(sock) {
-        Ok(s) => Ok(Some(session(s, build, lines)?)),
+        Ok(s) => Ok(Some(session_with(s, build, lines, release)?)),
         Err(e) if not_there(&e) => Ok(None),
         Err(e) => Err(e).context("connect"),
     }
@@ -64,15 +65,29 @@ pub(crate) fn ask_with(
     build: &str,
     spawn: &mut dyn FnMut() -> io::Result<()>,
 ) -> anyhow::Result<Reply> {
+    ask_locked(runtime_dir, root, lines, build, spawn, LOCK_WAIT)
+}
+
+/// The spawn lock covers deciding, spawning and the wait until the socket accepts; the `Ask`
+/// (which may wait for a cold index) runs without it.
+fn ask_locked(
+    runtime_dir: &Path,
+    root: &Path,
+    lines: &[String],
+    build: &str,
+    spawn: &mut dyn FnMut() -> io::Result<()>,
+    lock_wait: Duration,
+) -> anyhow::Result<Reply> {
     let sock = socket_path(runtime_dir, root);
-    let first = probe(&sock, build, lines)?;
+    let first = probe(&sock, build, lines, || {})?;
     if let Some(Session::Reply(r)) = first {
         return Ok(r);
     }
     let mut mismatch = matches!(first, Some(Session::Mismatch));
-    let _lock = SpawnLock::acquire(&sock.with_extension("lock")).context("spawn lock")?;
+    let lock = std::cell::RefCell::new(Some(SpawnLock::acquire(&sock.with_extension("lock"), lock_wait).context("spawn lock")?));
+    let release = || drop(lock.borrow_mut().take());
     // Another client may have started the daemon while this one waited for the lock.
-    match probe(&sock, build, lines) {
+    match probe(&sock, build, lines, release) {
         Ok(Some(Session::Reply(r))) => return Ok(r),
         Ok(Some(Session::Mismatch)) => mismatch = true,
         Ok(None) | Err(_) => {}
@@ -91,7 +106,7 @@ pub(crate) fn ask_with(
         Err(_) => false,
     });
     let Some(stream) = stream.filter(|_| up) else { return Err(anyhow!("daemon did not come up")) };
-    match session(stream, build, lines)? {
+    match session_with(stream, build, lines, release)? {
         Session::Reply(r) => Ok(r),
         Session::Mismatch => Err(anyhow!("daemon build differs")),
     }
@@ -130,14 +145,14 @@ fn spawn_daemon(runtime_dir: &Path, root: &Path) -> io::Result<()> {
 struct SpawnLock(#[allow(dead_code)] std::fs::File);
 
 impl SpawnLock {
-    fn acquire(path: &Path) -> io::Result<SpawnLock> {
+    fn acquire(path: &Path, wait: Duration) -> io::Result<SpawnLock> {
         use std::os::fd::AsRawFd;
         use std::os::unix::fs::OpenOptionsExt;
         if let Some(parent) = path.parent() {
             super::ensure_dir(parent)?;
         }
         let file = std::fs::OpenOptions::new().create(true).write(true).truncate(false).mode(0o600).open(path)?;
-        let end = Instant::now() + LOCK_WAIT;
+        let end = Instant::now() + wait;
         loop {
             // SAFETY: the fd is valid and owned by `file` for the whole call.
             if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
@@ -155,8 +170,9 @@ impl SpawnLock {
     }
 }
 
-/// Handshake, then one `Ask` and its `Reply`.
-pub(crate) fn session(stream: UnixStream, build: &str, lines: &[String]) -> anyhow::Result<Session> {
+/// Handshake, then one `Ask` and its `Reply`; `release` runs when the handshake matched,
+/// before the `Ask` is sent.
+fn session_with(stream: UnixStream, build: &str, lines: &[String], release: impl FnOnce()) -> anyhow::Result<Session> {
     stream.set_read_timeout(Some(HANDSHAKE_TIMEOUT))?;
     stream.set_write_timeout(Some(HANDSHAKE_TIMEOUT))?;
     let mut reader = BufReader::new(stream.try_clone()?);
@@ -167,6 +183,7 @@ pub(crate) fn session(stream: UnixStream, build: &str, lines: &[String]) -> anyh
     if theirs != ours {
         return Ok(Session::Mismatch);
     }
+    release();
     let gates = lines.iter().any(|l| l.split_whitespace().next() == Some("gates"));
     writer.set_read_timeout((!gates).then_some(REPLY_TIMEOUT))?;
     write_frame(&mut writer, &Ask { lines: lines.to_vec() })?;
@@ -183,6 +200,10 @@ mod tests {
     use crate::ipc::server::serve_with;
     use crate::ipc::server::tests::{opts, start, tmp};
     use crate::query::cli::{Settings, headless};
+
+    fn session(stream: UnixStream, build: &str, lines: &[String]) -> anyhow::Result<Session> {
+        session_with(stream, build, lines, || {})
+    }
 
     fn lines(l: &[&str]) -> Vec<String> {
         l.iter().map(|s| s.to_string()).collect()
@@ -290,6 +311,60 @@ mod tests {
         assert!(replies.iter().all(|r| *r == want));
         assert_eq!(count.load(Ordering::SeqCst), 1);
         stop_daemon(&rt, &root);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Fake daemon: binds `sock` now, answers one connection; with `hold` it reads the `Ask`,
+    /// signals `asked` and replies only after `hold` fires.
+    fn fake_daemon(sock: &Path, hold: Option<std::sync::mpsc::Receiver<()>>, asked: std::sync::mpsc::Sender<()>) {
+        let listener = std::os::unix::net::UnixListener::bind(sock).unwrap();
+        std::thread::spawn(move || {
+            let (s, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(s.try_clone().unwrap());
+            let mut w = s;
+            let hello = Hello { hello: PROTOCOL, build: "b".into() };
+            let _ = read_frame::<Hello>(&mut reader);
+            write_frame(&mut w, &hello).unwrap();
+            let _ = read_frame::<Ask>(&mut reader);
+            let _ = asked.send(());
+            if let Some(h) = hold {
+                let _ = h.recv();
+            }
+            let _ = write_frame(&mut w, &Reply { out: "x".into(), err: String::new(), code: 0 });
+        });
+    }
+
+    #[test]
+    fn slow_reply_does_not_hold_the_spawn_lock() {
+        use std::sync::mpsc::channel;
+        let root = tmp("client-lock");
+        let rt = root.join("rt");
+        let sock = socket_path(&rt, &root);
+        let (asked_tx, asked_rx) = channel();
+        let (hold_tx, hold_rx) = channel();
+        let (sock1, asked1) = (sock.clone(), asked_tx.clone());
+        let mut hold_rx = Some(hold_rx);
+        let (rt1, root1) = (rt.clone(), root.clone());
+        let first = std::thread::spawn(move || {
+            let mut spawn = move || {
+                fake_daemon(&sock1, hold_rx.take(), asked1.clone());
+                Ok(())
+            };
+            ask_locked(&rt1, &root1, &lines(&["grep a"]), "b", &mut spawn, Duration::from_millis(300))
+        });
+        asked_rx.recv_timeout(Duration::from_secs(5)).expect("first client reached the daemon");
+        // The first daemon's socket is gone; the second client must spawn its own, under the lock.
+        std::fs::remove_file(&sock).unwrap();
+        let sock2 = sock.clone();
+        let mut spawn2 = move || {
+            fake_daemon(&sock2, None, asked_tx.clone());
+            Ok(())
+        };
+        let second = ask_locked(&rt, &root, &lines(&["grep a"]), "b", &mut spawn2, Duration::from_millis(300));
+        hold_tx.send(()).unwrap();
+        let first = first.join().unwrap();
+        assert_eq!(second.expect("second client got the lock while the first reply was pending").out, "x");
+        assert_eq!(first.unwrap().out, "x");
         let _ = std::fs::remove_dir_all(&root);
     }
 
