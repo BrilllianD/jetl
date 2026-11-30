@@ -20,7 +20,7 @@ pub mod gutter;
 pub mod indent;
 pub mod inlay;
 mod io;
-pub use io::DiskChange;
+pub use io::{CleanRead, CleanText, DiskChange, read_clean};
 pub mod merge;
 pub mod nav;
 mod numbers;
@@ -139,6 +139,8 @@ fn adopt_moved_path(b: &mut Buffer, path: PathBuf, mut s: PathSetup, tab_width: 
 pub struct Editor {
     /// The open documents; tab order lives in the groups.
     pub buffers: Vec<Buffer>,
+    /// Number of the last `clean_reload_requests`; older results are dropped.
+    clean_reload_seq: u64,
     /// The panes; at least one, each a leaf of `tree`.
     groups: Vec<TabGroup>,
     tree: SplitNode,
@@ -274,6 +276,7 @@ impl Editor {
     pub fn new(config: &Config) -> Self {
         let mut ed = Self {
             buffers: Vec::new(),
+            clean_reload_seq: 0,
             find_action: None,
             groups: vec![TabGroup::new(0)],
             tree: SplitNode::Leaf(0),
@@ -1019,22 +1022,11 @@ impl Editor {
     /// Re-read unmodified buffers whose file changed on disk (after a branch
     /// switch or pull). The reload is one undoable transaction; the texts
     /// replaced go to `sink` as local history snapshots. Returns the number
-    /// of reloaded buffers.
+    /// of reloaded buffers. The app reads off the loop instead; yman 521
+    /// task 3 removes this synchronous form.
     pub fn reload_clean_from_disk(&mut self, sink: &mut Vec<crate::history::Capture>) -> usize {
-        let mut n = 0;
-        for b in &mut self.buffers {
-            let Some(path) = b.path.clone() else { continue };
-            if b.dirty() {
-                continue;
-            }
-            let Ok(bytes) = std::fs::read(&path) else { continue };
-            let Ok(text) = String::from_utf8(bytes) else { continue };
-            if let Some(old) = io::replace_with_disk_text(b, text, &path) {
-                sink.push(crate::history::Capture::rope(path, old, crate::history::Kind::BeforeReload));
-                n += 1;
-            }
-        }
-        n
+        let (seq, reads) = self.clean_reload_requests();
+        self.apply_clean_reloads(seq, read_clean(reads), sink)
     }
 
     pub fn handle_action(&mut self, a: &EditorAction, cx: &mut Ctx) -> bool {
@@ -3919,6 +3911,186 @@ mod tests {
         ed.buffers[0].undo();
         assert_eq!(ed.reload_clean_from_disk(&mut sink), 1);
         assert!(matches!(sink.as_slice(), [Capture { text: CaptureText::Rope(r), .. }] if r == "new\n"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn reload_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("jetl-test-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn reload_clean_bytes_takes_invalid_utf8_lossily() {
+        let dir = reload_dir("reload-bytes-lossy");
+        let path = dir.join("a.txt");
+        std::fs::write(&path, "old\n").unwrap();
+        let mut ed = Editor::new(&Config::default());
+        ed.open_text(path.clone(), "old\n", false, &Theme::default());
+        ed.buffers[0].disk_mtime = Some(std::time::UNIX_EPOCH);
+        let mut sink = Vec::new();
+        assert!(ed.reload_clean_bytes(&path, b"a\xffb\n".to_vec(), &mut sink));
+        let b = &ed.buffers[0];
+        assert_eq!(b.text(), "a\u{FFFD}b\n");
+        assert!(b.lossy && !b.dirty());
+        let [Capture { text: CaptureText::Rope(r), kind: Kind::BeforeReload, .. }] = sink.as_slice() else {
+            panic!("one capture: {sink:?}")
+        };
+        assert_eq!(r.to_string(), "old\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reload_clean_bytes_clears_lossy_for_valid_utf8() {
+        let dir = reload_dir("reload-bytes-valid");
+        let path = dir.join("a.txt");
+        std::fs::write(&path, "x\n").unwrap();
+        let mut ed = Editor::new(&Config::default());
+        ed.open_text(path.clone(), "a\u{FFFD}\n", true, &Theme::default());
+        assert!(ed.buffers[0].lossy);
+        ed.buffers[0].disk_mtime = Some(std::time::UNIX_EPOCH);
+        assert!(ed.reload_clean_bytes(&path, b"fine\n".to_vec(), &mut Vec::new()));
+        assert_eq!(ed.buffers[0].text(), "fine\n");
+        assert!(!ed.buffers[0].lossy);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reload_clean_bytes_skips_binary() {
+        let dir = reload_dir("reload-bytes-binary");
+        let path = dir.join("a.bin");
+        std::fs::write(&path, "old\n").unwrap();
+        let mut ed = Editor::new(&Config::default());
+        ed.open_text(path.clone(), "old\n", false, &Theme::default());
+        ed.buffers[0].disk_mtime = Some(std::time::UNIX_EPOCH);
+        let mut sink = Vec::new();
+        assert!(!ed.reload_clean_bytes(&path, b"a\0b\n".to_vec(), &mut sink));
+        assert_eq!(ed.buffers[0].text(), "old\n");
+        assert!(sink.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clean_reload_apply_skips_stale_results() {
+        let dir = reload_dir("clean-reload-apply");
+        let (pa, pb) = (dir.join("a.txt"), dir.join("b.txt"));
+        let mut ed = Editor::new(&Config::default());
+        for p in [&pa, &pb] {
+            std::fs::write(p, "old\n").unwrap();
+            ed.open_text(p.clone(), "old\n", false, &Theme::default());
+        }
+        let rewrite = |new: &str| {
+            for p in [&pa, &pb] {
+                std::fs::write(p, new).unwrap();
+                let f = std::fs::OpenOptions::new().write(true).open(p).unwrap();
+                f.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(10)).unwrap();
+            }
+        };
+        let mut sink = Vec::new();
+
+        // A file whose mtime equals the tab's is not read.
+        let (_, reads) = ed.clean_reload_requests();
+        assert_eq!(reads.len(), 2);
+        assert!(read_clean(reads).is_empty());
+
+        rewrite("new\n");
+        let (old_seq, reads) = ed.clean_reload_requests();
+        let old_texts = read_clean(reads);
+        assert_eq!(old_texts.len(), 2);
+        // Tab A is edited and undone: its version moved, it is clean again.
+        ed.buffers[0].insert("x", TxKind::Typing);
+        ed.buffers[0].undo();
+        let (seq, reads) = ed.clean_reload_requests();
+        assert_ne!(seq, old_seq);
+        assert_eq!(ed.apply_clean_reloads(old_seq, old_texts, &mut sink), 0, "an older request is dropped");
+        assert_eq!(ed.buffers[0].text(), "old\n");
+
+        // A fresh request, read and apply reloads both.
+        let texts = read_clean(reads);
+        assert_eq!(ed.apply_clean_reloads(seq, texts, &mut sink), 2);
+        assert_eq!((ed.buffers[0].text(), ed.buffers[1].text()), ("new\n".to_string(), "new\n".to_string()));
+
+        // The version of tab A moved after the request: only B reloads.
+        rewrite("newer\n");
+        let (seq, reads) = ed.clean_reload_requests();
+        let texts = read_clean(reads);
+        ed.buffers[0].insert("x", TxKind::Typing);
+        ed.buffers[0].undo();
+        assert_eq!(ed.apply_clean_reloads(seq, texts, &mut sink), 1);
+        assert_eq!((ed.buffers[0].text(), ed.buffers[1].text()), ("new\n".to_string(), "newer\n".to_string()));
+
+        // The file moved again between the read and the apply: skipped.
+        rewrite("newest\n");
+        let (seq, reads) = ed.clean_reload_requests();
+        let mut texts = read_clean(reads);
+        for t in &mut texts {
+            t.mtime = Some(std::time::UNIX_EPOCH);
+        }
+        assert_eq!(ed.apply_clean_reloads(seq, texts, &mut sink), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `cargo test --release --lib reload_clean_50_tabs_timing -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn reload_clean_50_tabs_timing() {
+        use std::time::{Duration, Instant, SystemTime};
+        let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+        let dir = reload_dir("reload-clean-timing");
+        let mut text = String::new();
+        for i in 0..10_000 {
+            text.push_str(&format!("    let value_{i} = compute_{i}(arg, other);\n"));
+        }
+        let mut ed = Editor::new(&Config::default());
+        for i in 0..50 {
+            let path = dir.join(format!("t{i:02}.rs"));
+            std::fs::write(&path, &text).unwrap();
+            let n = ed.open_text(path, &text, false, &Theme::default());
+            let mut tokens = Vec::with_capacity(40_000);
+            let mut at = 0;
+            for l in 0..10_000 {
+                let line = format!("    let value_{l} = compute_{l}(arg, other);\n");
+                let find = |w: &str| at + line.find(w).unwrap();
+                for (w, len) in [("let", 3), ("value_", format!("value_{l}").len()), ("compute_", format!("compute_{l}").len()), ("arg", 3)]
+                {
+                    let s = find(w);
+                    tokens.push((s..s + len, "variable".to_string()));
+                }
+                at += line.chars().count();
+            }
+            ed.buffers[n].semantic.set(tokens);
+            ed.buffers[n].disk_mtime = std::fs::metadata(dir.join(format!("t{i:02}.rs"))).unwrap().modified().ok();
+        }
+        let rewritten = text.clone() + "    let last = 1;\n";
+        for (label, rewrite, expect) in [("all rewritten", true, 50), ("none rewritten", false, 0)] {
+            if rewrite {
+                for i in 0..50 {
+                    let path = dir.join(format!("t{i:02}.rs"));
+                    std::fs::write(&path, &rewritten).unwrap();
+                    let f = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+                    f.set_modified(SystemTime::now() + Duration::from_secs(10)).unwrap();
+                }
+            }
+            let mut sink = Vec::new();
+            let t = Instant::now();
+            let (seq, reads) = ed.clean_reload_requests();
+            let request = t.elapsed();
+            let t = Instant::now();
+            let texts = read_clean(reads);
+            let read = t.elapsed();
+            let t = Instant::now();
+            let n = ed.apply_clean_reloads(seq, texts, &mut sink);
+            let apply = t.elapsed();
+            assert_eq!(n, expect, "{label}");
+            eprintln!(
+                "{label}: request {:.2} ms, read (off loop) {:.2} ms, apply (main thread) {:.2} ms, before (old sync: read + apply) {:.2} ms",
+                ms(request),
+                ms(read),
+                ms(apply),
+                ms(read + apply)
+            );
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

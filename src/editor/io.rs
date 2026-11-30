@@ -2,7 +2,7 @@
 //! unsaved edits.
 
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use super::Editor;
 use super::buffer::{self, Buffer, BufferId};
@@ -14,6 +14,42 @@ use crate::event::{Effect, Level};
 use crate::history::{Capture, Kind};
 use crate::ui::dialog::{Dialog, DialogId};
 use crate::util::fs::write_atomic;
+
+/// One clean tab to read again after a git operation (`Editor::clean_reload_requests`).
+#[derive(Debug, Clone)]
+pub struct CleanRead {
+    pub id: BufferId,
+    pub path: PathBuf,
+    /// `Buffer::version` at the request.
+    pub version: u64,
+    /// `Buffer::disk_mtime` at the request.
+    pub disk_mtime: Option<SystemTime>,
+}
+
+/// The bytes `read_clean` found for a `CleanRead`.
+#[derive(Debug)]
+pub struct CleanText {
+    pub read: CleanRead,
+    /// The file's mtime taken just before the read.
+    pub mtime: Option<SystemTime>,
+    pub bytes: Vec<u8>,
+}
+
+/// Read the files of `reads` (blocking). A file whose mtime still equals the
+/// tab's, and one that cannot be read, is left out.
+pub fn read_clean(reads: Vec<CleanRead>) -> Vec<CleanText> {
+    reads
+        .into_iter()
+        .filter_map(|read| {
+            let mtime = buffer::file_mtime(&read.path);
+            if mtime.is_some() && mtime == read.disk_mtime {
+                return None;
+            }
+            let bytes = std::fs::read(&read.path).ok()?;
+            Some(CleanText { read, mtime, bytes })
+        })
+        .collect()
+}
 
 /// What an outside change of a file means for its tab.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,10 +89,70 @@ impl Editor {
         if b.dirty() || !b.changed_on_disk() {
             return false;
         }
-        if let Some(old) = replace_with_disk_text(b, text, path) {
+        if let Some(old) = replace_with_disk_text(b, text, false, path) {
             sink.push(Capture::rope(path.to_path_buf(), old, Kind::BeforeReload));
         }
         true
+    }
+
+    /// Like `reload_clean`, from raw disk bytes: invalid UTF-8 is taken
+    /// lossily and marks the tab lossy; a NUL in the first 8192 bytes means
+    /// binary and the tab is left alone.
+    pub fn reload_clean_bytes(&mut self, path: &Path, bytes: Vec<u8>, sink: &mut Vec<Capture>) -> bool {
+        let Some(i) = self.index_of(path) else { return false };
+        let b = &mut self.buffers[i];
+        if b.dirty() || !b.changed_on_disk() || bytes[..bytes.len().min(8192)].contains(&0) {
+            return false;
+        }
+        let (text, lossy) = match String::from_utf8(bytes) {
+            Ok(text) => (text, false),
+            Err(e) => (String::from_utf8_lossy(e.as_bytes()).into_owned(), true),
+        };
+        if let Some(old) = replace_with_disk_text(b, text, lossy, path) {
+            sink.push(Capture::rope(path.to_path_buf(), old, Kind::BeforeReload));
+        }
+        true
+    }
+
+    /// The clean tabs to read again after a git operation, tagged with a new
+    /// request number; `apply_clean_reloads` drops results of an older one.
+    pub fn clean_reload_requests(&mut self) -> (u64, Vec<CleanRead>) {
+        self.clean_reload_seq += 1;
+        let reads = self
+            .buffers
+            .iter()
+            .filter(|b| !b.dirty())
+            .filter_map(|b| {
+                let path = b.path.clone()?;
+                Some(CleanRead { id: b.id, path, version: b.version, disk_mtime: b.disk_mtime })
+            })
+            .collect();
+        (self.clean_reload_seq, reads)
+    }
+
+    /// Apply texts `read_clean` returned for request `seq`. A tab whose
+    /// version moved, that became dirty, or whose file changed again since
+    /// the read is skipped. Returns the number of reloaded tabs.
+    pub fn apply_clean_reloads(&mut self, seq: u64, texts: Vec<CleanText>, sink: &mut Vec<Capture>) -> usize {
+        if seq != self.clean_reload_seq {
+            return 0;
+        }
+        let mut n = 0;
+        for CleanText { read, mtime, bytes } in texts {
+            let Some(i) = self.index_of_id(read.id) else { continue };
+            let b = &self.buffers[i];
+            if b.path.as_deref() != Some(read.path.as_path())
+                || b.version != read.version
+                || b.dirty()
+                || buffer::file_mtime(&read.path) != mtime
+            {
+                continue;
+            }
+            if self.reload_clean_bytes(&read.path, bytes, sink) {
+                n += 1;
+            }
+        }
+        n
     }
 
     /// Replace buffer `i`'s text with text recovered after a crash: one
@@ -210,7 +306,7 @@ impl Editor {
         let Some(path) = b.path.clone() else { return };
         match std::fs::read(&path).map(String::from_utf8) {
             Ok(Ok(text)) => {
-                if let Some(old) = replace_with_disk_text(b, text, &path) {
+                if let Some(old) = replace_with_disk_text(b, text, false, &path) {
                     let c = Capture::rope(path, old, Kind::BeforeReload);
                     cx.effects.push(Effect::History(crate::history::Request::Capture(c)));
                 }
@@ -482,10 +578,10 @@ pub(super) fn disk_conflict(b: &Buffer) -> bool {
 
 /// Make `b` the clean text of `path` as read from disk, keeping the caret
 /// where it can stay. Returns the text replaced, when it differed.
-pub(super) fn replace_with_disk_text(b: &mut Buffer, text: String, path: &Path) -> Option<ropey::Rope> {
+pub(super) fn replace_with_disk_text(b: &mut Buffer, text: String, lossy: bool, path: &Path) -> Option<ropey::Rope> {
     b.disk_mtime = buffer::file_mtime(path);
     b.autosave_conflict = false;
-    b.lossy = false;
+    b.lossy = lossy;
     // A rope clone is O(1); the worker makes it bytes.
     let before = b.rope.clone();
     let replaced = b.replace_by_lines(&text).then_some(before);
