@@ -18,7 +18,8 @@ use crate::event::AppMsg;
 use crate::query::cli::{Io, Settings, answer_lines, resolve_root, route};
 use crate::query::gates::{self, GateCache, GateRun};
 use crate::query::live::LiveSource;
-use crate::query::section;
+use crate::query::{Source, section};
+use crate::symbols::index::FileSymbols;
 
 pub const IDLE_EXIT: Duration = Duration::from_secs(30 * 60);
 
@@ -264,11 +265,20 @@ impl GateSlot {
 struct DaemonIo<'a> {
     slot: &'a GateSlot,
     root: &'a Path,
+    live: &'a Mutex<LiveSource>,
 }
 
 impl Io for DaemonIo<'_> {
     fn gates(&mut self) -> Result<(GateRun, bool), String> {
         self.slot.run(self.root)
+    }
+
+    fn root(&self) -> &Path {
+        self.root
+    }
+
+    fn file(&mut self, rel: &str) -> Option<Arc<FileSymbols>> {
+        self.live.lock().unwrap_or_else(|e| e.into_inner()).file(rel)
     }
 }
 
@@ -288,7 +298,7 @@ fn handle(stream: UnixStream, live: &Mutex<LiveSource>, stop: &Notify, build: &s
     while let Ok(Some(ask)) = read_frame::<Ask>(&mut reader) {
         let _busy = activity.busy();
         live.lock().unwrap_or_else(|e| e.into_inner()).begin_request();
-        let mut io = DaemonIo { slot, root };
+        let mut io = DaemonIo { slot, root, live };
         let reply = answer_lines(&ask.lines, |l| {
             route(l, &mut io, |l| {
                 let mut g = live.lock().unwrap_or_else(|e| e.into_inner());

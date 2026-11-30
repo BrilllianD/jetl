@@ -196,27 +196,51 @@ pub trait Io {
     /// One gate chain run (or, in the daemon, the result of the run in progress).
     /// Err: the run produced no result (a panicked runner); answered as a usage-style error.
     fn gates(&mut self) -> Result<(GateRun, bool /* cached */), String>;
+    /// The canonical project root; git runs here.
+    fn root(&self) -> &Path;
+    /// `Source::file(rel)` of this path's source (headless: parsed alone; daemon: live index, locked per call).
+    fn file(&mut self, rel: &str) -> Option<Arc<FileSymbols>>;
 }
 
 /// The `one` closure of every path: routed I/O verbs first, else the engine.
 pub fn route(line: &str, io: &mut dyn Io, engine: impl FnOnce(&str) -> Result<String, String>) -> Result<String, String> {
     let mut tokens = line.split_ascii_whitespace();
-    if tokens.next() == Some("gates") {
-        if tokens.next().is_some() {
-            return Err(format!("wrong argument count: {}", line.trim()));
+    let first = tokens.next();
+    let header = || format!("# {}", line.split_ascii_whitespace().collect::<Vec<_>>().join(" "));
+    match first {
+        Some("gates") => {
+            if tokens.next().is_some() {
+                return Err(format!("wrong argument count: {}", line.trim()));
+            }
+            let (run, cached) = io.gates()?;
+            Ok(gates::render(&header(), &run, cached))
         }
-        let header = format!("# {}", line.split_ascii_whitespace().collect::<Vec<_>>().join(" "));
-        let (run, cached) = io.gates()?;
-        return Ok(gates::render(&header, &run, cached));
+        Some("status") => {
+            if tokens.next().is_some() {
+                return Err(format!("wrong argument count: {}", line.trim()));
+            }
+            Ok(super::git::status(&header(), io.root()))
+        }
+        _ => engine(line),
     }
-    engine(line)
 }
 
-struct HeadlessIo<'a>(&'a Path);
+struct HeadlessIo<'a> {
+    root: &'a Path,
+    src: Option<HeadlessSource>,
+}
 
 impl Io for HeadlessIo<'_> {
     fn gates(&mut self) -> Result<(GateRun, bool), String> {
-        Ok((gates::run(self.0), false))
+        Ok((gates::run(self.root), false))
+    }
+
+    fn root(&self) -> &Path {
+        self.root
+    }
+
+    fn file(&mut self, rel: &str) -> Option<Arc<FileSymbols>> {
+        self.src.get_or_insert_with(|| HeadlessSource::new(self.root.to_path_buf(), false, false, None)).file(rel)
     }
 }
 
@@ -274,7 +298,8 @@ fn stdin_is_terminal() -> bool {
 pub fn headless(root: &Path, lines: &[String], settings: &Settings) -> Reply {
     let cache = settings.cache_dir.as_ref().map(|d| crate::symbols::cache::file(d, root));
     let mut src = HeadlessSource::new(root.to_path_buf(), settings.show_hidden, settings.show_ignored, cache);
-    answer_lines(lines, |l| route(l, &mut HeadlessIo(root), |l| section(l, &mut src)))
+    let mut io = HeadlessIo { root, src: None };
+    answer_lines(lines, |l| route(l, &mut io, |l| section(l, &mut src)))
 }
 
 /// Daemon first (unless `JETL_NO_DAEMON=1` or no runtime dir), headless fallback.
@@ -403,24 +428,45 @@ mod tests {
         let _ = std::fs::remove_dir_all(&bare);
     }
 
-    struct CountIo(u32);
+    struct CountIo(u32, PathBuf);
 
     impl Io for CountIo {
         fn gates(&mut self) -> Result<(GateRun, bool), String> {
             self.0 += 1;
             Ok((GateRun::NoFile, false))
         }
+
+        fn root(&self) -> &Path {
+            &self.1
+        }
+
+        fn file(&mut self, _rel: &str) -> Option<Arc<FileSymbols>> {
+            None
+        }
     }
 
     #[test]
     fn route_passes_engine_lines_through() {
-        let mut io = CountIo(0);
+        let mut io = CountIo(0, PathBuf::new());
         assert_eq!(route("outline a.rs", &mut io, |l| Ok(format!("engine {l}"))), Ok("engine outline a.rs".to_string()));
         assert_eq!(route("", &mut io, |_| Err("empty".to_string())), Err("empty".to_string()));
         assert_eq!(io.0, 0);
         let out = route("  gates  ", &mut io, |_| panic!("engine must not run")).unwrap();
         assert!(out.starts_with("# gates\n"), "{out}");
         assert_eq!(io.0, 1);
+    }
+
+    #[test]
+    fn status_route_and_count() {
+        let root = tmp("status-route");
+        let r = headless(&root, &["status x".to_string()], &settings(&root));
+        assert_eq!(r.code, 2);
+        assert_eq!(r.err, "jetl --query: wrong argument count: status x\n");
+        let mut io = CountIo(0, std::env::temp_dir().join("jetl-no-such-dir-status-route"));
+        let out = route(" status ", &mut io, |_| panic!("engine must not run")).unwrap();
+        assert!(out.starts_with("# status\n"), "{out}");
+        assert_eq!(io.0, 0);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

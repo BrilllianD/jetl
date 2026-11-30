@@ -9,6 +9,7 @@ use crate::symbols::{Symbol, enclosing};
 
 pub mod cli;
 pub mod gates;
+pub mod git;
 pub mod live;
 
 /// Body lines shown before the rest is cut.
