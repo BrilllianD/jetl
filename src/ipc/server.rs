@@ -112,13 +112,11 @@ pub async fn serve_with(opts: ServeOpts) -> i32 {
 
     // `tx` stays in scope so `rx.recv()` never yields `None` when the watcher failed to start.
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    // The start runs beside the accept loop: on a big tree it can take long, and asks must not wait.
     let watcher = tokio::task::spawn_blocking({
         let (root, tx) = (opts.root.clone(), tx.clone());
         move || crate::files::watch::start(&root, 0, tx)
-    })
-    .await
-    .ok()
-    .and_then(|r| r.map_err(|e| tracing::warn!("watcher: {e}")).ok());
+    });
 
     let activity = Arc::new(Activity { busy: AtomicUsize::new(0), tick: Notify::new() });
     let idle = tokio::time::sleep(opts.idle);
@@ -167,7 +165,14 @@ pub async fn serve_with(opts: ServeOpts) -> i32 {
     }
 
     drop(listener);
-    drop(watcher);
+    // A start still walking a big tree cannot be cancelled; wait a second at most, `main` then
+    // leaves through `std::process::exit` and the OS drops the watch.
+    if let Ok(started) = tokio::time::timeout(Duration::from_secs(1), watcher).await {
+        if let Ok(Err(e)) = &started {
+            tracing::warn!("watcher: {e}");
+        }
+        drop(started);
+    }
     drop(tx);
     let _ = tokio::task::spawn_blocking({
         let live = live.clone();
@@ -328,14 +333,16 @@ pub(crate) mod tests {
         let ask =
             |sock: PathBuf| tokio::task::spawn_blocking(move || exchange(&sock, hello("b"), &[lines(&["defs gamma"])]).1.remove(0).out);
         assert!(!ask(sock.clone()).await.unwrap().contains("c.rs"));
-        std::fs::write(root.join("c.rs"), "fn gamma() {}\n").unwrap();
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        // The watcher may start after the first write, so write again (a pause longer than the
+        // debounce between writes) until an event lands.
+        for n in 0.. {
+            std::fs::write(root.join("c.rs"), format!("fn gamma() {{}} // {n}\n")).unwrap();
             if ask(sock.clone()).await.unwrap().contains("c.rs") {
                 break;
             }
             assert!(Instant::now() < deadline, "new file never reached the daemon");
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            tokio::time::sleep(Duration::from_millis(400)).await;
         }
         handle.abort();
         let _ = std::fs::remove_dir_all(&root);
