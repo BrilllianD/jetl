@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Instant;
 
 use super::cli::{HeadlessSource, QUERY_MAX_FILE_BYTES};
 use super::{GrepHit, PathKind, Source};
@@ -22,9 +23,27 @@ pub struct LiveSource {
     snap: IndexSnapshot,
     /// The walked file list; `None` until the first `index()`.
     files: Option<Vec<String>>,
+    /// An unknown indexable file was reported: the next `index()` walks the file list again.
+    rewalk: bool,
     /// The index was stat-checked in this request.
     checked: bool,
     parsed: HashMap<String, Option<Arc<FileSymbols>>>,
+}
+
+/// Cache entries taken from a [`LiveSource`], written to the cache file by [`CacheWrite::save`].
+pub struct CacheWrite {
+    file: PathBuf,
+    root: PathBuf,
+    files: Vec<(String, FileSymbols)>,
+}
+
+impl CacheWrite {
+    pub fn save(self) {
+        match crate::symbols::cache::save(&self.file, &self.root, &self.files) {
+            Ok(()) => tracing::debug!("symbol cache: wrote {} files", self.files.len()),
+            Err(e) => tracing::debug!("symbol cache {}: {e}", self.file.display()),
+        }
+    }
 }
 
 impl LiveSource {
@@ -40,6 +59,7 @@ impl LiveSource {
             idx: SymbolIndex::default(),
             snap: IndexSnapshot::default(),
             files: None,
+            rewalk: false,
             checked: false,
             parsed: HashMap::new(),
         }
@@ -49,6 +69,32 @@ impl LiveSource {
     pub fn begin_request(&mut self) {
         self.checked = false;
         self.parsed.clear();
+    }
+
+    /// Watcher paths (root-relative, `/`): known files are re-parsed at once, an unknown
+    /// indexable file makes the next `index()` walk the file list again. The run is immediate
+    /// because `SymbolIndex::invalidate` drops the entry from the index while `snap` still holds
+    /// the old one, and `file()` reads `snap` without a stat check when the index lacks the entry.
+    pub fn invalidate(&mut self, rels: &[String]) {
+        if self.files.is_none() {
+            return;
+        }
+        let (queued, unknown) = self.idx.invalidate(rels);
+        if unknown {
+            self.rewalk = true;
+        }
+        if queued {
+            self.run_index();
+            self.parsed.clear();
+        }
+    }
+
+    /// The cache entries to write now, if any; save them outside the lock. `None` without a
+    /// cache file, leaving the index's dirty flag alone.
+    pub fn cache_write(&mut self, now: Instant, force: bool) -> Option<CacheWrite> {
+        let file = self.cache.clone()?;
+        let files = self.idx.take_cache(now, force)?;
+        Some(CacheWrite { file, root: self.root.clone(), files })
     }
 
     /// One synchronous index run: parses what is queued or changed on disk, then refreshes `snap`.
@@ -111,7 +157,7 @@ impl Source for LiveSource {
     fn index(&mut self) -> &IndexSnapshot {
         if !self.checked {
             self.checked = true;
-            if self.files.is_none() {
+            if self.files.is_none() || std::mem::take(&mut self.rewalk) {
                 self.files = Some(crate::ui::palette::walk_files(&self.root, self.show_hidden, self.show_ignored));
             }
             // Re-arms the rescan: the run lists every candidate with its stamp and re-parses
@@ -182,6 +228,46 @@ mod tests {
         std::fs::write(dir.join("a.rs"), "fn alpha() { let x = 1; }\nfn delta_extra() {}\nfn gamma() {}\n").unwrap();
         s.begin_request();
         assert!(section("defs gamma", &mut s).unwrap().contains("a.rs"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(feature = "lang-rust")]
+    #[test]
+    fn new_file_seen_after_invalidate() {
+        let dir = tmp("newfile");
+        std::fs::write(dir.join("a.rs"), "fn alpha() {}\n").unwrap();
+        let mut s = live(&dir);
+        assert!(!section("defs gamma", &mut s).unwrap().contains("c.rs"));
+        std::fs::write(dir.join("c.rs"), "fn gamma() {}\n").unwrap();
+        s.begin_request();
+        assert!(!section("defs gamma", &mut s).unwrap().contains("c.rs"));
+        s.invalidate(&["c.rs".to_string()]);
+        s.begin_request();
+        assert!(section("defs gamma", &mut s).unwrap().contains("c.rs"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(feature = "lang-rust")]
+    #[test]
+    fn cache_write_throttles_and_forces() {
+        let dir = tmp("cachew");
+        std::fs::write(dir.join("a.rs"), "fn alpha() {}\n").unwrap();
+        let cache = dir.join("cache.json");
+        let mut s = LiveSource::new(dir.clone(), false, false, Some(cache.clone()));
+        s.begin_request();
+        assert!(section("refs alpha", &mut s).is_ok());
+        let t0 = Instant::now();
+        s.cache_write(t0, false).expect("first write").save();
+        assert!(cache.exists());
+        std::fs::write(dir.join("a.rs"), "fn alpha() { let x = 1; }\n").unwrap();
+        s.begin_request();
+        assert!(section("refs alpha", &mut s).is_ok());
+        assert!(s.cache_write(t0 + std::time::Duration::from_secs(1), false).is_none());
+        assert!(s.cache_write(t0 + std::time::Duration::from_secs(2), true).is_some());
+
+        let mut none = live(&dir);
+        assert!(section("refs alpha", &mut none).is_ok());
+        assert!(none.cache_write(t0, true).is_none());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

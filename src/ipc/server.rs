@@ -6,12 +6,13 @@ use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tokio::net::UnixListener;
 use tokio::sync::Notify;
 
 use super::{Ask, Hello, PROTOCOL, build_id, ensure_dir, read_frame, runtime_dir, socket_path, write_frame};
+use crate::event::AppMsg;
 use crate::query::cli::{Settings, answer_lines, resolve_root};
 use crate::query::live::LiveSource;
 use crate::query::section;
@@ -68,9 +69,36 @@ pub async fn serve_with(opts: ServeOpts) -> i32 {
     let stop = Arc::new(Notify::new());
     let build = Arc::new(opts.build);
 
+    // `tx` stays in scope so `rx.recv()` never yields `None` when the watcher failed to start.
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let watcher = tokio::task::spawn_blocking({
+        let (root, tx) = (opts.root.clone(), tx.clone());
+        move || crate::files::watch::start(&root, 0, tx)
+    })
+    .await
+    .ok()
+    .and_then(|r| r.map_err(|e| tracing::warn!("watcher: {e}")).ok());
+
     loop {
         tokio::select! {
             _ = stop.notified() => break,
+            Some(msg) = rx.recv() => {
+                let AppMsg::FsChanged { changes, .. } = msg else { continue };
+                let rels: Vec<String> = changes
+                    .paths
+                    .iter()
+                    .filter_map(|p| p.strip_prefix(&opts.root).ok())
+                    .map(|r| r.to_string_lossy().replace('\\', "/"))
+                    .collect();
+                if rels.is_empty() {
+                    continue;
+                }
+                let live = live.clone();
+                tokio::task::spawn_blocking(move || {
+                    live.lock().unwrap_or_else(|e| e.into_inner()).invalidate(&rels);
+                    save_cache(&live, false);
+                });
+            }
             accepted = listener.accept() => {
                 let Ok((stream, _)) = accepted else { continue };
                 let Ok(stream) = stream.into_std() else { continue };
@@ -84,10 +112,25 @@ pub async fn serve_with(opts: ServeOpts) -> i32 {
     }
 
     drop(listener);
+    drop(watcher);
+    drop(tx);
+    let _ = tokio::task::spawn_blocking({
+        let live = live.clone();
+        move || save_cache(&live, true)
+    })
+    .await;
     if bound_ino.is_some() && std::fs::metadata(&path).ok().map(|m| m.ino()) == bound_ino {
         let _ = std::fs::remove_file(&path);
     }
     0
+}
+
+/// Takes the cache entries under the lock and writes them after releasing it.
+fn save_cache(live: &Mutex<LiveSource>, force: bool) {
+    let write = live.lock().unwrap_or_else(|e| e.into_inner()).cache_write(Instant::now(), force);
+    if let Some(w) = write {
+        w.save();
+    }
 }
 
 fn handle(stream: UnixStream, live: &Mutex<LiveSource>, stop: &Notify, build: &str) {
@@ -112,6 +155,7 @@ fn handle(stream: UnixStream, live: &Mutex<LiveSource>, stop: &Notify, build: &s
         if write_frame(&mut writer, &reply).is_err() {
             return;
         }
+        save_cache(live, false);
     }
 }
 
@@ -138,7 +182,6 @@ pub async fn run(args: &[String]) -> i32 {
 #[cfg(test)]
 pub(crate) mod tests {
     use std::io::BufReader;
-    use std::time::Instant;
 
     use super::*;
     use crate::query::cli::{HeadlessSource, Reply};
@@ -217,6 +260,57 @@ pub(crate) mod tests {
         assert_eq!(replies[1].code, 2);
         assert_eq!(replies[1].err, "jetl --query: unknown verb: frobnicate x\n");
         handle.abort();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(feature = "lang-rust")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn new_file_reaches_the_daemon() {
+        let root = tmp("newf");
+        std::fs::write(root.join("a.rs"), "fn alpha() {}\n").unwrap();
+        let (handle, sock) = start(opts(&root, &root.join("rt"), "b")).await;
+        let ask =
+            |sock: PathBuf| tokio::task::spawn_blocking(move || exchange(&sock, hello("b"), &[lines(&["defs gamma"])]).1.remove(0).out);
+        assert!(!ask(sock.clone()).await.unwrap().contains("c.rs"));
+        std::fs::write(root.join("c.rs"), "fn gamma() {}\n").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if ask(sock.clone()).await.unwrap().contains("c.rs") {
+                break;
+            }
+            assert!(Instant::now() < deadline, "new file never reached the daemon");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        handle.abort();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(feature = "lang-rust")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn cache_written_then_flushed_at_exit() {
+        let root = tmp("cachex");
+        std::fs::write(root.join("a.rs"), "fn alpha() {}\n").unwrap();
+        let mut o = opts(&root, &root.join("rt"), "b");
+        o.settings.cache_dir = Some(root.join("cache"));
+        let cache = crate::symbols::cache::file(&root.join("cache"), &root);
+        let (handle, sock) = start(o).await;
+        let ask = |sock: PathBuf| tokio::task::spawn_blocking(move || exchange(&sock, hello("b"), &[lines(&["refs alpha"])]));
+        ask(sock.clone()).await.unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !cache.exists() {
+            assert!(Instant::now() < deadline, "cache file not written");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        std::fs::remove_file(&cache).unwrap();
+        std::fs::write(root.join("a.rs"), "fn alpha() { let x = 1; }\n").unwrap();
+        ask(sock.clone()).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!cache.exists(), "write was not throttled");
+        let bad = Hello { hello: PROTOCOL, build: "other".into() };
+        tokio::task::spawn_blocking(move || exchange(&sock, bad, &[])).await.unwrap();
+        let code = tokio::time::timeout(Duration::from_secs(5), handle).await.unwrap().unwrap();
+        assert_eq!(code, 0);
+        assert!(cache.exists(), "exit did not flush the cache");
         let _ = std::fs::remove_dir_all(&root);
     }
 
