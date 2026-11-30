@@ -399,6 +399,8 @@ pub struct DebugState {
     starting: bool,
     /// The end of what is stopping or preparing: a new start waits for it, so two adapters never overlap.
     retiring: Option<JoinHandle<()>>,
+    /// Sessions taken out of a tree that lives on, with their Console gate: their output still on the bus gives its charge back to it.
+    gone: Vec<(SessionId, std::sync::Weak<ConsoleGate>)>,
     connector: Connector,
     /// The Debug window was shown by a first start in this run; a later start leaves it as the user has it.
     window_shown: bool,
@@ -513,11 +515,21 @@ impl DebugState {
             d
         };
         taken.sort_by_key(|l| (std::cmp::Reverse(depth(l)), std::cmp::Reverse(l.id.0)));
+        self.gone.retain(|(_, g)| g.strong_count() > 0);
+        self.gone.extend(taken.iter().map(|l| (l.id, Arc::downgrade(&l.gate))));
         taken
+    }
+
+    /// Gives back to the gate of a session taken out of the tree what `e` of it was charged.
+    fn release_gone(&self, id: SessionId, e: &OutputEvent) {
+        if let Some(g) = self.gone.iter().find(|(i, _)| *i == id).and_then(|(_, g)| g.upgrade()) {
+            g.release(e);
+        }
     }
 
     /// Takes the whole tree, deepest first, a higher id first among equals, the root last.
     fn take_tree(&mut self) -> Vec<Live> {
+        self.gone.clear();
         let all: Vec<Live> = self.session.take().into_iter().chain(std::mem::take(&mut self.parked)).collect();
         let depth = |l: &Live| {
             let (mut d, mut at) = (0, l.parent);
@@ -1895,6 +1907,11 @@ impl App {
 
     pub(super) fn dap_msg(&mut self, m: DapMsg) {
         if m.generation != self.workspace.generation || self.debug.live(m.session).is_none() {
+            if m.generation == self.workspace.generation
+                && let DapBody::Output(e) = &m.body
+            {
+                self.debug.release_gone(m.session, e);
+            }
             tracing::debug!("dropping a message of an old debug session");
             return;
         }
@@ -12769,6 +12786,22 @@ pub(crate) mod tests {
         let retiring = app.debug.retiring.take().expect("the subtree is retiring");
         within("the retire", retiring).await.expect("the retire task");
         assert_eq!(selected_id(&app), tree_rows(&app)[0].0);
+        drop(root);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_removed_sessions_late_output_gives_its_charge_back() {
+        let (mut app, dir, root, child, mut grandchild, _fakes) = three_levels("gate-late-output").await;
+        let gate = app.debug.root().expect("a root").gate.clone();
+        child.close();
+        within("the subtree's end", dap_until(&mut app, |a| a.debug.tree().len() == 1)).await;
+        within("the grandchild's stop", grandchild.recv("terminate")).await;
+        output(&grandchild, "stdout", "late\n");
+        finish_stop(&mut grandchild).await;
+        let retiring = app.debug.retiring.take().expect("the subtree is retiring");
+        within("the retire", retiring).await.expect("the retire task");
+        within("the charge back", console_until(&mut app, |_| gate.queued() == 0)).await;
         drop(root);
         let _ = std::fs::remove_dir_all(&dir);
     }
