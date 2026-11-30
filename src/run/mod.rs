@@ -271,6 +271,37 @@ pub fn load_tasks(root: &Path, configured: &[RunTask]) -> (Vec<RunTask>, Option<
     (tasks, error)
 }
 
+/// Warnings about `.jetl/run.toml` that never block a run: the file's
+/// problems themselves are `load_tasks`'s error. Reads a file, so off the main
+/// thread.
+pub fn project_warnings(root: &Path) -> Vec<String> {
+    match std::fs::read_to_string(root.join(".jetl").join("run.toml")) {
+        Ok(text) => debug_table_warnings(&text),
+        Err(_) => Vec::new(),
+    }
+}
+
+/// `[debug.adapters]` and `[debug] inline_values` belong to `config.toml`;
+/// here they would be read as a debug configuration or fail to parse.
+fn debug_table_warnings(text: &str) -> Vec<String> {
+    let Ok(doc) = text.parse::<toml::Table>() else {
+        return Vec::new();
+    };
+    let Some(debug) = doc.get("debug").and_then(|d| d.as_table()) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    if debug.contains_key("adapters") {
+        out.push(
+            ".jetl/run.toml: [debug.adapters] is ignored here; adapters are set in config.toml as [debug.adapters.<name>]".to_string(),
+        );
+    }
+    if debug.contains_key("inline_values") {
+        out.push(".jetl/run.toml: [debug] inline_values is ignored here; it is set in config.toml".to_string());
+    }
+    out
+}
+
 /// Defaults from the project files in `root`: Cargo, npm scripts (at most
 /// 20), make, Go.
 pub fn detect(root: &Path) -> Vec<RunTask> {
@@ -301,6 +332,19 @@ pub fn detect(root: &Path) -> Vec<RunTask> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn run_toml_debug_adapters_and_inline_values_warn() {
+        let text = "[debug]\ninline_values = true\n[debug.adapters.x]\ncommand = [\"x\"]\n[debug.a]\nadapter = \"p\"\n";
+        assert_eq!(
+            debug_table_warnings(text),
+            [
+                ".jetl/run.toml: [debug.adapters] is ignored here; adapters are set in config.toml as [debug.adapters.<name>]",
+                ".jetl/run.toml: [debug] inline_values is ignored here; it is set in config.toml",
+            ]
+        );
+        assert!(debug_table_warnings("[debug.a]\nadapter = \"p\"\n").is_empty());
+    }
 
     #[test]
     fn commands_are_strings_or_words() {

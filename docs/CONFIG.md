@@ -370,7 +370,9 @@ becomes the file's absolute path, for tools that pick their settings or
 parser from it (prettier's `--stdin-filepath`). The command runs in the
 project root, without a terminal, and is killed with everything it started
 after `timeout_ms`. Ctrl+Alt+L (`editor.format`, Reformat Code) formats the
-current file without saving, whether or not `on_save` is set.
+current file without saving, whether or not `on_save` is set. Keys other than
+`on_save` and `timeout_ms` must be language ids; any other key is ignored with
+a warning.
 
 `timeout_ms` also bounds Edit > Pipe Through Command… (`editor.pipe_selection`):
 the whole run, every selection one after another, is killed after it. A pipe
@@ -595,7 +597,7 @@ A debug block says how a run configuration is debugged. It is
 named after the configuration (`[debug."web tests"]` for a name with a
 space); a block of the same name in the project file replaces the other
 whole. `[debug.<name>]` is the form for `.jetl/run.toml`, `[run.debug.<name>]`
-for `config.toml`; the other form in either file is ignored with no warning. Renaming a configuration in Edit Configurations does not rename its
+for `config.toml`; the other form in either file is ignored with a warning. Renaming a configuration in Edit Configurations does not rename its
 block. `adapter` names an adapter; unset, it is the first found for
 `language`, which defaults to the active buffer's language. `launch` is a
 table passed to the adapter's `launch` request as it stands, so what it can
@@ -714,7 +716,8 @@ project says: `cargo` runs its `build.rs`, procedural macros and `.cargo/config.
 until you press it, so read the `.jetl/run.toml` of a project you do not
 trust first. For a Cargo project, reading `build.rs` and `.cargo/config.toml` is not a complete check: procedural
 macros and the build scripts of its dependencies run too, so do not press Debug in one you do not trust. A project file cannot define or change an adapter's command;
-`[debug.adapters.*]` is read from your config.toml only. A relative `command`
+`[debug.adapters.*]` is read from your config.toml only (in `.jetl/run.toml` it is ignored with a warning in the
+Run picker). A relative `command`
 in your own `config.toml` resolves under the project root, so a project can
 supply that program. The built-in debugpy adapter needs Python 3.11: it runs
 with `-P` to keep the project's files (a `debugpy/` directory in it, say) off

@@ -362,8 +362,9 @@ pub struct FormatConfig {
     /// A formatter that has not finished by then is killed.
     pub timeout_ms: u64,
     /// Command and arguments per language id (`LanguageDef::name`); `{path}`
-    /// in an argument becomes the file's path.
-    #[serde(flatten)]
+    /// in an argument becomes the file's path. Keys that are not language ids
+    /// are dropped here and named by `Config::warnings`.
+    #[serde(flatten, deserialize_with = "format_commands")]
     pub commands: std::collections::HashMap<String, Vec<String>>,
 }
 
@@ -492,8 +493,8 @@ impl Config {
 
     /// What `parse` ignores or changes silently, in file order: unknown
     /// keys and sections, and integer settings outside their bounds.
-    /// `[format]` holds free-form commands and is only checked for its two
-    /// known keys. Text that is not valid TOML gives none (`parse` reports it).
+    /// `[format]` keys other than `on_save`, `timeout_ms` and language ids
+    /// are named too. Text that is not valid TOML gives none (`parse` reports it).
     pub fn warnings(text: &str) -> Vec<String> {
         let Ok(doc) = text.parse::<toml_edit::DocumentMut>() else {
             return Vec::new();
@@ -517,7 +518,15 @@ impl Config {
                     {
                         out.push(format!("{full} = {v} is outside {min}..={max}; using {c}"));
                     }
-                } else if section != "format" {
+                } else if section == "format" {
+                    if !known_language(key) {
+                        out.push(format!("unknown key \"{full}\" (ignored): [format] takes on_save, timeout_ms and language ids"));
+                    }
+                } else if section == "debug" && sub.is_table_like() {
+                    out.push(format!(
+                        "unknown key \"{full}\" (ignored): a debug configuration is [run.debug.{key}] in config.toml or [debug.{key}] in .jetl/run.toml"
+                    ));
+                } else {
                     out.push(format!("unknown key \"{full}\" (ignored)"));
                 }
             }
@@ -553,6 +562,30 @@ impl Config {
         }
         if changed { toml::Value::Table(raw).try_into::<Config>() } else { Ok(cfg) }
     }
+}
+
+/// Whether `name` is a language id (`LanguageDef::name`). Forces the
+/// `LANGUAGES` table, so call it only for a name that needs checking.
+pub(crate) fn known_language(name: &str) -> bool {
+    crate::editor::syntax::LANGUAGES.iter().any(|l| l.name == name)
+}
+
+/// `[format]` commands: only language ids are kept, and their value must be a
+/// list of words; any other key is dropped (`Config::warnings` names it).
+fn format_commands<'de, D: serde::Deserializer<'de>>(d: D) -> Result<std::collections::HashMap<String, Vec<String>>, D::Error> {
+    use serde::de::Error;
+    let raw = std::collections::HashMap::<String, toml::Value>::deserialize(d)?;
+    let mut out = std::collections::HashMap::new();
+    for (k, v) in raw {
+        if !known_language(&k) {
+            continue;
+        }
+        let words = v
+            .try_into::<Vec<String>>()
+            .map_err(|_| D::Error::custom(format!("format.{k}: a command is a list of words, like [\"rustfmt\"]")))?;
+        out.insert(k, words);
+    }
+    Ok(out)
 }
 
 /// `(min, max, clamped)` for an integer setting `key` whose value `v` is
@@ -669,6 +702,20 @@ mod tests {
         assert_eq!(cfg.commands["typescript"][2], "{path}");
         assert_eq!(cfg.commands.len(), 2);
         assert!(Config::parse("[format]\nrust = \"rustfmt\"\n").is_err(), "a command is a list of words");
+    }
+
+    #[test]
+    fn format_and_debug_misplacements_warn() {
+        assert!(Config::parse("[format]\nfoo = 1\n").is_ok());
+        let text = "[format]\non_save = true\nrust = [\"rustfmt\"]\nrustt = [\"x\"]\n";
+        assert_eq!(Config::warnings(text), ["unknown key \"format.rustt\" (ignored): [format] takes on_save, timeout_ms and language ids"]);
+        assert_eq!(Config::parse(text).unwrap().format.commands.len(), 1);
+        assert_eq!(
+            Config::warnings("[debug]\ninline_values = true\n[debug.app]\nadapter = \"gdb\"\n"),
+            [
+                "unknown key \"debug.app\" (ignored): a debug configuration is [run.debug.app] in config.toml or [debug.app] in .jetl/run.toml"
+            ]
+        );
     }
 
     /// A fresh directory for one test case.

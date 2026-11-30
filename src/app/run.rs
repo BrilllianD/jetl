@@ -383,7 +383,9 @@ impl App {
             let (mut tasks, error) = crate::run::load_tasks(&root, &configured);
             let imported = crate::dap::launch_json::load(&root, &|k| std::env::var(k).ok());
             crate::dap::launch_json::append_tasks(&mut tasks, &imported.entries);
-            let _ = tx.send(AppMsg::RunTasks { generation, seq, tasks, error, warnings: imported.warnings });
+            let mut warnings = crate::run::project_warnings(&root);
+            warnings.extend(imported.warnings);
+            let _ = tx.send(AppMsg::RunTasks { generation, seq, tasks, error, warnings });
         });
     }
 
