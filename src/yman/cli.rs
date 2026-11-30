@@ -313,12 +313,15 @@ mod tests {
     #[tokio::test]
     async fn dropped_run_ends_the_whole_process_group() {
         let dir = std::env::temp_dir().join(format!("jetl-yman-pg-drop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("sleep");
         {
             let argv = args(&["-c", "sleep 30 & echo $! > sleep; wait"]);
             let mut fut = Box::pin(run(OsStr::new("sh"), &dir, &argv, None));
+            let start = std::time::Instant::now();
             let pid = loop {
+                assert!(start.elapsed() < Duration::from_secs(10), "no pid file after 10 s");
                 tokio::select! {
                     _ = &mut fut => panic!("run ended early"),
                     _ = tokio::time::sleep(Duration::from_millis(20)) => {}
