@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "jetl": {
+      "command": "jetl-agent",
+      "args": ["--mcp"],
+      "alwaysLoad": true
+    }
+  }
+}

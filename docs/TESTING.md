@@ -200,6 +200,38 @@ scratch runtime dir and cache dir so the real ones stay untouched. Idle exit
 7. Mismatch: ask as in step 3 but with build `x` and no `lines` frame. Expect
    one `Hello` line back; the daemon exits 0 and its socket file is gone.
 
+## Manual: the --mcp server
+
+Checks `jetl --mcp` by hand: the frames a client sends, piped into the binary.
+
+1. `cargo build`; `export XDG_RUNTIME_DIR=$(mktemp -d)`.
+2. Pipe four frames into the server:
+
+   ```sh
+   F='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}
+   {"jsonrpc":"2.0","method":"notifications/initialized"}
+   {"jsonrpc":"2.0","id":2,"method":"tools/list"}
+   {"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"query","arguments":{"requests":["outline src/main.rs"]}}}'
+   echo "$F" | target/debug/jetl --mcp; echo "exit $?"
+   ```
+
+   Expect exactly three stdout lines, ids 1-3, then `exit 0`.
+3. Compare with `--query`:
+
+   ```sh
+   echo "$F" | target/debug/jetl --mcp | jq -j 'select(.id==3) | .result.content[0].text' > /tmp/mcp.txt
+   target/debug/jetl --query 'outline src/main.rs' > /tmp/q.txt
+   cmp /tmp/mcp.txt /tmp/q.txt
+   ```
+
+   `cmp` prints nothing (`-j`: raw, no added newline).
+4. Repeat step 3 with `JETL_NO_DAEMON=1` on the `--mcp` side: same result.
+5. A failing request: send step 2's frames with `bogus x` in place of the
+   outline request (`body` of an unknown name is a normal answer, `none`). Expect
+   `isError` true and the text `jetl --query: unknown verb: bogus x`.
+6. Stop the daemon step 2 spawned: `pkill -f "target/debug/jetl --serve"`; the
+   socket under `$XDG_RUNTIME_DIR/jetl` disappears.
+
 ## Manual: the tmux harness
 
 Behavior that needs a real terminal (rendering, mouse, focus, timing) is

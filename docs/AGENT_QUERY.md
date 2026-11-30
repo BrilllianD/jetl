@@ -1,6 +1,6 @@
 # Agent queries: `jetl --query`
 
-`jetl --query` answers questions about a project's code from a terminal, without starting the IDE. It is headless and read-only: it opens no TUI and writes no file. Definitions and references come from the same tree-sitter symbol index the TUI uses, warm from the TUI's cache file when one exists, so only files that changed since the last TUI run are parsed. It is meant for coding agents, which can ask for the outline of a file or the body of one function instead of reading whole files.
+`jetl --query` answers questions about a project's code from a terminal, without starting the IDE (`jetl --mcp` serves the same requests to MCP clients, see [MCP](#mcp)). It is headless and read-only: it opens no TUI and writes no file. Definitions and references come from the same tree-sitter symbol index the TUI uses, warm from the TUI's cache file when one exists, so only files that changed since the last TUI run are parsed. It is meant for coding agents, which can ask for the outline of a file or the body of one function instead of reading whole files.
 
 ## Invocation
 
@@ -139,6 +139,12 @@ An outline over its cap is reduced by depth instead of cut: the deepest level wh
 1. Run `outline` before reading a file over about 200 lines, then ask for the parts you need.
 2. Get a function by name with `body` instead of `Read`.
 3. Put several requests in one call: `jetl --query 'outline a.rs' 'body A::f' 'refs f'`.
+
+## MCP
+
+`jetl --mcp` serves the same requests to MCP clients over stdio (newline-delimited JSON-RPC 2.0). It is rooted as `--query` roots itself: the git work tree of the current directory, else the current directory. The tool `query` takes `{"requests": [string]}`, one request line per item as in `## Requests`. The text it returns is byte for byte what `jetl --query` prints on stdout; when a request fails, `isError` is true and the stderr lines are appended. It asks the project's daemon and falls back to headless exactly as `--query` does (`JETL_NO_DAEMON=1` included). Accepted protocol versions: `2025-06-18`, `2025-03-26`, `2024-11-05`.
+
+The repo's `.mcp.json` registers it as `jetl-agent --mcp` with `alwaysLoad`, so `jetl-agent` must be on `PATH` and be a build that knows `--mcp`.
 
 ## Limits
 
