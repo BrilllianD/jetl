@@ -1907,12 +1907,12 @@ mod tests {
     #[tokio::test]
     async fn a_failing_session_save_warns_once_per_streak() {
         let (mut app, dir) = crate::app::tests::test_app("session-save-fails");
+        // Let the startup session read finish: it would move the directory aside.
+        crate::app::tests::handle_next(&mut app, |m| matches!(m, AppMsg::SessionLoaded { .. })).await;
         let root = app.workspace.root.clone();
         let generation = app.workspace.generation;
         app.session_loaded(generation, Session { root: root.clone(), ..Default::default() }, vec![]);
         let file = Session::file_for(&app.paths.sessions_dir(), &root);
-        // Let the startup session read finish: it would move the directory aside.
-        tokio::time::sleep(Duration::from_millis(300)).await;
         // A non-empty directory where the file goes keeps the rename failing.
         std::fs::create_dir_all(&file).unwrap();
         std::fs::write(file.join("keep"), "x").unwrap();

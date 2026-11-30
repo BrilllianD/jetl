@@ -1878,8 +1878,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[test]
     // The fallback: the lock stays held past `APPEND_WAIT`, so the append goes in unlocked.
+    #[test]
     fn an_autosave_appends_while_another_instance_prunes() {
         let dir = temp("autolock");
         auto(&dir, "/p/a.txt", "a", 1);
@@ -1897,7 +1897,9 @@ mod tests {
     fn an_append_waits_for_a_running_prune() {
         let dir = temp("appendwait");
         rec(&dir, "/p/a.txt", "1", 1);
-        let index = std::fs::read_dir(index_dir(&dir)).unwrap().next().unwrap().unwrap().path();
+        let files: Vec<_> = std::fs::read_dir(index_dir(&dir)).unwrap().collect();
+        assert_eq!(files.len(), 1, "one index file");
+        let index = files.into_iter().next().unwrap().unwrap().path();
         let before = std::fs::read_to_string(&index).unwrap();
         std::fs::write(dir.join("prune.lock"), "1").unwrap();
         let worker = {
