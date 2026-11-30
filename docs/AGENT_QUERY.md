@@ -182,7 +182,7 @@ A failing verdict is still exit code 0: read the verdict row, not the code. Exit
 
 The daemon runs one chain at a time. A `gates` request that arrives during a run waits and gets that run's result. `--query` waits for `gates` without a timeout; the chain here takes minutes.
 
-The daemon (not headless `--query`, which is what `JETL_NO_DAEMON=1` or a missing runtime dir gives) remembers passing verdicts in memory, keyed by HEAD, the gate file and the content of every changed, staged and untracked (not ignored) file. A repeat on the same tree answers `verdict: pass (cached)` with the seconds of the original run. A failing verdict is never cached, so a flaky failure is re-run by asking again, and a run whose gates change the tree is not cached either. Untracked files over 8 MiB count by size and mtime, not content. Outside a git work tree nothing is cached. The daemon keeps at most 8 verdicts and loses them when it exits.
+The daemon (not headless `--query`, which is what `JETL_NO_DAEMON=1` or a missing runtime dir gives) remembers passing verdicts in memory, keyed by HEAD, the gate file and the content of every changed, staged and untracked (not ignored) file. A repeat on the same tree answers `verdict: pass (cached)` with the seconds of the original run. A failing verdict is never cached, so a flaky failure is re-run by asking again, and a run whose gates change the tree is not cached either. Untracked files over 8 MiB count by size and mtime, not content. Outside a git work tree nothing is cached, and a tree whose status lists a directory (a submodule or a nested repository) is never cached. The daemon keeps at most 8 verdicts and loses them when it exits.
 
 ## MCP
 

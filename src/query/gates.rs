@@ -198,6 +198,7 @@ fn digest(path: &Path, buf: &mut Vec<u8>) -> std::io::Result<()> {
     } else if ty.is_symlink() {
         buf.push(b'l');
         buf.extend_from_slice(std::fs::read_link(path)?.as_os_str().as_bytes());
+        buf.push(0);
     } else if !ty.is_file() {
         buf.push(b'o');
     } else if meta.len() > KEY_MAX_FILE_BYTES {
@@ -234,14 +235,21 @@ pub fn tree_key(root: &Path) -> Option<u64> {
     }
     buf.push(b'\n');
     digest(&root.join(GATE_FILE), &mut buf).ok()?;
-    let status = git_blocking(root, &args(&["status", "--porcelain=v1", "-z", "--untracked-files=all"])).ok().filter(|o| o.ok)?;
+    let status = git_blocking(root, &args(&["--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=all"]))
+        .ok()
+        .filter(|o| o.ok)?;
     for (xy, path, orig) in status_entries(&status.stdout) {
         buf.extend_from_slice(&xy);
         buf.extend_from_slice(&path);
         buf.push(0);
         buf.extend_from_slice(&orig);
         buf.push(0);
-        digest(&top.join(std::ffi::OsStr::from_bytes(&path)), &mut buf).ok()?;
+        let full = top.join(std::ffi::OsStr::from_bytes(&path));
+        // a submodule or nested repository is one entry whose content the key cannot see
+        if std::fs::symlink_metadata(&full).is_ok_and(|m| m.is_dir()) {
+            return None;
+        }
+        digest(&full, &mut buf).ok()?;
     }
     Some(fnv1a64(&buf))
 }
@@ -364,6 +372,18 @@ mod tests {
         std::fs::remove_dir_all(d.join("b")).unwrap();
         std::fs::remove_dir_all(d.join(".jetl")).unwrap();
         assert_eq!(tree_key(&d), Some(k1));
+    }
+
+    #[test]
+    fn tree_key_nested_repo_is_none() {
+        let d = repo("nested");
+        assert!(tree_key(&d).is_some());
+        let n = d.join("sub");
+        std::fs::create_dir_all(&n).unwrap();
+        let out = crate::git::cli::test_git().arg("-C").arg(&n).args(["init", "-q"]).output().unwrap();
+        assert!(out.status.success());
+        std::fs::write(n.join("f"), "x").unwrap();
+        assert_eq!(tree_key(&d), None);
     }
 
     #[test]
