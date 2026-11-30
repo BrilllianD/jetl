@@ -551,8 +551,14 @@ impl Buffer {
         }
         let sel_before = self.view.sels.clone();
         let mut folds = Vec::new();
+        let edits = change_edits(&changes);
+        let batch = back_to_front(&edits);
         for (i, c) in changes.iter().enumerate() {
-            folds.extend(self.apply_change(c).into_iter().map(|f| (i, f)));
+            folds.extend(self.apply_change(c, !batch).into_iter().map(|f| (i, f)));
+        }
+        if batch {
+            self.semantic.map_edits(&edits);
+            self.inlays.map_edits(&edits);
         }
         let mut sel_after: Selections = sel_after(&self.rope).into();
         sel_after.clamp(self.rope.len_chars());
@@ -566,7 +572,9 @@ impl Buffer {
 
     /// Apply one change; returns the collapsed folds it dropped, in the
     /// coordinates before the change.
-    fn apply_change(&mut self, c: &Change) -> Vec<super::fold::Fold> {
+    /// With `map_hints` false the caller maps semantic tokens and inlay hints
+    /// itself, once per transaction.
+    fn apply_change(&mut self, c: &Change, map_hints: bool) -> Vec<super::fold::Fold> {
         let old_len = c.old.chars().count();
         let at = c.at.min(self.rope.len_chars());
         let new_len = c.new.chars().count();
@@ -613,8 +621,10 @@ impl Buffer {
             self.semantic.clear();
         } else {
             self.view.folds.map_edit(at, old_len, new_len);
-            self.inlays.map_edit(at, end - at, new_len);
-            self.semantic.map_edit(at, end - at, new_len);
+            if map_hints {
+                self.inlays.map_edit(at, end - at, new_len);
+                self.semantic.map_edit(at, end - at, new_len);
+            }
         }
         self.view.folds.rebuild(&self.rope);
         if whole {
@@ -655,11 +665,27 @@ impl Buffer {
             return false;
         }
         let Some(tx) = self.undo.pop_undo() else { return false };
+        let batch = back_to_front(&change_edits(&tx.changes));
         for (i, c) in tx.changes.iter().enumerate().rev() {
             let inv = c.inverse();
-            self.apply_change(&inv);
+            self.apply_change(&inv, !batch);
             let dropped: Vec<_> = tx.folds.iter().filter(|(j, _)| *j == i).map(|&(_, f)| f).collect();
             self.view.folds.collapse_all(dropped, &self.rope);
+        }
+        if batch {
+            // The inverses run lowest first, each in its own frame; map them
+            // once in the frame after the transaction, highest first.
+            let (mut add, mut sub) = (0usize, 0usize);
+            let mut inv_edits = Vec::with_capacity(tx.changes.len());
+            for c in tx.changes.iter().rev() {
+                let (old_len, new_len) = (c.old.chars().count(), c.new.chars().count());
+                inv_edits.push((c.at + add - sub, new_len, old_len));
+                add += new_len;
+                sub += old_len;
+            }
+            inv_edits.reverse();
+            self.semantic.map_edits(&inv_edits);
+            self.inlays.map_edits(&inv_edits);
         }
         self.view.sels = tx.sel_before;
         self.view.sels.clamp(self.rope.len_chars());
@@ -678,8 +704,14 @@ impl Buffer {
             return false;
         }
         let Some(tx) = self.undo.pop_redo() else { return false };
+        let edits = change_edits(&tx.changes);
+        let batch = back_to_front(&edits);
         for c in &tx.changes {
-            self.apply_change(c);
+            self.apply_change(c, !batch);
+        }
+        if batch {
+            self.semantic.map_edits(&edits);
+            self.inlays.map_edits(&edits);
         }
         self.view.sels = tx.sel_after;
         self.view.sels.clamp(self.rope.len_chars());
@@ -2113,6 +2145,17 @@ pub fn map_one(p: usize, at: usize, old_n: usize, new_n: usize, stay_at_insert: 
 
 /// Input of the 10k-change timing tests: 10 000 LF lines of four semantic
 /// tokens each (40 000), ranges in buffer char offsets.
+/// The `(at, old_len, new_len)` of each change, in chars.
+fn change_edits(changes: &[Change]) -> Vec<(usize, usize, usize)> {
+    changes.iter().map(|c| (c.at, c.old.chars().count(), c.new.chars().count())).collect()
+}
+
+/// More than one edit, each ending strictly before the previous one starts:
+/// the mappers may take the transaction in one pass.
+fn back_to_front(edits: &[(usize, usize, usize)]) -> bool {
+    edits.len() > 1 && edits.windows(2).all(|w| w[1].0 + w[1].1 < w[0].0)
+}
+
 #[cfg(test)]
 pub(crate) fn timing_text() -> (String, Vec<(std::ops::Range<usize>, String)>) {
     let mut text = String::new();
@@ -2134,6 +2177,8 @@ pub(crate) fn timing_text() -> (String, Vec<(std::ops::Range<usize>, String)>) {
 #[cfg(test)]
 mod tests {
     use super::super::bookmarks::{Bookmark, Mnemonic};
+    use super::super::inlay::InlayHints;
+    use super::super::semantic::SemanticTokens;
     use super::*;
 
     fn b(text: &str) -> Buffer {
@@ -4026,5 +4071,77 @@ g()
         };
         let (a, u) = (median(&mut applies), median(&mut undos));
         eprintln!("line endings, 10k lines, 40000 tokens: apply {a:.2} ms, undo {u:.2} ms (median of 5)");
+    }
+
+    #[test]
+    fn back_to_front_transactions_map_like_one_change_at_a_time() {
+        use crate::editor::inlay::Inlay;
+        let mut seed = 99u64;
+        let mut next = move |n: usize| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((seed >> 33) as usize) % n
+        };
+        let toks = |buf: &Buffer| buf.semantic.in_range(0..usize::MAX).map(|(r, n)| (r, n.to_string())).collect::<Vec<_>>();
+        for case in 0..300 {
+            let text: String = (0..60).map(|i| char::from(b'a' + (i % 26) as u8)).collect();
+            let mut buf = b(&text);
+            let mut tokens = Vec::new();
+            let mut pos = next(4);
+            while pos < 58 {
+                let len = 1 + next(4);
+                tokens.push((pos..(pos + len).min(60), "variable".to_string()));
+                pos += len + next(4);
+            }
+            buf.semantic.set(tokens);
+            let mut hints: Vec<Inlay> = (0..next(10)).map(|_| Inlay::new(next(60), "h", false, false, next(2) == 0).unwrap()).collect();
+            hints.sort_by_key(|h| h.at);
+            buf.inlays.set(hints, 0, 0..1);
+            let mut ref_sem = buf.semantic.clone();
+            let mut ref_hints = buf.inlays.clone();
+            // Case 0 is the fallback: two inserts at one place.
+            let mut changes = Vec::new();
+            if case == 0 {
+                changes = vec![Change::insert(10, "xx"), Change::insert(10, "y")];
+            } else {
+                let mut top: usize = 60;
+                while top > 0 && changes.len() < 8 {
+                    let old_len = next(4);
+                    let Some(room) = top.checked_sub(old_len + 1) else { break };
+                    let at = next(room + 1);
+                    let old: String = text.chars().skip(at).take(old_len).collect();
+                    changes.push(Change { at, old, new: "z".repeat(next(4)) });
+                    if at == 0 {
+                        break;
+                    }
+                    top = at;
+                }
+            }
+            let edits = change_edits(&changes);
+            assert_eq!(back_to_front(&edits), case != 0 && edits.len() > 1);
+            buf.apply(changes.clone(), Selection::point(0), TxKind::Other);
+            for &(a, o, n) in &edits {
+                ref_sem.map_edit(a, o, n);
+                ref_hints.map_edit(a, o, n);
+            }
+            let same = |buf: &Buffer, sem: &SemanticTokens, hints: &InlayHints, step: &str| {
+                let want: Vec<_> = sem.in_range(0..usize::MAX).map(|(r, n)| (r, n.to_string())).collect();
+                assert_eq!(toks(buf), want, "tokens after {step}, case {case}, changes {changes:?}");
+                assert_eq!(buf.inlays.all(), hints.all(), "hints after {step}, case {case}, changes {changes:?}");
+            };
+            same(&buf, &ref_sem, &ref_hints, "apply");
+            assert!(buf.undo());
+            for &(a, o, n) in edits.iter().rev() {
+                ref_sem.map_edit(a, n, o);
+                ref_hints.map_edit(a, n, o);
+            }
+            assert_eq!(buf.text(), text);
+            same(&buf, &ref_sem, &ref_hints, "undo");
+            assert!(buf.redo());
+            for &(a, o, n) in &edits {
+                ref_sem.map_edit(a, o, n);
+                ref_hints.map_edit(a, o, n);
+            }
+            same(&buf, &ref_sem, &ref_hints, "redo");
+        }
     }
 }

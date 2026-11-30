@@ -73,20 +73,35 @@ impl SemanticTokens {
     /// after it, shifted; around it (typing in or at the end of a token,
     /// replacing its text), its end moves; a partial overlap drops it.
     pub fn map_edit(&mut self, at: usize, old_len: usize, new_len: usize) {
+        self.tokens.retain_mut(|(r, _)| map_range(r, at, old_len, new_len));
+    }
+
+    /// Follow a whole transaction in one pass. `edits` are `(at, old_len,
+    /// new_len)` in application order and strictly back to front (each edit
+    /// ends before the previous one starts); the result equals one
+    /// [`SemanticTokens::map_edit`] per edit, in O(edits + tokens).
+    pub fn map_edits(&mut self, edits: &[(usize, usize, usize)]) {
+        debug_assert!(edits.windows(2).all(|w| w[1].0 + w[1].1 < w[0].0));
+        let asc: Vec<(usize, usize, usize)> = edits.iter().rev().copied().collect();
+        let (mut lo, mut hi, mut add, mut sub) = (0, 0, 0usize, 0usize);
         self.tokens.retain_mut(|(r, _)| {
-            let (start, end) = (r.start, r.end);
-            if end < at || (end == at && old_len > 0) {
-                true
-            } else if start >= at + old_len {
-                r.start = (start + new_len) - old_len;
-                r.end = (end + new_len) - old_len;
-                true
-            } else if start <= at && at + old_len <= end {
-                r.end = (end + new_len) - old_len;
-                r.start < r.end
-            } else {
-                false
+            while lo < asc.len() && asc[lo].0 + asc[lo].1 < r.start {
+                add += asc[lo].2;
+                sub += asc[lo].1;
+                lo += 1;
             }
+            hi = hi.max(lo);
+            while hi < asc.len() && asc[hi].0 <= r.end {
+                hi += 1;
+            }
+            for &(at, old_len, new_len) in asc[lo..hi].iter().rev() {
+                if !map_range(r, at, old_len, new_len) {
+                    return false;
+                }
+            }
+            r.start = r.start + add - sub;
+            r.end = r.end + add - sub;
+            true
         });
     }
 
@@ -97,6 +112,23 @@ impl SemanticTokens {
             .iter()
             .take_while(move |(r, _)| r.start < chars.end)
             .map(|(r, i)| (r.clone(), self.names[*i as usize].as_str()))
+    }
+}
+
+/// One token through one edit; false drops it.
+fn map_range(r: &mut Range<usize>, at: usize, old_len: usize, new_len: usize) -> bool {
+    let (start, end) = (r.start, r.end);
+    if end < at || (end == at && old_len > 0) {
+        true
+    } else if start >= at + old_len {
+        r.start = (start + new_len) - old_len;
+        r.end = (end + new_len) - old_len;
+        true
+    } else if start <= at && at + old_len <= end {
+        r.end = (end + new_len) - old_len;
+        r.start < r.end
+    } else {
+        false
     }
 }
 
@@ -181,6 +213,44 @@ mod tests {
             t.map_edit(at, old, new);
             let got: Vec<(usize, usize)> = ranges(&t).into_iter().map(|r| (r.start, r.end)).collect();
             assert_eq!(got, want, "edit at {at} old {old} new {new}");
+        }
+    }
+
+    #[test]
+    fn map_edits_equals_one_edit_at_a_time() {
+        let mut seed = 12345u64;
+        let mut next = move |n: usize| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((seed >> 33) as usize) % n
+        };
+        for _ in 0..500 {
+            let mut toks = Vec::new();
+            let mut pos = next(4);
+            while pos < 60 {
+                let len = 1 + next(5);
+                toks.push((pos..pos + len, "variable".to_string()));
+                pos += len + next(4);
+            }
+            let mut batch = SemanticTokens::default();
+            batch.set(toks);
+            let mut one = batch.clone();
+            let mut edits = Vec::new();
+            let mut top: usize = 62;
+            while top > 0 && edits.len() < 8 {
+                let old_len = next(4);
+                let Some(room) = top.checked_sub(old_len + 1) else { break };
+                let at = next(room + 1);
+                edits.push((at, old_len, next(4)));
+                if at == 0 {
+                    break;
+                }
+                top = at;
+            }
+            batch.map_edits(&edits);
+            for &(a, o, n) in &edits {
+                one.map_edit(a, o, n);
+            }
+            assert_eq!(batch.tokens, one.tokens, "edits {edits:?}");
         }
     }
 }

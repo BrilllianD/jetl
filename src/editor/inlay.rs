@@ -165,17 +165,48 @@ impl InlayHints {
         let before = self.hints.len();
         let mut moved = false;
         self.hints.retain_mut(|h| {
-            let new_at = if h.at < at {
-                h.at
-            } else if h.at == at {
-                if old_len == 0 && !h.param { at + new_len } else { at }
-            } else if h.at < at + old_len {
-                return false;
-            } else {
-                h.at + new_len - old_len
-            };
-            moved |= new_at != h.at;
-            h.at = new_at;
+            let old_at = h.at;
+            let keep = map_hint(h, at, old_len, new_len);
+            moved |= keep && h.at != old_at;
+            keep
+        });
+        if moved || self.hints.len() != before {
+            self.hints.sort_by_key(|h| h.at);
+            self.generation += 1;
+        }
+    }
+
+    /// Shift the hints through a whole transaction in one pass. `edits` are
+    /// `(at, old_len, new_len)` in application order and strictly back to
+    /// front (each edit ends before the previous one starts); the result
+    /// equals one [`InlayHints::map_edit`] per edit, in O(edits + hints).
+    pub fn map_edits(&mut self, edits: &[(usize, usize, usize)]) {
+        if self.hints.is_empty() {
+            return;
+        }
+        debug_assert!(edits.windows(2).all(|w| w[1].0 + w[1].1 < w[0].0));
+        let asc: Vec<(usize, usize, usize)> = edits.iter().rev().copied().collect();
+        let before = self.hints.len();
+        let mut moved = false;
+        let (mut lo, mut hi, mut add, mut sub) = (0, 0, 0usize, 0usize);
+        self.hints.retain_mut(|h| {
+            let old_at = h.at;
+            while lo < asc.len() && asc[lo].0 + asc[lo].1 < old_at {
+                add += asc[lo].2;
+                sub += asc[lo].1;
+                lo += 1;
+            }
+            hi = hi.max(lo);
+            while hi < asc.len() && asc[hi].0 <= old_at {
+                hi += 1;
+            }
+            for &(at, old_len, new_len) in asc[lo..hi].iter().rev() {
+                if !map_hint(h, at, old_len, new_len) {
+                    return false;
+                }
+            }
+            h.at = h.at + add - sub;
+            moved |= h.at != old_at;
             true
         });
         if moved || self.hints.len() != before {
@@ -183,6 +214,21 @@ impl InlayHints {
             self.generation += 1;
         }
     }
+}
+
+/// One hint through one edit (rules at [`InlayHints::map_edit`]); sets
+/// `h.at` and returns false to drop it.
+fn map_hint(h: &mut Inlay, at: usize, old_len: usize, new_len: usize) -> bool {
+    h.at = if h.at < at {
+        h.at
+    } else if h.at == at {
+        if old_len == 0 && !h.param { at + new_len } else { at }
+    } else if h.at < at + old_len {
+        return false;
+    } else {
+        h.at + new_len - old_len
+    };
+    true
 }
 
 /// The debugger's inline values: at most one line-end label per line, kept
@@ -514,5 +560,53 @@ mod tests {
         let i = &m[&0];
         assert_eq!((i.at, i.pad_left, i.pad_right, i.param, i.width), (2, true, false, false, 6));
         assert!(!m.contains_key(&1));
+    }
+
+    #[test]
+    fn map_edits_equals_one_edit_at_a_time() {
+        let mut seed = 777u64;
+        let mut next = move |n: usize| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((seed >> 33) as usize) % n
+        };
+        for _ in 0..500 {
+            let mut hints: Vec<Inlay> = (0..next(12)).map(|_| hint(next(60), next(2) == 0)).collect();
+            hints.sort_by_key(|h| h.at);
+            let mut batch = InlayHints::new();
+            batch.set(hints, 0, 0..1);
+            let mut one = batch.clone();
+            let g0 = batch.generation();
+            let orig = batch.all().to_vec();
+            let mut edits = Vec::new();
+            let mut top: usize = 62;
+            while top > 0 && edits.len() < 8 {
+                let old_len = next(4);
+                let Some(room) = top.checked_sub(old_len + 1) else { break };
+                let at = next(room + 1);
+                edits.push((at, old_len, next(4)));
+                if at == 0 {
+                    break;
+                }
+                top = at;
+            }
+            batch.map_edits(&edits);
+            for &(a, o, n) in &edits {
+                one.map_edit(a, o, n);
+            }
+            assert_eq!(batch.all(), one.all(), "edits {edits:?}");
+            assert_eq!(batch.generation() != g0, batch.all() != orig.as_slice(), "edits {edits:?}");
+        }
+    }
+
+    #[test]
+    fn map_edits_bumps_generation_only_when_a_hint_moves() {
+        let mut hs = InlayHints::new();
+        hs.set(vec![hint(2, false)], 4, 0..2);
+        let g = hs.generation();
+        hs.map_edits(&[(20, 0, 2), (10, 1, 1)]);
+        assert_eq!(hs.generation(), g, "nothing moved");
+        hs.map_edits(&[(5, 0, 1), (0, 0, 2)]);
+        assert_eq!(hs.all()[0].at, 4);
+        assert_eq!(hs.generation(), g + 1);
     }
 }
