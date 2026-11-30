@@ -102,15 +102,38 @@ impl Paths {
     }
 }
 
+/// A `jetl.log` larger than this moves to `jetl.log.1` at start.
+const LOG_CAP: u64 = 10 * 1024 * 1024;
+
+/// Rename `path` to `path` with extension `log.1` (replacing an older one) when it is larger
+/// than `cap`. `Ok(false)`: missing or not over the cap.
+fn rotate_log(path: &Path, cap: u64) -> std::io::Result<bool> {
+    match std::fs::metadata(path) {
+        Ok(m) if m.len() > cap => {
+            std::fs::rename(path, path.with_extension("log.1"))?;
+            Ok(true)
+        }
+        Ok(_) => Ok(false),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
 /// Install a file logger. Returns a guard that must live until exit so the
 /// non-blocking writer flushes.
 pub fn init_logging(paths: &Paths) -> Result<tracing_appender::non_blocking::WorkerGuard> {
     std::fs::create_dir_all(&paths.state_dir)?;
+    let rotated = rotate_log(&paths.log_file(), LOG_CAP);
     let file = std::fs::OpenOptions::new().create(true).append(true).open(paths.log_file())?;
     let (writer, guard) = tracing_appender::non_blocking(file);
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("jetl=info"));
     tracing_subscriber::registry().with(filter).with(fmt::layer().with_writer(writer).with_ansi(false).with_target(true)).init();
     tracing::info!("jetl {} starting", env!("CARGO_PKG_VERSION"));
+    match rotated {
+        Ok(true) => tracing::info!("previous log moved to jetl.log.1"),
+        Ok(false) => {}
+        Err(e) => tracing::warn!("log rotation failed: {e}"),
+    }
     Ok(guard)
 }
 
@@ -654,6 +677,27 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn log_over_the_cap_moves_to_dot_one() {
+        let dir = test_dir("log-rotate");
+        let log = dir.join("jetl.log");
+        std::fs::write(dir.join("jetl.log.1"), "old").unwrap();
+        std::fs::write(&log, [b'x'; 17]).unwrap();
+        assert!(rotate_log(&log, 16).unwrap());
+        assert!(!log.exists());
+        assert_eq!(std::fs::read(dir.join("jetl.log.1")).unwrap(), vec![b'x'; 17]);
+    }
+
+    #[test]
+    fn log_at_or_under_the_cap_stays() {
+        let dir = test_dir("log-stay");
+        let log = dir.join("jetl.log");
+        std::fs::write(&log, [b'x'; 16]).unwrap();
+        assert!(!rotate_log(&log, 16).unwrap());
+        assert_eq!(std::fs::read(&log).unwrap(), vec![b'x'; 16]);
+        assert!(!rotate_log(&dir.join("missing.log"), 16).unwrap());
     }
 
     #[test]

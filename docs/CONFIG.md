@@ -24,7 +24,8 @@ value of the wrong type rejects the whole file, because settings depend on
 each other.
 
 The log is at `$XDG_STATE_HOME/jetl/jetl.log` (usually
-`~/.local/state/jetl/jetl.log`). Sessions (per project root: open tabs, tool
+`~/.local/state/jetl/jetl.log`); at start, a log over 10 MiB moves to `jetl.log.1`
+(replacing the previous one). Sessions (per project root: open tabs, tool
 window layout, expanded Project tree folders and its hidden/ignored toggles; the open tabs, splits and
 active tab are kept per git branch: switching branches closes the clean tabs and opens the other
 branch's saved ones, dirty tabs stay, a branch not used before keeps the current tabs)
