@@ -5,10 +5,12 @@ use std::io::{BufReader, ErrorKind};
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use tokio::net::UnixListener;
+use tokio::signal::unix::{Signal, SignalKind, signal};
 use tokio::sync::Notify;
 
 use super::{Ask, Hello, PROTOCOL, build_id, ensure_dir, read_frame, runtime_dir, socket_path, write_frame};
@@ -27,8 +29,44 @@ pub struct ServeOpts {
     pub build: String,
 }
 
-/// Binds the socket for `opts.root` and serves until a handshake mismatch asks the daemon to
-/// leave. Returns the exit code: 0, or 1 when another daemon already serves the root.
+/// Counts the work in flight and wakes the idle timer when it starts or ends.
+struct Activity {
+    busy: AtomicUsize,
+    tick: Notify,
+}
+
+struct Busy<'a>(&'a Activity);
+
+impl Activity {
+    fn busy(&self) -> Busy<'_> {
+        self.busy.fetch_add(1, Ordering::SeqCst);
+        self.tick.notify_one();
+        Busy(self)
+    }
+}
+
+impl Drop for Busy<'_> {
+    fn drop(&mut self) {
+        self.0.busy.fetch_sub(1, Ordering::SeqCst);
+        self.0.tick.notify_one();
+    }
+}
+
+/// Waits for the next signal; never completes when the stream could not be installed.
+async fn next(s: &mut Option<Signal>) {
+    match s {
+        Some(sig) => {
+            if sig.recv().await.is_none() {
+                std::future::pending::<()>().await;
+            }
+        }
+        None => std::future::pending::<()>().await,
+    }
+}
+
+/// Binds the socket for `opts.root` and serves until a handshake mismatch, SIGTERM, SIGINT,
+/// SIGHUP or `opts.idle` without an `Ask` ends it. Returns the exit code: 0 on any of those, or 1
+/// when another daemon already serves the root.
 pub async fn serve_with(opts: ServeOpts) -> i32 {
     if let Err(e) = ensure_dir(&opts.runtime_dir) {
         eprintln!("jetl --serve: {e}");
@@ -63,6 +101,9 @@ pub async fn serve_with(opts: ServeOpts) -> i32 {
         }
     };
     let bound_ino = std::fs::metadata(&path).ok().map(|m| m.ino());
+    let mut term = signal(SignalKind::terminate()).ok();
+    let mut int = signal(SignalKind::interrupt()).ok();
+    let mut hup = signal(SignalKind::hangup()).ok();
 
     let cache = opts.settings.cache_dir.as_deref().map(|d| crate::symbols::cache::file(d, &opts.root));
     let live = Arc::new(Mutex::new(LiveSource::new(opts.root.clone(), opts.settings.show_hidden, opts.settings.show_ignored, cache)));
@@ -79,9 +120,23 @@ pub async fn serve_with(opts: ServeOpts) -> i32 {
     .ok()
     .and_then(|r| r.map_err(|e| tracing::warn!("watcher: {e}")).ok());
 
+    let activity = Arc::new(Activity { busy: AtomicUsize::new(0), tick: Notify::new() });
+    let idle = tokio::time::sleep(opts.idle);
+    tokio::pin!(idle);
+
     loop {
         tokio::select! {
             _ = stop.notified() => break,
+            () = next(&mut term) => break,
+            () = next(&mut int) => break,
+            () = next(&mut hup) => break,
+            _ = activity.tick.notified() => idle.as_mut().reset(tokio::time::Instant::now() + opts.idle),
+            () = &mut idle => {
+                if activity.busy.load(Ordering::SeqCst) == 0 {
+                    break;
+                }
+                idle.as_mut().reset(tokio::time::Instant::now() + opts.idle);
+            }
             Some(msg) = rx.recv() => {
                 let AppMsg::FsChanged { changes, .. } = msg else { continue };
                 let rels: Vec<String> = changes
@@ -105,8 +160,8 @@ pub async fn serve_with(opts: ServeOpts) -> i32 {
                 if stream.set_nonblocking(false).is_err() {
                     continue;
                 }
-                let (live, stop, build) = (live.clone(), stop.clone(), build.clone());
-                tokio::task::spawn_blocking(move || handle(stream, &live, &stop, &build));
+                let (live, stop, build, activity) = (live.clone(), stop.clone(), build.clone(), activity.clone());
+                tokio::task::spawn_blocking(move || handle(stream, &live, &stop, &build, &activity));
             }
         }
     }
@@ -133,7 +188,7 @@ fn save_cache(live: &Mutex<LiveSource>, force: bool) {
     }
 }
 
-fn handle(stream: UnixStream, live: &Mutex<LiveSource>, stop: &Notify, build: &str) {
+fn handle(stream: UnixStream, live: &Mutex<LiveSource>, stop: &Notify, build: &str, activity: &Activity) {
     let Ok(read_half) = stream.try_clone() else { return };
     let mut reader = BufReader::new(read_half);
     let mut writer = stream;
@@ -147,6 +202,7 @@ fn handle(stream: UnixStream, live: &Mutex<LiveSource>, stop: &Notify, build: &s
         return;
     }
     while let Ok(Some(ask)) = read_frame::<Ask>(&mut reader) {
+        let _busy = activity.busy();
         live.lock().unwrap_or_else(|e| e.into_inner()).begin_request();
         let reply = answer_lines(&ask.lines, |l| {
             let mut g = live.lock().unwrap_or_else(|e| e.into_inner());
@@ -311,6 +367,53 @@ pub(crate) mod tests {
         let code = tokio::time::timeout(Duration::from_secs(5), handle).await.unwrap().unwrap();
         assert_eq!(code, 0);
         assert!(cache.exists(), "exit did not flush the cache");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(feature = "lang-rust")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn idle_exit_flushes_and_removes_socket() {
+        let root = tmp("idle");
+        std::fs::write(root.join("a.rs"), "fn alpha() {}\n").unwrap();
+        let mut o = opts(&root, &root.join("rt"), "b");
+        o.settings.cache_dir = Some(root.join("cache"));
+        o.idle = Duration::from_secs(1);
+        let cache = crate::symbols::cache::file(&root.join("cache"), &root);
+        let (handle, sock) = start(o).await;
+        let ask = |sock: PathBuf| tokio::task::spawn_blocking(move || exchange(&sock, hello("b"), &[lines(&["refs alpha"])]));
+        ask(sock.clone()).await.unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !cache.exists() {
+            assert!(Instant::now() < deadline, "cache file not written");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        std::fs::remove_file(&cache).unwrap();
+        std::fs::write(root.join("a.rs"), "fn alpha() { let x = 1; }\n").unwrap();
+        ask(sock.clone()).await.unwrap();
+        let code = tokio::time::timeout(Duration::from_secs(5), handle).await.unwrap().unwrap();
+        assert_eq!(code, 0);
+        assert!(!sock.exists());
+        assert!(cache.exists(), "idle exit did not flush the cache");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(feature = "lang-rust")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn ask_restarts_the_idle_timer() {
+        let root = tmp("idle2");
+        std::fs::write(root.join("a.rs"), "fn alpha() {}\n").unwrap();
+        let mut o = opts(&root, &root.join("rt"), "b");
+        o.idle = Duration::from_secs(1);
+        let (handle, sock) = start(o).await;
+        let end = Instant::now() + Duration::from_millis(2500);
+        while Instant::now() < end {
+            let sock = sock.clone();
+            tokio::task::spawn_blocking(move || exchange(&sock, hello("b"), &[lines(&["outline a.rs"])])).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+        assert!(!handle.is_finished(), "daemon left while asks kept coming");
+        let code = tokio::time::timeout(Duration::from_secs(5), handle).await.unwrap().unwrap();
+        assert_eq!(code, 0);
         let _ = std::fs::remove_dir_all(&root);
     }
 
