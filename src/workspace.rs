@@ -208,6 +208,8 @@ pub(crate) struct SessionWriter {
     last: Arc<Mutex<u64>>,
     /// Set when a write failed; the next tick writes again.
     failed: Arc<AtomicBool>,
+    /// The error of the current failure streak; cleared by a successful write.
+    error: Arc<Mutex<Option<String>>>,
 }
 
 impl SessionWriter {
@@ -220,10 +222,17 @@ impl SessionWriter {
         }
         if let Err(e) = session.save(dir) {
             self.failed.store(true, Ordering::Relaxed);
+            *self.error.lock().unwrap_or_else(PoisonError::into_inner) = Some(format!("{e:#}"));
             return Err(e);
         }
         *last = seq;
+        *self.error.lock().unwrap_or_else(PoisonError::into_inner) = None;
         Ok(true)
+    }
+
+    /// The error of the current failure streak, if any.
+    fn failing(&self) -> Option<String> {
+        self.error.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
     /// True once after a failed write.
@@ -245,6 +254,8 @@ pub(crate) struct SessionSave {
     /// Sequence numbers for `SessionWriter`.
     seq: u64,
     writer: SessionWriter,
+    /// A warning was shown for the current failure streak.
+    warned: bool,
 }
 
 /// The branch swap in flight (`App::sync_branch_set`).
@@ -1134,7 +1145,8 @@ impl App {
     }
 
     /// Save the current root's session now (on switch and quit; ordered
-    /// after any background save). Failures are logged only.
+    /// after any background save). Failures are logged and shown once per
+    /// failure streak (`report_session_failure`).
     pub fn save_session(&mut self) {
         // Before the session loads the editor is empty and holds no branch
         // sets (or those of the previous root): the file stays as it is.
@@ -1146,6 +1158,20 @@ impl App {
         match self.session_save.writer.write(self.session_save.seq, &session, &self.paths.sessions_dir()) {
             Ok(_) => self.session_save.last = Some(session),
             Err(e) => tracing::warn!("saving session: {e:#}"),
+        }
+        self.report_session_failure();
+    }
+
+    /// Warn once per streak of failed session writes; a successful write
+    /// ends the streak.
+    fn report_session_failure(&mut self) {
+        match self.session_save.writer.failing() {
+            Some(e) if !self.session_save.warned => {
+                self.session_save.warned = true;
+                self.notify(Level::Warn, format!("Session not saved: {e}"));
+            }
+            Some(_) => {}
+            None => self.session_save.warned = false,
         }
     }
 
@@ -1185,6 +1211,7 @@ impl App {
             return false;
         }
         self.session_save.due = Some(now + SESSION_SAVE_EVERY);
+        self.report_session_failure();
         if self.session_save.writer.take_failed() {
             self.session_save.last = None;
         }
@@ -1872,7 +1899,75 @@ mod tests {
         std::fs::create_dir_all(Session::file_for(&dir, &root)).unwrap();
         let writer = SessionWriter::default();
         assert!(writer.write(1, &s, &dir).is_err());
+        assert!(writer.failing().is_some());
         assert!(writer.take_failed() && !writer.take_failed());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_failing_session_save_warns_once_per_streak() {
+        let (mut app, dir) = crate::app::tests::test_app("session-save-fails");
+        let root = app.workspace.root.clone();
+        let generation = app.workspace.generation;
+        app.session_loaded(generation, Session { root: root.clone(), ..Default::default() }, vec![]);
+        let file = Session::file_for(&app.paths.sessions_dir(), &root);
+        // Let the startup session read finish: it would move the directory aside.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        // A non-empty directory where the file goes keeps the rename failing.
+        std::fs::create_dir_all(&file).unwrap();
+        std::fs::write(file.join("keep"), "x").unwrap();
+        let warns =
+            |app: &App| app.notifications.iter().filter(|n| n.level == Level::Warn && n.text.starts_with("Session not saved")).count();
+        let mut at = Instant::now();
+        for _ in 0..300 {
+            at += SESSION_SAVE_EVERY * 2;
+            app.session_tick(at);
+            if warns(&app) == 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(warns(&app), 1);
+        for _ in 0..20 {
+            at += SESSION_SAVE_EVERY * 2;
+            app.session_tick(at);
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        app.save_session();
+        assert_eq!(warns(&app), 1);
+        // End the streak: a successful write.
+        std::fs::remove_dir_all(&file).unwrap();
+        let b = root.join("b.txt");
+        std::fs::write(&b, "b\n").unwrap();
+        app.editor.open_text(b, "b\n", false, &app.theme);
+        for _ in 0..300 {
+            at += SESSION_SAVE_EVERY * 2;
+            app.session_tick(at);
+            if file.is_file() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(file.is_file());
+        at += SESSION_SAVE_EVERY * 2;
+        app.session_tick(at);
+        assert_eq!(warns(&app), 1);
+        // A new streak warns again.
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir_all(&file).unwrap();
+        std::fs::write(file.join("keep"), "x").unwrap();
+        let c = root.join("c.txt");
+        std::fs::write(&c, "c\n").unwrap();
+        app.editor.open_text(c, "c\n", false, &app.theme);
+        for _ in 0..300 {
+            at += SESSION_SAVE_EVERY * 2;
+            app.session_tick(at);
+            if warns(&app) == 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(warns(&app), 2);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
