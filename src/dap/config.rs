@@ -485,6 +485,24 @@ pub fn process_env() -> BTreeMap<String, String> {
 mod tests {
     use std::path::PathBuf;
 
+    #[cfg(all(
+        feature = "lang-rust",
+        feature = "lang-c",
+        feature = "lang-cpp",
+        feature = "lang-python",
+        feature = "lang-go",
+        feature = "lang-js",
+        feature = "lang-ts"
+    ))]
+    #[test]
+    fn builtin_adapter_languages_are_known() {
+        for b in super::BUILTIN {
+            for l in b.languages {
+                assert!(crate::config::known_language(l), "{}: {l} is not a language id", b.name);
+            }
+        }
+    }
+
     use super::*;
     use crate::config::Config;
     use crate::run::{Origin, RunConfig, TaskCommand};

@@ -541,6 +541,26 @@ static NO_OVERRIDE: ServerOverride = ServerOverride { command: None, languages: 
 mod tests {
     use crate::config::Config;
 
+    #[cfg(all(
+        feature = "lang-rust",
+        feature = "lang-js",
+        feature = "lang-ts",
+        feature = "lang-python",
+        feature = "lang-go",
+        feature = "lang-c",
+        feature = "lang-cpp",
+        feature = "lang-lua",
+        feature = "lang-bash"
+    ))]
+    #[test]
+    fn builtin_languages_are_known() {
+        for (name, _, languages) in super::BUILTIN {
+            for l in *languages {
+                assert!(crate::config::known_language(l), "{name}: {l} is not a language id");
+            }
+        }
+    }
+
     #[test]
     fn builtin_servers_and_overrides() {
         let cfg = Config::default().lsp;

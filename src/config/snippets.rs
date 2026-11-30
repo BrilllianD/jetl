@@ -149,6 +149,9 @@ impl SnippetSet {
             let name = format!("{stem}.toml");
             match text {
                 FileText::Text(t) => {
+                    if stem != ALL && !crate::config::known_language(stem) {
+                        errors.push((path.clone(), format!("snippets/{name}: \"{stem}\" is not a language id; its snippets never apply")));
+                    }
                     let (snippets, errs) = parse(&name, t);
                     let list = files.entry(stem.to_string()).or_default();
                     for s in snippets {
@@ -255,6 +258,24 @@ mod tests {
                 assert!(!stops.is_empty(), "{stem} {}: no tabstop", s.prefix);
             }
         }
+    }
+
+    #[cfg(all(feature = "lang-rust", feature = "lang-python", feature = "lang-ts", feature = "lang-js", feature = "lang-go"))]
+    #[test]
+    fn builtin_stems_are_language_ids() {
+        for (stem, _) in BUILTIN {
+            assert!(crate::config::known_language(stem), "{stem} is not a language id");
+        }
+    }
+
+    #[test]
+    fn a_file_named_for_no_language_is_reported_but_loaded() {
+        let d = Dir::new("stem", &[("pythn.toml", &snip("x", "X")), ("all.toml", &snip("y", "Y"))]);
+        let (set, errors) = SnippetSet::build(&SnippetSet::read(&d.0));
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(errors[0].0.ends_with("pythn.toml"));
+        assert_eq!(errors[0].1, "snippets/pythn.toml: \"pythn\" is not a language id; its snippets never apply");
+        assert_eq!(body(&set, Some("pythn"), "x"), "X");
     }
 
     #[test]

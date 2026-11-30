@@ -446,7 +446,7 @@ string command) still lists its failed tests, but not the passed ones.
 
 Debug adapters (`[debug.adapters.<name>]`) are the programs jetl talks the
 Debug Adapter Protocol to, over stdin and stdout. These are built in, and the
-first one found on `PATH` is the default for a language:
+first one found on `PATH` is the default for a language (a name in `languages` that is not a language id is reported as a warning):
 
 | Adapter | Command | Languages | Launch arguments |
 |---|---|---|---|
@@ -919,7 +919,7 @@ A server you add (a `[lsp.servers.<name>]` table with a new name, a
 `[lsp.servers.pylsp]` with `languages = ["python"]` replaces pyright. A
 server takes the files it was started for: open buffers are synced as you
 type (only the edited ranges, in UTF-16 positions), saves are reported, and
-closed tabs are closed on the server. `settings` answers the server's
+closed tabs are closed on the server. A language in `languages` that is not a language id (or `*` or `plaintext`) is reported as a warning. `settings` answers the server's
 `workspace/configuration` requests by section (`rust-analyzer` above);
 `init_options` goes with `initialize`.
 
@@ -1235,6 +1235,7 @@ places to fill in. jetl ships a few (Rust `fn`, `test`, `impl`, `match`, `if`, `
 TOML files in `snippets/` next to `config.toml` (`~/.config/jetl/snippets/`).
 `editor.snippets = false` turns the feature off: no snippet rows in
 completion, Tab never expands, and Edit > Expand Live Template says so.
+A file whose name is neither `all` nor a language id is reported as a warning; its snippets are still loaded but never apply.
 
 Files are named after the language as the status bar shows it
 (`LanguageDef::name`: `rust.toml`, `python.toml`, `typescript.toml`,

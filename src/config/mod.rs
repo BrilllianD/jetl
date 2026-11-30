@@ -531,6 +531,7 @@ impl Config {
                 }
             }
         }
+        language_warnings(&doc, &mut out);
         out
     }
 
@@ -568,6 +569,28 @@ impl Config {
 /// `LANGUAGES` table, so call it only for a name that needs checking.
 pub(crate) fn known_language(name: &str) -> bool {
     crate::editor::syntax::LANGUAGES.iter().any(|l| l.name == name)
+}
+
+/// Names every language id in `[lsp.servers.*] languages` and
+/// `[debug.adapters.*] languages` that is not in `LANGUAGES` (LSP also takes
+/// `"*"` and `"plaintext"`). Entries of another shape are `parse`'s to report.
+fn language_warnings(doc: &toml_edit::DocumentMut, out: &mut Vec<String>) {
+    for (section, lsp) in [("lsp", true), ("debug", false)] {
+        let group = if lsp { "servers" } else { "adapters" };
+        let Some(entries) = doc.get(section).and_then(|t| t.as_table_like()).and_then(|t| t.get(group)).and_then(|t| t.as_table_like())
+        else {
+            continue;
+        };
+        for (name, entry) in entries.iter() {
+            let Some(langs) = entry.as_table_like().and_then(|t| t.get("languages")).and_then(|l| l.as_array()) else { continue };
+            for lang in langs.iter().filter_map(|l| l.as_str()) {
+                let special = lsp && (lang == crate::lsp::ANY_LANGUAGE || lang == crate::lsp::PLAIN_TEXT);
+                if !special && !known_language(lang) {
+                    out.push(format!("unknown language \"{lang}\" in {section}.{group}.{name}.languages"));
+                }
+            }
+        }
+    }
 }
 
 /// `[format]` commands: only language ids are kept, and their value must be a
@@ -715,6 +738,15 @@ mod tests {
             [
                 "unknown key \"debug.app\" (ignored): a debug configuration is [run.debug.app] in config.toml or [debug.app] in .jetl/run.toml"
             ]
+        );
+    }
+
+    #[test]
+    fn unknown_language_names_warn() {
+        let text = "[lsp.servers.py]\ncommand = [\"p\"]\nlanguages = [\"pythn\", \"*\", \"plaintext\"]\nextra = true\n[debug.adapters.x]\ncommand = [\"x\"]\nlanguages = [\"rust\", \"rst\"]\n";
+        assert_eq!(
+            Config::warnings(text),
+            ["unknown language \"pythn\" in lsp.servers.py.languages", "unknown language \"rst\" in debug.adapters.x.languages"]
         );
     }
 
