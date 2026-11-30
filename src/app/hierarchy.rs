@@ -21,7 +21,7 @@ use lsp_types::{Position, Range, SymbolKind};
 use serde_json::{Value, json};
 
 use super::App;
-use super::lsp_nav::word_at;
+use super::lsp_nav::{DiskLines, word_at};
 use crate::actions::HierarchyAction;
 use crate::editor::buffer::BufferId;
 use crate::event::AppMsg;
@@ -302,7 +302,7 @@ impl App {
             return None;
         }
         let line = item.selection.start.line as usize;
-        let text = self.line_of(&item.path, line, &mut HashMap::new())?;
+        let text = self.line_of(&item.path, line, &mut DiskLines::default())?;
         let chars = scip::to_chars(&text, item.selection.start.character, scip::Encoding::Utf16);
         let unit = scip::to_units(&text, chars, doc.encoding);
         let occ = ix.occurrence_at(&rel, line as u32, unit)?;
@@ -561,17 +561,8 @@ fn scip_callees(index: &mut SymbolIndex, s: &ScipJob, name: &str, line: usize) -
 
 /// Each def's line from the file on disk (each file read once), `None` when the file or line cannot be read.
 fn def_lines(root: &Path, defs: &[graph::Def]) -> Vec<Option<String>> {
-    let mut disk: HashMap<PathBuf, Option<String>> = HashMap::new();
-    defs.iter()
-        .map(|d| {
-            let abs = root.join(&*d.path);
-            disk.entry(abs.clone())
-                .or_insert_with(|| std::fs::read(&abs).ok().map(|b| String::from_utf8_lossy(&b).into_owned()))
-                .as_deref()
-                .and_then(|s| crate::util::text::lines_inclusive(s).nth(d.symbol.line).map(crate::git::diff::strip_eol))
-                .map(str::to_string)
-        })
-        .collect()
+    let mut disk = DiskLines::default();
+    defs.iter().map(|d| disk.line(&root.join(&*d.path), d.symbol.line).map(str::to_string)).collect()
 }
 
 #[cfg(all(test, feature = "lang-rust"))]
@@ -1483,6 +1474,45 @@ mod tests {
         app.hierarchy = Some(HierarchyTree::new(1, "x".into(), Direction::Callers, vec![]));
         app.lsp_root_changed();
         assert!(app.hierarchy.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Main-thread cost of the per-def line lookup of the callers job over 2000 defs in 500 files. Run in release:
+    /// `cargo test --release --lib scip_callers_timing -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn scip_callers_timing() {
+        let dir = std::env::temp_dir().join(format!("jetl-callers-timing-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        let body = "    let v = helper(arg);\n".repeat(2000);
+        let mut defs = Vec::new();
+        for i in 0..500 {
+            let rel = format!("src/f{i:03}.rs");
+            std::fs::write(dir.join(&rel), &body).unwrap();
+            for line in 1996..=1999 {
+                let symbol = crate::symbols::Symbol {
+                    name: "helper".into(),
+                    kind: "function",
+                    line,
+                    col: 12,
+                    start_line: line,
+                    end_line: line,
+                    depth: 0,
+                };
+                defs.push(graph::Def { path: Arc::from(rel.as_str()), symbol });
+            }
+        }
+        let mut runs = Vec::new();
+        for _ in 0..5 {
+            let t = std::time::Instant::now();
+            let lines = def_lines(&dir, &defs);
+            runs.push(t.elapsed().as_secs_f64() * 1000.0);
+            assert_eq!(lines.len(), 2000);
+            assert!(lines.iter().all(|l| l.as_deref() == Some("    let v = helper(arg);")));
+        }
+        runs.sort_by(f64::total_cmp);
+        eprintln!("def_lines runs ms {runs:.2?}, median {:.2}", runs[2]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

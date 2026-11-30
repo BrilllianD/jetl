@@ -75,6 +75,8 @@ and the merge on the loop, not the walk that runs off it.
 | Symbol invalidation | 20 010 rels, 20 000-file index | 554.79 | 10.10 | `cargo test --release --lib symbols_invalidate_batch_timing -- --ignored --nocapture` |
 | git-op clean-tab reload, `clean_reload_requests` + `apply_clean_reloads` (before: the old sync read + apply; after: request + apply on the main thread, the read is off the loop) | 50 clean 10k-line tabs, all rewritten | 156.78 | 145.04 | `cargo test --release --lib reload_clean_50_tabs_timing -- --ignored --nocapture` |
 | git-op clean-tab reload (same) | 50 clean 10k-line tabs, none rewritten | 0.05 | 0.00 | `cargo test --release --lib reload_clean_50_tabs_timing -- --ignored --nocapture` |
+| SCIP Go to Definition (scip_definition) | 2 000 occurrences, 500 files x 2 000 lines | 71.73 | 33.63 | `cargo test --release --lib scip_definition_timing -- --ignored --nocapture` |
+| Call hierarchy def lines (def_lines, callers job) | 2 000 occurrences, 500 files x 2 000 lines | 71.84 | 31.20 | `cargo test --release --lib scip_callers_timing -- --ignored --nocapture` |
 
 ## Snapshot tests
 

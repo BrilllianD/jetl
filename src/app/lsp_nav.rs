@@ -83,22 +83,44 @@ impl UsagesJob {
         }
         hits.sort();
         let len = name.chars().count();
-        let mut disk: HashMap<PathBuf, Option<String>> = HashMap::new();
+        let mut disk = DiskLines::default();
         let mut items = Vec::with_capacity(hits.len());
         for (_, rel, line, col) in hits {
             let abs: PathBuf = root.join(&rel);
             let text = match open.get(&abs).filter(|r| line < r.len_lines()) {
                 Some(rope) => Some(rope_line(rope, line)),
-                None => disk
-                    .entry(abs.clone())
-                    .or_insert_with(|| std::fs::read(&abs).ok().map(|b| String::from_utf8_lossy(&b).into_owned()))
-                    .as_deref()
-                    .and_then(|s| crate::util::text::lines_inclusive(s).nth(line).map(crate::git::diff::strip_eol))
-                    .map(str::to_string),
+                None => disk.line(&abs, line).map(str::to_string),
             };
             items.push(LocationItem::at_name(abs, line, col, len, text.as_deref()));
         }
         items
+    }
+}
+
+/// Files read from disk once each, split into lines once each (offsets as `lines_inclusive` splits).
+#[derive(Default)]
+pub(super) struct DiskLines(HashMap<PathBuf, Option<(String, Vec<usize>)>>);
+
+impl DiskLines {
+    /// Line `line` of `abs` without its break; None when unreadable or past the last line.
+    pub(super) fn line(&mut self, abs: &Path, line: usize) -> Option<&str> {
+        let (text, starts) = self
+            .0
+            .entry(abs.to_path_buf())
+            .or_insert_with(|| {
+                let text = String::from_utf8_lossy(&std::fs::read(abs).ok()?).into_owned();
+                let mut starts = Vec::new();
+                let mut at = 0;
+                for l in crate::util::text::lines_inclusive(&text) {
+                    starts.push(at);
+                    at += l.len();
+                }
+                starts.push(text.len());
+                Some((text, starts))
+            })
+            .as_ref()?;
+        let (&from, &to) = (starts.get(line)?, starts.get(line + 1)?);
+        Some(crate::git::diff::strip_eol(&text[from..to]))
     }
 }
 
@@ -554,16 +576,12 @@ impl App {
 
     /// Text of line `line` of `abs` (no line break): the open buffer's, else
     /// the file's on disk, read once per file into `disk`.
-    pub(super) fn line_of(&self, abs: &Path, line: usize, disk: &mut HashMap<PathBuf, Option<String>>) -> Option<String> {
+    pub(super) fn line_of(&self, abs: &Path, line: usize, disk: &mut DiskLines) -> Option<String> {
         let open = self.editor.index_of(abs).map(|i| &self.editor.buffers[i]).filter(|b| line < b.rope.len_lines());
         if let Some(b) = open {
             return Some(b.line_text(line));
         }
-        disk.entry(abs.to_path_buf())
-            .or_insert_with(|| std::fs::read(abs).ok().map(|b| String::from_utf8_lossy(&b).into_owned()))
-            .as_deref()
-            .and_then(|s| crate::util::text::lines_inclusive(s).nth(line).map(crate::git::diff::strip_eol))
-            .map(str::to_string)
+        disk.line(abs, line).map(str::to_string)
     }
 
     /// The SCIP occurrence under the caret of buffer `id`: its path relative
@@ -590,7 +608,7 @@ impl App {
 
     /// The row for a SCIP occurrence in `rel`, columns converted to chars with
     /// the line's text; `word_len` marks a multi-line span.
-    fn scip_item(&self, rel: &str, occ: &Occ, word_len: usize, disk: &mut HashMap<PathBuf, Option<String>>) -> LocationItem {
+    fn scip_item(&self, rel: &str, occ: &Occ, word_len: usize, disk: &mut DiskLines) -> LocationItem {
         let abs = self.workspace.root.join(rel);
         let line = occ.span.line as usize;
         let text = self.line_of(&abs, line, disk);
@@ -622,7 +640,7 @@ impl App {
             Some(ix) => ix.occurrences_of(sym).into_iter().filter(|(_, o)| o.definition).map(|(r, o)| (r.to_string(), o.clone())).collect(),
             None => return false,
         };
-        let mut disk = HashMap::new();
+        let mut disk = DiskLines::default();
         let mut seen_stale: HashSet<String> = HashSet::new();
         let mut items: Vec<LocationItem> = Vec::new();
         for (rel, occ) in &defs {
@@ -669,7 +687,7 @@ impl App {
             None => return false,
         };
         let mut fresh: HashMap<String, bool> = HashMap::new();
-        let mut disk = HashMap::new();
+        let mut disk = DiskLines::default();
         let mut items: Vec<(String, LocationItem)> = Vec::new();
         for (rel, occ) in &occs {
             let ok = *fresh.entry(rel.clone()).or_insert_with(|| self.scip_fresh(rel));
@@ -1775,6 +1793,76 @@ mod tests {
         crate::app::tests::load(&mut app, "src/main.rs", SCIP_MAIN);
         set_mtime(&root.join("src/main.rs"), ago(100));
         (app, dir, root)
+    }
+
+    /// The C2 SCIP input: 500 files of 2000 lines, 4 occurrences of one symbol per file near its end
+    /// (2000 in all, `definition = defs`) and `src/main.rs` (open, caret at 0:0) with one more
+    /// (`definition = !defs`).
+    async fn scip_big_app(name: &str, defs: bool) -> (App, PathBuf, BufferId) {
+        const LINE: &str = "    let v = helper(arg);\n";
+        let (mut app, dir) = test_app(name);
+        let root = app.workspace.root.clone();
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        let body = LINE.repeat(2000);
+        let big: &[(&[i32], &str, bool)] = &[
+            (&[1996, 12, 18], "t util/helper().", defs),
+            (&[1997, 12, 18], "t util/helper().", defs),
+            (&[1998, 12, 18], "t util/helper().", defs),
+            (&[1999, 12, 18], "t util/helper().", defs),
+        ];
+        let main: &[(&[i32], &str, bool)] = &[(&[0, 0, 6], "t util/helper().", !defs)];
+        let names: Vec<String> = (0..500).map(|i| format!("src/f{i:03}.rs")).collect();
+        for n in &names {
+            std::fs::write(root.join(n), &body).unwrap();
+        }
+        std::fs::write(root.join("src/main.rs"), "helper();\n").unwrap();
+        let mut docs: Vec<(&str, scip::Encoding, crate::symbols::scip::TestOccs)> =
+            names.iter().map(|n| (n.as_str(), scip::Encoding::Utf8, big)).collect();
+        docs.push(("src/main.rs", scip::Encoding::Utf8, main));
+        let index = root.join("index.scip");
+        crate::symbols::scip::write_test_index(&index, "", &docs);
+        let now = std::time::SystemTime::now();
+        let ago = |s| now - std::time::Duration::from_secs(s);
+        for n in &names {
+            set_mtime(&root.join(n), ago(100));
+        }
+        set_mtime(&index, ago(50));
+        let mut c = app.config.clone();
+        c.index.scip = "index.scip".into();
+        app.apply_config(c);
+        handle_next(&mut app, |m| matches!(m, AppMsg::Scip { .. })).await;
+        assert!(app.scip.index.is_some(), "{:?}", toasts(&app));
+        crate::app::tests::load(&mut app, "src/main.rs", "helper();\n");
+        set_mtime(&root.join("src/main.rs"), ago(100));
+        let id = app.editor.active_buffer().unwrap().id;
+        goto(&mut app, 0, 0);
+        (app, dir, id)
+    }
+
+    fn median_ms(mut runs: Vec<f64>) -> f64 {
+        runs.sort_by(f64::total_cmp);
+        runs[runs.len() / 2]
+    }
+
+    /// Main-thread cost of SCIP Go to Definition over 2000 occurrences in 500 files. Run in release:
+    /// `cargo test --release --lib scip_definition_timing -- --ignored --nocapture`.
+    #[tokio::test]
+    #[ignore]
+    async fn scip_definition_timing() {
+        let (mut app, dir, id) = scip_big_app("scip-def-timing", true).await;
+        let mut runs = Vec::new();
+        for _ in 0..5 {
+            app.palette = None;
+            let t = std::time::Instant::now();
+            let handled = app.scip_definition(id);
+            runs.push(t.elapsed().as_secs_f64() * 1000.0);
+            assert!(handled);
+            let p = app.palette.as_ref().expect("Locations");
+            assert_eq!(p.kind, PaletteKind::Locations);
+            assert_eq!(p.shown_locations().len(), 2000);
+        }
+        eprintln!("scip_definition runs ms {runs:.2?}, median {:.2}", median_ms(runs.clone()));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
