@@ -41,7 +41,7 @@ use tokio::sync::oneshot;
 use super::transport::{self, Incoming, Outgoing, RequestId, ResponseError};
 use super::{LspMsg, PendingTag, ServerId, sync};
 use crate::event::AppMsg;
-use crate::run::process::kill_group;
+use crate::util::proc::{kill_group, new_session, new_session_with};
 
 /// How long [`Client::shutdown`] waits for the server to exit.
 pub const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
@@ -78,18 +78,13 @@ pub fn spawn_tied_to_thread(name: &str, argv: &[String], cwd: &Path) -> std::io:
 fn server_command(argv: &[String], cwd: &Path, tied: bool) -> std::io::Result<tokio::process::Command> {
     let program = argv.first().filter(|p| !p.is_empty()).ok_or_else(|| std::io::Error::other("empty command"))?;
     let mut cmd = tokio::process::Command::new(program);
-    cmd.args(&argv[1..]).current_dir(cwd).kill_on_drop(true);
-    #[cfg(not(target_os = "linux"))]
-    let _ = tied;
+    cmd.args(&argv[1..]).current_dir(cwd);
     #[cfg(target_os = "linux")]
-    let parent = std::process::id() as libc::pid_t;
-    #[cfg(unix)]
-    // SAFETY: setsid, prctl and getppid are async-signal-safe and touch no memory of the parent. The errors do not allocate.
-    unsafe {
-        cmd.pre_exec(move || {
-            libc::setsid();
-            #[cfg(target_os = "linux")]
-            if tied {
+    if tied {
+        let parent = std::process::id() as libc::pid_t;
+        new_session_with(&mut cmd, move || {
+            // SAFETY: prctl and getppid are async-signal-safe and touch no memory of the parent. The errors do not allocate.
+            unsafe {
                 if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as libc::c_ulong) != 0 {
                     return Err(std::io::Error::last_os_error());
                 }
@@ -100,7 +95,11 @@ fn server_command(argv: &[String], cwd: &Path, tied: bool) -> std::io::Result<to
             }
             Ok(())
         });
+        return Ok(cmd);
     }
+    #[cfg(not(target_os = "linux"))]
+    let _ = tied;
+    new_session(&mut cmd);
     Ok(cmd)
 }
 
@@ -694,6 +693,18 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(5), child.wait()).await.expect("exits in time").unwrap();
         assert_eq!(std::fs::read_to_string(&out).unwrap().trim(), "1", "read hit EOF on a null stdin");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn spawn_process_leads_its_own_group() {
+        let mut conn = spawn_process("test", &["sleep".into(), "5".into()], Path::new("/tmp")).unwrap();
+        let pid = conn.child.as_ref().unwrap().id().unwrap();
+        // SAFETY: getpgid only reads the process table.
+        let pgid = unsafe { libc::getpgid(pid as libc::pid_t) };
+        kill_group(pid);
+        let _ = conn.child.as_mut().unwrap().wait().await;
+        assert_eq!(pgid, pid as libc::pid_t);
     }
 
     /// A `tracing` writer into a shared buffer.

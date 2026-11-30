@@ -8,6 +8,8 @@ use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 
+use crate::util::proc::GroupGuard;
+
 pub const PROGRAM: &str = "yman";
 pub const TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -102,23 +104,15 @@ pub async fn run(program: &OsStr, root: &Path, args: &[String], input: Option<Ve
         .env_remove("GIT_INDEX_FILE")
         .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
+        .stderr(Stdio::piped());
     // A new session has no controlling terminal, so nothing yman or git runs
     // can open /dev/tty to prompt over the TUI or wait for an answer.
-    #[cfg(unix)]
-    // SAFETY: setsid is async-signal-safe and touches no memory of the parent.
-    unsafe {
-        cmd.pre_exec(|| {
-            libc::setsid();
-            Ok(())
-        });
-    }
+    crate::util::proc::new_session(&mut cmd);
     let mut child = cmd.spawn().map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound => YmanError::NoBinary,
         _ => YmanError::Io(e.to_string()),
     })?;
-    let group = Group(child.id());
+    let mut group = GroupGuard::new(child.id());
     let stdin = child.stdin.take();
     // The input is written while the output is read: a child that stops
     // reading cannot stall the task, and one that exits early only breaks
@@ -148,30 +142,6 @@ pub async fn run(program: &OsStr, root: &Path, args: &[String], input: Option<Ve
             Ok(YmanOutput { code: out.status.code(), stdout: out.stdout, stderr: String::from_utf8_lossy(&out.stderr).into_owned() })
         }
         Err(_) => Err(YmanError::Timeout(format!("yman {}", args.join(" ")))),
-    }
-}
-
-/// Kills yman's process group when dropped before [`Group::disarm`]: on a
-/// timeout, and when the task running [`run`] is aborted.
-struct Group(Option<u32>);
-
-impl Group {
-    fn disarm(mut self) {
-        self.0 = None;
-    }
-}
-
-impl Drop for Group {
-    fn drop(&mut self) {
-        #[cfg(unix)]
-        if let Some(pid) = self.0.and_then(|p| libc::pid_t::try_from(p).ok()) {
-            // SAFETY: killpg takes plain integers. The group leader is not
-            // reaped yet (its `Child` is dropped before this guard and only
-            // a finished wait disarms it), so the id is still the group's.
-            unsafe {
-                libc::killpg(pid, libc::SIGKILL);
-            }
-        }
     }
 }
 
@@ -337,6 +307,30 @@ mod tests {
 
     fn args(a: &[&str]) -> Vec<String> {
         strings(a)
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn dropped_run_ends_the_whole_process_group() {
+        let dir = std::env::temp_dir().join(format!("jetl-yman-pg-drop-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("sleep");
+        {
+            let argv = args(&["-c", "sleep 30 & echo $! > sleep; wait"]);
+            let mut fut = Box::pin(run(OsStr::new("sh"), &dir, &argv, None));
+            let pid = loop {
+                tokio::select! {
+                    _ = &mut fut => panic!("run ended early"),
+                    _ = tokio::time::sleep(Duration::from_millis(20)) => {}
+                }
+                if let Some(pid) = std::fs::read_to_string(&file).ok().and_then(|t| t.trim().parse::<u32>().ok()) {
+                    break pid;
+                }
+            };
+            drop(fut);
+            assert!(crate::util::process_gone(pid).await, "sleep {pid} lives on");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

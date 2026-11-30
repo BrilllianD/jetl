@@ -5,6 +5,8 @@ use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 
+use crate::util::proc::GroupGuard;
+
 /// Why a formatter run produced no text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Failure {
@@ -67,19 +69,12 @@ async fn run_with(argv: &[String], cwd: &Path, input: String, timeout: Duration,
     use tokio::io::AsyncWriteExt;
     let name = argv.first().filter(|n| !n.is_empty()).ok_or_else(|| Failure::new("empty formatter command"))?;
     let mut cmd = tokio::process::Command::new(name);
-    cmd.args(&argv[1..]).current_dir(cwd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
-    #[cfg(unix)]
-    // SAFETY: setsid is async-signal-safe and touches no memory of the parent.
-    unsafe {
-        cmd.pre_exec(|| {
-            libc::setsid();
-            Ok(())
-        });
-    }
+    cmd.args(&argv[1..]).current_dir(cwd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    crate::util::proc::new_session(&mut cmd);
     let mut child = cmd.spawn().map_err(|e| Failure::new(format!("cannot run {name}: {e}")))?;
     // Declared after `child`, so it is dropped first: the group is killed
     // while its leader is not reaped yet and the id cannot be reused.
-    let group = Group(child.id());
+    let mut group = GroupGuard::new(child.id());
     let had_input = !input.is_empty();
     let (stdin, stdout, stderr) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
     let feed = async move {
@@ -137,30 +132,6 @@ async fn read_capped(pipe: Option<impl tokio::io::AsyncRead + Unpin>, cap: usize
         }
     }
     Ok((buf, cut))
-}
-
-/// Kills the formatter's process group when dropped before [`Group::disarm`]:
-/// on a timeout, and when the task running [`run`] is aborted.
-struct Group(Option<u32>);
-
-impl Group {
-    fn disarm(mut self) {
-        self.0 = None;
-    }
-}
-
-impl Drop for Group {
-    fn drop(&mut self) {
-        #[cfg(unix)]
-        if let Some(pid) = self.0.and_then(|p| libc::pid_t::try_from(p).ok()) {
-            // SAFETY: killpg takes plain integers. The group leader is not
-            // reaped yet (its `Child` is dropped after this guard and only
-            // a finished wait disarms it), so the id is still the group's.
-            unsafe {
-                libc::killpg(pid, libc::SIGKILL);
-            }
-        }
-    }
 }
 
 #[cfg(test)]
