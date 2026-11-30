@@ -164,7 +164,7 @@ name = "msrv"
 run = "CARGO_INCREMENTAL=0 cargo +1.90 test"
 ```
 
-The section is headed `# gates`, then a verdict row (`verdict: pass (ran)` or `verdict: fail (ran)`), then one row per gate: `NAME pass 1.3s`, `NAME fail 0.0s` (seconds with one decimal) or `NAME skip`. Each failed gate then gets a `## NAME` block with the last 80 lines of its output.
+The section is headed `# gates`, then a verdict row (`verdict: pass (ran)`, `verdict: pass (cached)` or `verdict: fail (ran)`), then one row per gate: `NAME pass 1.3s`, `NAME fail 0.0s` (seconds with one decimal) or `NAME skip`. Each failed gate then gets a `## NAME` block with the last 80 lines of its output.
 
     $ jetl --query gates
     # gates
@@ -181,6 +181,8 @@ Two one-line answers: `no gate file: .jetl/gates.toml` when the file is missing,
 A failing verdict is still exit code 0: read the verdict row, not the code. Exit code 2 stays for usage errors.
 
 The daemon runs one chain at a time. A `gates` request that arrives during a run waits and gets that run's result. `--query` waits for `gates` without a timeout; the chain here takes minutes.
+
+The daemon (not headless `--query`, which is what `JETL_NO_DAEMON=1` or a missing runtime dir gives) remembers passing verdicts in memory, keyed by HEAD, the gate file and the content of every changed, staged and untracked (not ignored) file. A repeat on the same tree answers `verdict: pass (cached)` with the seconds of the original run. A failing verdict is never cached, so a flaky failure is re-run by asking again, and a run whose gates change the tree is not cached either. Untracked files over 8 MiB count by size and mtime, not content. Outside a git work tree nothing is cached. The daemon keeps at most 8 verdicts and loses them when it exits.
 
 ## MCP
 
