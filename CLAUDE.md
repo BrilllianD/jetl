@@ -37,10 +37,13 @@ tasks (W 5) are where subagent sessions compacted in runs 26-27; no S-size task 
 
 ## Reading code
 
-Ask jetl before reading files. `jetl-agent --query` answers from the project's symbol index;
-put several requests in one call. Grammar and caps: `docs/AGENT_QUERY.md`.
+Ask jetl before reading files. The `mcp__jetl__query` tool answers from the project's symbol
+index; put several requests in one call. Grammar and caps: `docs/AGENT_QUERY.md`.
 
-    jetl-agent --query 'outline src/app/symbols.rs' 'body App::save_symbol_cache' 'refs take_cache'
+    mcp__jetl__query  requests: ["outline src/app/symbols.rs", "body App::save_symbol_cache", "refs take_cache"]
+
+Without the tool in your list, the same requests go through Bash:
+`jetl-agent --query 'outline src/app/symbols.rs' 'refs take_cache'`.
 
 - A file over ~200 lines: `outline PATH` first, then `body` of what you need; `Read` the
   whole file only when you need most of it.
@@ -48,6 +51,10 @@ put several requests in one call. Grammar and caps: `docs/AGENT_QUERY.md`.
   for `Edit`.
 - Where something is defined or used: `defs NAME`, `refs NAME`, `grep REGEX` (rows carry the
   enclosing definition).
+- The working tree: `status`, and `diff [PATH]` (hunks grouped by definition), instead of
+  `git status` and `git diff`.
+- The gate chain (fmt, clippy, test, MSRV test): `mcp__jetl__gates`, not cargo by hand; a repeat
+  on an unchanged tree answers from cache.
 
 ## Conventions
 
