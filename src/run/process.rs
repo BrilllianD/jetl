@@ -408,7 +408,6 @@ mod tests {
         let (texts, _) = run_with("sleep 30 & echo $!", None).await;
         let sleep: u32 = texts[0].trim().parse().unwrap();
         assert!(crate::util::process_gone(sleep).await, "sleep {sleep} outlived its task");
-        kill_group(sleep);
     }
 
     #[cfg(target_os = "linux")]
