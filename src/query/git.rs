@@ -25,7 +25,7 @@ fn run(root: &Path, argv: &[&str]) -> Result<Vec<u8>, String> {
 /// The `status` section: branch row, then porcelain rows capped at [`STATUS_MAX_ROWS`].
 pub fn status(header: &str, root: &Path) -> String {
     let mut s = format!("{header}\n");
-    let out = match run(root, &["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=normal"]) {
+    let out = match run(root, &["--no-optional-locks", "status", "--porcelain=v2", "--branch", "-z", "--untracked-files=normal"]) {
         Ok(o) => o,
         Err(m) => {
             s.push_str(&format!("git: {m}\n"));
@@ -117,7 +117,17 @@ type FileFn<'a> = &'a mut dyn FnMut(&str) -> Option<Arc<FileSymbols>>;
 /// The `diff` section: worktree against HEAD, one row per file, then rows per innermost definition.
 pub fn diff(header: &str, root: &Path, path: Option<&str>, file: FileFn) -> String {
     let mut s = format!("{header}\n");
-    let mut argv = vec!["diff", "HEAD", "--no-color", "--no-ext-diff", "--unified=0", "--relative", "--src-prefix=a/", "--dst-prefix=b/"];
+    let mut argv = vec![
+        "--no-optional-locks",
+        "diff",
+        "HEAD",
+        "--no-color",
+        "--no-ext-diff",
+        "--unified=0",
+        "--relative",
+        "--src-prefix=a/",
+        "--dst-prefix=b/",
+    ];
     if let Some(p) = path {
         argv.push("--");
         argv.push(p);
@@ -245,13 +255,13 @@ fn parse_diff(out: &str) -> Vec<FileDiff> {
             c.hunks.extend(hunk(line));
         } else if c.in_hunks {
             // hunk body
-        } else if let Some(p) = line.strip_prefix("+++ b/") {
-            c.path = Some(p.trim_end_matches('\t').to_string());
+        } else if let Some(p) = side(line.strip_prefix("+++ "), "b/") {
+            c.path = Some(p);
         } else if line == "+++ /dev/null" || line.starts_with("deleted file mode ") {
             c.deleted = true;
-        } else if let Some(p) = line.strip_prefix("--- a/") {
+        } else if let Some(p) = side(line.strip_prefix("--- "), "a/") {
             if c.path.is_none() {
-                c.path = Some(p.trim_end_matches('\t').to_string());
+                c.path = Some(p);
             }
         } else if let Some(p) = line.strip_prefix("rename to ") {
             c.rename_to = Some(p.to_string());
@@ -263,8 +273,61 @@ fn parse_diff(out: &str) -> Vec<FileDiff> {
     files
 }
 
+/// Undo git's C-style quoting of a path: `"..."` with `\"`, `\\`, `\t`, `\n`, `\r`, `\a`, `\b`, `\f`,
+/// `\v` and three-digit octal bytes. A string that is not quoted comes back unchanged.
+fn unquote(s: &str) -> String {
+    let Some(inner) = s.strip_prefix('"').and_then(|s| s.strip_suffix('"')) else { return s.to_string() };
+    let b = inner.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] != b'\\' || i + 1 >= b.len() {
+            out.push(b[i]);
+            i += 1;
+            continue;
+        }
+        let c = b[i + 1];
+        i += 2;
+        out.push(match c {
+            b'a' => 7,
+            b'b' => 8,
+            b'f' => 12,
+            b'n' => b'\n',
+            b'r' => b'\r',
+            b't' => b'\t',
+            b'v' => 11,
+            b'0'..=b'3' if i + 1 < b.len() && b[i..i + 2].iter().all(|d| (b'0'..=b'7').contains(d)) => {
+                let v = ((c - b'0') << 6) | ((b[i] - b'0') << 3) | (b[i + 1] - b'0');
+                i += 2;
+                v
+            }
+            other => other,
+        });
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// The file name of a `+++` or `--- ` line (text after the marker), without its `a/` or `b/` prefix.
+/// `None` for `/dev/null` and for names without the prefix.
+fn side(rest: Option<&str>, prefix: &str) -> Option<String> {
+    let rest = rest?;
+    let name = if rest.starts_with('"') { unquote(rest) } else { rest.trim_end_matches('\t').to_string() };
+    name.strip_prefix(prefix).map(str::to_string)
+}
+
 /// The path out of `a/X b/X` (the part of a `diff --git` line after the prefix).
 fn header_name(rest: &str) -> String {
+    if rest.starts_with('"') {
+        // First quoted token: ends at the first `"` not preceded by a backslash escape.
+        let b = rest.as_bytes();
+        let mut i = 1;
+        while i < b.len() && b[i] != b'"' {
+            i += if b[i] == b'\\' { 2 } else { 1 };
+        }
+        if let Some(tok) = rest.get(..(i + 1).min(rest.len())) {
+            return unquote(tok).strip_prefix("a/").unwrap_or(tok).to_string();
+        }
+    }
     if rest.len() >= 4 && rest.len() & 1 == 0 {
         let n = (rest.len() - 4) / 2;
         if rest.get(..2) == Some("a/") && rest.get(2 + n..n + 5) == Some(" b/") {
@@ -443,6 +506,40 @@ rename to y.rs
                 d("y.rs", Kind::Text, &[]),
             ]
         );
+    }
+
+    #[test]
+    fn unquote_c_style() {
+        assert_eq!(unquote("plain"), "plain");
+        assert_eq!(unquote(r#""x\"y""#), "x\"y");
+        assert_eq!(unquote(r#""a\\b\tc\nd\re\af\bg\fh\vi""#), "a\\b\tc\nd\re\x07f\x08g\x0ch\x0bi");
+        assert_eq!(unquote(r#""\303\251""#), "\u{e9}");
+        assert_eq!(unquote(r#""\377""#), "\u{fffd}");
+    }
+
+    #[test]
+    fn parse_diff_quoted_paths() {
+        let out = "\
+diff --git \"a/x\\\"y\" \"b/x\\\"y\"
+index 1..2 100644
+--- \"a/x\\\"y\"
++++ \"b/x\\\"y\"
+@@ -1 +1 @@
+-a
++b
+diff --git \"a/t\\tab\" \"b/t\\tab\"
+deleted file mode 100644
+index 1..0
+--- \"a/t\\tab\"
++++ /dev/null
+@@ -1 +0,0 @@
+-a
+diff --git \"a/b\\\\n.bin\" \"b/b\\\\n.bin\"
+index 1..2 100644
+Binary files \"a/b\\\\n.bin\" and \"b/b\\\\n.bin\" differ
+";
+        let got: Vec<_> = parse_diff(out).into_iter().map(|f| (f.path, f.kind)).collect();
+        assert_eq!(got, [("x\"y".to_string(), Kind::Text), ("t\tab".to_string(), Kind::Deleted), ("b\\n.bin".to_string(), Kind::Binary)]);
     }
 
     fn texts(rows: Vec<(String, String)>) -> Vec<String> {

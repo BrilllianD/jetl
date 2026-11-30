@@ -191,7 +191,7 @@ The daemon (not headless `--query`, which is what `JETL_NO_DAEMON=1` or a missin
 
 ## Git
 
-Two requests answer from `git` run in the root. Neither writes anything, and a git failure (not a work tree, no HEAD yet) is still exit code 0 with one line under the header: `git: <first stderr line>`.
+Two requests answer from `git` run in the root. Neither writes anything (both run with `--no-optional-locks`, so they take no index lock), and a git failure (not a work tree; no HEAD yet, for `diff` only, since `status` answers there with its branch row) is still exit code 0 with one line under the header: `git: <first stderr line>`.
 
 `status` runs `git status --porcelain=v2 --branch`. The first row is `branch NAME ahead N behind M` (`branch NAME` without an upstream, `branch HEAD detached` on a detached HEAD). Then one row per entry, `XY PATH` as in `git status --short`: staged letter, worktree letter, a space for "unchanged" (` M` modified in the worktree, `A ` staged new file), `?? PATH` untracked, `R  OLD -> NEW` renamed. Ignored files are left out. At most 200 entries, then `… K more`.
 
