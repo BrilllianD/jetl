@@ -484,7 +484,9 @@ mod tests {
         let st = Settings { show_hidden: false, show_ignored: false, cache_dir: None };
         let lines = vec!["grep alpha".to_string()];
         let want = headless(&root, &lines, &st);
-        let got = answer_via(Some(&rt), &root, &lines, &st, &mut |rt, r, l| crate::ipc::client::ask_with(rt, r, l, "b"));
+        let got = answer_via(Some(&rt), &root, &lines, &st, &mut |rt, r, l| {
+            crate::ipc::client::ask_with(rt, r, l, "b", &mut || Err(std::io::Error::other("no spawn")))
+        });
         assert_eq!(got, want);
         let got = answer_via(None, &root, &lines, &st, &mut |_, _, _| panic!("ask must not run"));
         assert_eq!(got, want);

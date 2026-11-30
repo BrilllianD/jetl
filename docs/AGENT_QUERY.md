@@ -11,6 +11,8 @@
 - `--root DIR` sets the project root. It is recognised only as the first two arguments after `--query`; any later argument is a request line. Without it the root is the git work tree containing the current directory, else the current directory. The root is canonicalised.
 - Everything after `--query` belongs to the query, so a request such as `grep -h` is never read as a jetl flag. Arguments before `--query` are ignored.
 - Only `files.show_hidden`, `files.show_ignored` and the cache directory are read from the configuration.
+- `--query` first asks the project's daemon (`jetl --serve`, one per root, socket under `$XDG_RUNTIME_DIR/jetl`). With none running it starts one detached and waits up to 3 s for it. The daemon keeps a live index, exits after 30 idle minutes, and writes the same symbol cache file the TUI uses. A daemon of another jetl build is replaced.
+- `JETL_NO_DAEMON=1` or an unset `XDG_RUNTIME_DIR` answers without a daemon. Any daemon failure falls back silently to the headless answer, and the output is identical either way.
 - Output: one section per request on stdout, in request order, separated by one blank line. Each section starts with a `# ` header that repeats the request. Line numbers are 1-based.
 - Exit code 0 when every request line ran (an empty answer is an answer). Exit code 2 when a request is a usage error (unknown verb, wrong argument count), when there are no requests, or when `--root` is missing its value or cannot be opened. Each error is one line on stderr starting `jetl --query: `; the sections of the valid requests are still printed.
 
