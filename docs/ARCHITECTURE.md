@@ -280,7 +280,10 @@ Four tags, and one rule for popups:
   `GitMsg`, every `YmanMsg`. `GitService` and `YmanService`
   keep a copy, set by `set_root(root, generation)`, to tag their own
   results. A result whose generation differs from `workspace.generation` is
-  dropped. `ConfigChanged` carries no tag: it does not depend on the root,
+  dropped. The exception is a failed `GitMsg::OpDone` or `YmanMsg::Mutation`:
+  it raises one Error toast naming the old root (`Workspace::root_of`, the
+  last 8 roots) and does nothing else; successes drop silently.
+  `ConfigChanged` carries no tag: it does not depend on the root,
   and the reload reads the files when it runs.
 - `AppMsg::FallbackUsages` (Find Usages and textual rename without a server) carries a `DocTag`: dropped unless its seq is `LspService::nav_seq` (usages) or `EditReqs::text_rename_seq` (rename) and the caret, version and group match (`doc_tag_current`); a rename also checks the Find seq it started with, and a moved caret says `The file changed; rename again`.
 - `GitMsg::CommitsDiff` (Show Diff as Patch) carries the generation only: its spans are immutable commits, and a repeated request for the same spans (kept on `Patch::spans`) activates the open tab.

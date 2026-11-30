@@ -31,11 +31,26 @@ pub struct Workspace {
     /// the generation it started under; the app drops results whose tag is
     /// no longer current.
     pub generation: u64,
+    /// Previous roots by the generation they had, newest last; at most
+    /// [`PAST_ROOTS`].
+    past: Vec<(u64, PathBuf)>,
 }
+
+/// How many previous roots a [`Workspace`] remembers.
+pub const PAST_ROOTS: usize = 8;
 
 impl Workspace {
     pub fn new(root: PathBuf) -> Self {
-        Self { root, generation: 1 }
+        Self { root, generation: 1, past: Vec::new() }
+    }
+
+    /// The root `generation` had: the current one, a remembered previous
+    /// one, or `None` when it is older than [`PAST_ROOTS`] switches.
+    pub fn root_of(&self, generation: u64) -> Option<&Path> {
+        if generation == self.generation {
+            return Some(&self.root);
+        }
+        self.past.iter().find(|(g, _)| *g == generation).map(|(_, r)| r.as_path())
     }
 
     pub fn name(&self) -> String {
@@ -49,8 +64,13 @@ impl Workspace {
     /// Set the root and bump the generation; returns the previous root. The
     /// app does the rest of a switch in [`App::switch_root`].
     pub fn switch_root(&mut self, root: PathBuf) -> PathBuf {
+        let old = std::mem::replace(&mut self.root, root);
+        self.past.push((self.generation, old.clone()));
+        if self.past.len() > PAST_ROOTS {
+            self.past.remove(0);
+        }
         self.generation += 1;
-        std::mem::replace(&mut self.root, root)
+        old
     }
 }
 
@@ -1425,6 +1445,20 @@ impl App {
 mod tests {
     use super::*;
     use crate::editor::Bookmark;
+
+    #[test]
+    fn root_of_remembers_recent_roots() {
+        let mut ws = Workspace::new(PathBuf::from("/r0"));
+        for i in 1..=9 {
+            ws.switch_root(PathBuf::from(format!("/r{i}")));
+        }
+        // Generations 1..=10 hold /r0../r9; the current one plus 8 previous resolve.
+        assert_eq!(ws.root_of(10), Some(Path::new("/r9")));
+        for g in 2..=9 {
+            assert_eq!(ws.root_of(g), Some(Path::new(&format!("/r{}", g - 1))));
+        }
+        assert_eq!(ws.root_of(1), None);
+    }
 
     fn plain() -> Bookmark {
         Bookmark::default()

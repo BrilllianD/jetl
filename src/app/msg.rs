@@ -11,6 +11,7 @@ use crate::ui::dialog::{Dialog, DialogId};
 use crate::ui::focus::PanelId;
 use crate::ui::palette::Source;
 use crate::util::seq::is_newest;
+use crate::yman::{MutationDone, YmanMsg};
 
 impl App {
     pub(super) fn handle_msg(&mut self, msg: AppMsg) {
@@ -37,8 +38,15 @@ impl App {
             }
             AppMsg::Git(m) => self.on_git_msg(m),
             AppMsg::Yman(m) => {
-                if let Some(done) = self.yman.on_msg(m) {
-                    self.finish_yman_mutation(done);
+                match m {
+                    YmanMsg::Mutation { generation, done } if generation != self.yman.generation => {
+                        self.stale_yman_mutation(generation, done)
+                    }
+                    m => {
+                        if let Some(done) = self.yman.on_msg(m) {
+                            self.finish_yman_mutation(done);
+                        }
+                    }
                 }
                 self.refresh_new_task_tags();
             }
@@ -161,7 +169,13 @@ impl App {
             self.history_moved(renames);
         }
         if msg.generation() != self.workspace.generation {
-            tracing::debug!("dropping stale git result");
+            // A failed operation of a previous root still reports; nothing else of it runs.
+            if let GitMsg::OpDone { generation, label, ok: false, output, .. } = msg {
+                let root = self.old_root(generation);
+                self.notify(Level::Error, format!("{label} in {root}: {}", error_line(&output)));
+            } else {
+                tracing::debug!("dropping stale git result");
+            }
             return;
         }
         match msg {
@@ -313,6 +327,22 @@ impl App {
                 self.notify(Level::Error, "No remote configured; nothing to push to. Add one with `git remote add origin <url>`.")
             }
             Err(e) => self.notify(Level::Error, format!("Push: {e:#}")),
+        }
+    }
+
+    /// The root `generation` ran under, for a toast about its late result.
+    fn old_root(&self, generation: u64) -> String {
+        self.workspace.root_of(generation).map(|r| r.display().to_string()).unwrap_or_else(|| "a previous project".to_string())
+    }
+
+    /// A yman write of a previous root: only a failure reports.
+    fn stale_yman_mutation(&mut self, generation: u64, done: MutationDone) {
+        match done.result {
+            Err(e) => {
+                let root = self.old_root(generation);
+                self.notify(Level::Error, format!("{} in {root}: {}", done.label, e.message()));
+            }
+            Ok(_) => tracing::debug!("dropping stale yman write of {}", done.label),
         }
     }
 
@@ -818,24 +848,63 @@ mod tests {
         assert_eq!(count(&app), 2);
     }
 
-    #[tokio::test]
-    async fn stale_op_results_only_finish_the_op() {
-        let (mut app, dir) = test_app("msg-stale");
-        app.git.busy.push((1, "git pull".into()));
-        let before = app.notifications.len();
-        let generation = app.workspace.generation + 1;
-        app.handle_msg(AppMsg::Git(GitMsg::OpDone {
+    fn op_done_of(generation: u64, id: u64, ok: bool, output: &str) -> AppMsg {
+        AppMsg::Git(GitMsg::OpDone {
             generation,
-            id: 1,
-            op: GitOp::Pull,
-            label: "git pull".into(),
-            ok: false,
-            output: "fatal: boom".into(),
+            id,
+            op: GitOp::Push,
+            label: "git push".into(),
+            ok,
+            output: output.into(),
             renames: Vec::new(),
-        }));
+        })
+    }
+
+    #[tokio::test]
+    async fn stale_op_failures_notify_and_successes_drop() {
+        let (mut app, dir) = test_app("msg-stale");
+        app.git.busy.push((1, "git push".into()));
+        let old = app.workspace.root.clone();
+        let g = app.workspace.generation;
+        app.workspace.switch_root(dir.join("other"));
+        let before = app.notifications.len();
+        app.handle_msg(op_done_of(g, 1, false, "fatal: boom"));
         assert!(app.git.busy.is_empty());
-        assert_eq!(app.notifications.len(), before);
+        assert_eq!(app.notifications.len(), before + 1);
+        let n = app.notifications.last().unwrap();
+        assert_eq!(n.level, Level::Error);
+        assert!(n.text.contains(&old.display().to_string()) && n.text.contains("fatal: boom"), "{}", n.text);
         assert!(!app.pending_conflicts);
+        app.git.busy.push((2, "git push".into()));
+        app.handle_msg(op_done_of(g, 2, true, "ok"));
+        assert_eq!(app.notifications.len(), before + 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn stale_yman_failures_notify() {
+        use crate::yman::MutationKind;
+        use crate::yman::cli::{YmanError, YmanOutput};
+        let (mut app, dir) = test_app("msg-stale-yman");
+        let old = app.workspace.root.clone();
+        let g = app.workspace.generation;
+        let other = dir.join("other");
+        app.workspace.switch_root(other.clone());
+        app.yman.set_root(other, app.workspace.generation);
+        let before = app.notifications.len();
+        let mutation = |result| {
+            AppMsg::Yman(YmanMsg::Mutation {
+                generation: g,
+                done: MutationDone { kind: MutationKind::Add, label: "New task".into(), result },
+            })
+        };
+        app.handle_msg(mutation(Ok(YmanOutput { code: Some(0), stdout: Vec::new(), stderr: String::new() })));
+        assert_eq!(app.notifications.len(), before);
+        app.handle_msg(mutation(Err(YmanError::Failed("boom".into()))));
+        assert_eq!(app.notifications.len(), before + 1);
+        let n = app.notifications.last().unwrap();
+        assert_eq!(n.level, Level::Error);
+        assert!(n.text.contains("New task") && n.text.contains(&old.display().to_string()) && n.text.contains("boom"), "{}", n.text);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
