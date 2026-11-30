@@ -1939,6 +1939,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn scip_usages_stale_answer_is_dropped() {
+        let (mut app, dir, _root) = scip_app("scip-usages-stale").await;
+        let id = app.editor.active_buffer().unwrap().id;
+        // The caret moves before the answer is handled.
+        goto(&mut app, 3, 12);
+        assert!(app.scip_usages(id));
+        let answer = crate::app::tests::take_fallback(&mut app).await;
+        goto(&mut app, 3, 13);
+        app.handle_msg(AppMsg::FallbackUsages(Box::new(answer)));
+        assert!(app.palette.is_none(), "the caret moved");
+        // The buffer changes before the answer is handled.
+        goto(&mut app, 3, 12);
+        assert!(app.scip_usages(id));
+        let answer = crate::app::tests::take_fallback(&mut app).await;
+        app.editor.active_buffer_mut().unwrap().version += 1;
+        app.handle_msg(AppMsg::FallbackUsages(Box::new(answer)));
+        assert!(app.palette.is_none(), "the buffer changed");
+        // The same answer, undisturbed, is shown.
+        app.editor.active_buffer_mut().unwrap().version -= 1;
+        assert!(app.scip_usages(id));
+        handle_next(&mut app, is_fallback).await;
+        assert_eq!(app.palette.as_ref().expect("Locations").kind, PaletteKind::Locations);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
     async fn scip_definition_and_usages_without_a_server() {
         let (mut app, dir, root) = scip_app("scip-nav").await;
         let at = |f: &str, l| (root.join(f), l);
