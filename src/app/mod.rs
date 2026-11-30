@@ -917,6 +917,9 @@ impl App {
     }
 
     fn handle_paste(&mut self, text: String) {
+        if self.menu.is_some() || self.menu_bar.is_some() {
+            return tracing::debug!("dropping a paste: a menu is open");
+        }
         self.completion_flush();
         if let Some(d) = &mut self.dialog {
             // Paste into text fields only.
@@ -3592,6 +3595,27 @@ pub(crate) mod tests {
         app.perform(Action::Tree(TreeAction::Expand));
         assert_eq!(app.project.row_names(), ["src", "alpha.txt"], "no children yet");
         tree_until(&mut app, |a| a.project.row_names().iter().any(|n| n.contains("lib.rs"))).await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn paste_under_an_open_menu_changes_nothing() {
+        let (mut app, dir) = test_app("paste-menu");
+        load(&mut app, "a.rs", "x\n");
+        app.menu = Some(crate::ui::menu::ContextMenu::new(Vec::new(), 0, 0));
+        app.handle_term_event(Event::Paste("zz".into()));
+        assert_eq!(app.editor.buffers[0].text(), "x\n");
+        assert!(!app.editor.buffers[0].dirty());
+        app.menu = None;
+        app.perform(Action::App(AppAction::MainMenu));
+        assert!(app.menu_bar.is_some());
+        app.handle_term_event(Event::Paste("zz".into()));
+        assert_eq!(app.editor.buffers[0].text(), "x\n");
+        assert!(!app.editor.buffers[0].dirty());
+        app.perform(Action::App(AppAction::MainMenu));
+        assert!(app.menu_bar.is_none());
+        app.handle_term_event(Event::Paste("zz".into()));
+        assert!(app.editor.buffers[0].text().contains("zz"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
