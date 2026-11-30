@@ -55,6 +55,20 @@ pub async fn git(root: &Path, args: &[String]) -> Result<CliOutput> {
     git_with_input(root, args, None).await
 }
 
+/// Blocking [`git`] for callers without an async context (spawn_blocking
+/// threads, headless `--query`). Runs on its own thread with its own
+/// current-thread runtime, so it is safe to call from inside a runtime.
+pub fn git_blocking(root: &Path, args: &[String]) -> Result<CliOutput> {
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+            rt.block_on(git(root, args))
+        })
+        .join()
+        .unwrap_or_else(|_| Err(anyhow::anyhow!("git runner panicked")))
+    })
+}
+
 /// [`git`] with `input` on stdin (a patch for `git apply`).
 pub async fn git_with_input(root: &Path, args: &[String], input: Option<Vec<u8>>) -> Result<CliOutput> {
     let ssh = if is_network(args) { ssh_command(root).await } else { None };
@@ -749,6 +763,13 @@ pub async fn commits_diff(root: &Path, spans: &[super::model::DiffSpan]) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn git_blocking_runs_inside_a_runtime() {
+        let out = git_blocking(&std::env::temp_dir(), &args(&["--version"])).unwrap();
+        assert!(out.ok);
+        assert!(out.stdout_text().starts_with("git version"), "{}", out.stdout_text());
+    }
 
     #[test]
     fn add_argument_lists() {
