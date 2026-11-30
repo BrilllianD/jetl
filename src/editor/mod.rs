@@ -3232,6 +3232,58 @@ mod tests {
         assert!(notes.contains(&"Replaced 3 occurrences".to_string()));
     }
 
+    /// Prints the main-thread cost of Replace All ("arg" to "argument", 10 000
+    /// matches, search included) and of its undo, 40 000 semantic tokens. Run
+    /// in release:
+    /// `cargo test --release --lib replace_all_10k_timing -- --ignored --nocapture`.
+    #[cfg(feature = "lang-rust")]
+    #[test]
+    #[ignore]
+    fn replace_all_10k_timing() {
+        use std::time::Instant;
+        let (text, tokens) = super::buffer::timing_text();
+        let original: Vec<_> = tokens.iter().map(|(r, _)| r.clone()).collect();
+        let (mut applies, mut undos) = (Vec::new(), Vec::new());
+        for _ in 0..5 {
+            let mut ed = editor_with("a.rs", &text);
+            ed.active_buffer_mut().unwrap().semantic.set(tokens.clone());
+            let mut times = (0.0, 0.0);
+            let notes = with_cx(|cx| {
+                ed.handle_action(&EditorAction::Replace, cx);
+                let b = ed.active_buffer_mut().unwrap();
+                let s = b.view.search.as_mut().unwrap();
+                s.query.set_text("arg");
+                s.replace.set_text("argument");
+                let before = b.undo.len();
+                let t = Instant::now();
+                ed.handle_action(&EditorAction::ReplaceAll, cx);
+                times.0 = t.elapsed().as_secs_f64() * 1000.0;
+                let b = ed.active_buffer_mut().unwrap();
+                assert_eq!(b.text().matches("argument").count(), 10_000);
+                assert_eq!(b.undo.len(), before + 1);
+                assert_eq!(b.semantic.in_range(0..usize::MAX).count(), 40_000);
+                let (r, kind) = b.semantic.in_range(0..usize::MAX).find(|(_, k)| *k == "parameter").unwrap();
+                assert_eq!(b.rope.slice(r).to_string(), "argument");
+                assert_eq!(kind, "parameter");
+                let t = Instant::now();
+                assert!(b.undo());
+                times.1 = t.elapsed().as_secs_f64() * 1000.0;
+                assert_eq!(b.text(), text);
+                let after: Vec<_> = b.semantic.in_range(0..usize::MAX).map(|(r, _)| r).collect();
+                assert_eq!(after, original);
+            });
+            assert!(notes.contains(&"Replaced 10000 occurrences".to_string()), "{notes:?}");
+            applies.push(times.0);
+            undos.push(times.1);
+        }
+        let median = |v: &mut Vec<f64>| {
+            v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            v[v.len() / 2]
+        };
+        let (a, u) = (median(&mut applies), median(&mut undos));
+        eprintln!("replace all, 10k matches, 40000 tokens: apply {a:.2} ms, undo {u:.2} ms (median of 5)");
+    }
+
     #[test]
     fn replace_on_a_read_only_tab_says_so() {
         let mut ed = editor_with("a.txt", "foo foo");

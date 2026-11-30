@@ -78,6 +78,8 @@ and the merge on the loop, not the walk that runs off it.
 | SCIP Go to Definition (scip_definition) | 2 000 occurrences, 500 files x 2 000 lines | 71.73 | 33.63 | `cargo test --release --lib scip_definition_timing -- --ignored --nocapture` |
 | SCIP Find Usages (scip_usages, main thread; the rows are built off the loop) | 2 000 occurrences, 500 files x 2 000 lines | 39.25 | 0.03 | `cargo test --release --lib scip_usages_timing -- --ignored --nocapture` |
 | Call hierarchy def lines (def_lines, callers job) | 2 000 occurrences, 500 files x 2 000 lines | 71.84 | 31.20 | `cargo test --release --lib scip_callers_timing -- --ignored --nocapture` |
+| Convert Line Endings (`Buffer::convert_line_endings`) | 10k-line .rs file, 40 000 semantic tokens, LF to CRLF | apply 408.78 / undo 339.80 | pending | `cargo test --release --lib line_endings_10k_timing -- --ignored --nocapture` |
+| Replace All (`Editor::replace_all`) | 10k-line .rs file, 40 000 semantic tokens, "arg" to "argument", 10 000 matches | apply 1121.84 / undo 1140.61 | pending | `cargo test --release --lib replace_all_10k_timing -- --ignored --nocapture` |
 
 ## Snapshot tests
 

@@ -2111,6 +2111,26 @@ pub fn map_one(p: usize, at: usize, old_n: usize, new_n: usize, stay_at_insert: 
     if p >= at + old_n { p - old_n + new_n } else { at }
 }
 
+/// Input of the 10k-change timing tests: 10 000 LF lines of four semantic
+/// tokens each (40 000), ranges in buffer char offsets.
+#[cfg(test)]
+pub(crate) fn timing_text() -> (String, Vec<(std::ops::Range<usize>, String)>) {
+    let mut text = String::new();
+    let mut tokens = Vec::new();
+    for i in 0..10_000 {
+        let line = format!("    let value_{i} = compute_{i}(arg, other);\n");
+        let start = text.len();
+        for (word, kind) in
+            [("let", "keyword"), (&format!("value_{i}"), "variable"), (&format!("compute_{i}"), "function"), ("arg", "parameter")]
+        {
+            let at = start + line.find(word).unwrap();
+            tokens.push((at..at + word.len(), kind.to_string()));
+        }
+        text.push_str(&line);
+    }
+    (text, tokens)
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::bookmarks::{Bookmark, Mnemonic};
@@ -3968,5 +3988,43 @@ g()
         // A named language without a highlighter (too large) still counts.
         buf.set_language(Some(rust), None);
         assert_eq!(buf.language().map(|d| d.name), Some("rust"));
+    }
+
+    /// Prints the main-thread cost of Convert Line Endings (LF to CRLF) and
+    /// of its undo on 10 000 lines with 40 000 semantic tokens. Run in release:
+    /// `cargo test --release --lib line_endings_10k_timing -- --ignored --nocapture`.
+    #[cfg(feature = "lang-rust")]
+    #[test]
+    #[ignore]
+    fn line_endings_10k_timing() {
+        let (text, tokens) = timing_text();
+        let original: Vec<_> = tokens.iter().map(|(r, _)| r.clone()).collect();
+        let rust = super::super::syntax::language_for_name("rust").unwrap();
+        let theme = crate::config::theme::Theme::default();
+        let (mut applies, mut undos) = (Vec::new(), Vec::new());
+        for _ in 0..5 {
+            let mut buf = Buffer::from_text(1, None, &text, false);
+            buf.set_language(Some(rust), super::super::syntax::Syntax::new(rust, &theme));
+            buf.semantic.set(tokens.clone());
+            let before = buf.undo.len();
+            let t = Instant::now();
+            buf.convert_line_endings(LineEnding::CrLf);
+            applies.push(t.elapsed().as_secs_f64() * 1000.0);
+            assert_eq!(buf.text().matches("\r\n").count(), 10_000);
+            assert_eq!(buf.undo.len(), before + 1);
+            assert_eq!(buf.semantic.in_range(0..usize::MAX).count(), 40_000);
+            let t = Instant::now();
+            assert!(buf.undo());
+            undos.push(t.elapsed().as_secs_f64() * 1000.0);
+            assert_eq!(buf.text(), text);
+            let after: Vec<_> = buf.semantic.in_range(0..usize::MAX).map(|(r, _)| r).collect();
+            assert_eq!(after, original);
+        }
+        let median = |v: &mut Vec<f64>| {
+            v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            v[v.len() / 2]
+        };
+        let (a, u) = (median(&mut applies), median(&mut undos));
+        eprintln!("line endings, 10k lines, 40000 tokens: apply {a:.2} ms, undo {u:.2} ms (median of 5)");
     }
 }
