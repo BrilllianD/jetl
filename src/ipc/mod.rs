@@ -3,7 +3,7 @@
 //! then each [`Ask`] gets one [`crate::query::cli::Reply`].
 
 use std::ffi::OsString;
-use std::io::{self, BufRead, Write};
+use std::io::{self, BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 
 use serde::de::DeserializeOwned;
@@ -11,9 +11,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::workspace::fnv1a64;
 
+pub mod client;
 pub mod server;
 
 pub const PROTOCOL: u32 = 1;
+
+/// Longest accepted frame line in bytes; a longer one is `InvalidData`.
+pub const MAX_FRAME: usize = 64 << 20;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Hello {
@@ -65,11 +69,18 @@ pub fn write_frame<T: Serialize>(w: &mut impl Write, msg: &T) -> io::Result<()> 
     w.flush()
 }
 
-/// `Ok(None)` on EOF; `InvalidData` on a line that is not a `T`.
+/// `Ok(None)` on EOF; `InvalidData` on a line that is not a `T` or is longer than [`MAX_FRAME`].
 pub fn read_frame<T: DeserializeOwned>(r: &mut impl BufRead) -> io::Result<Option<T>> {
+    read_frame_capped(r, MAX_FRAME)
+}
+
+fn read_frame_capped<T: DeserializeOwned>(r: &mut impl BufRead, cap: usize) -> io::Result<Option<T>> {
     let mut line = String::new();
-    if r.read_line(&mut line)? == 0 {
+    if (&mut *r).take(cap as u64 + 1).read_line(&mut line)? == 0 {
         return Ok(None);
+    }
+    if line.len() > cap {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "frame too long"));
     }
     serde_json::from_str(&line).map(Some).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
 }
@@ -102,6 +113,15 @@ mod tests {
         let cache = crate::symbols::cache::file(Path::new("/c"), root);
         assert_eq!(sock.file_stem(), cache.file_stem());
         assert_eq!(sock.extension().and_then(|e| e.to_str()), Some("sock"));
+    }
+
+    #[test]
+    fn long_frame_is_invalid_data() {
+        let mut r = Cursor::new(b"0123456789\n".to_vec());
+        let e = read_frame_capped::<u32>(&mut r, 8).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::InvalidData);
+        let mut r = Cursor::new(b"123\n".to_vec());
+        assert_eq!(read_frame_capped::<u32>(&mut r, 8).unwrap(), Some(123));
     }
 
     #[test]

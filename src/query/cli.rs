@@ -233,14 +233,53 @@ pub fn run(args: &[String]) -> i32 {
     let input: Option<&mut dyn BufRead> = if stdin_is_terminal() { None } else { Some(&mut lock) };
     let mut out = std::io::BufWriter::new(std::io::stdout().lock());
     let mut err = std::io::stderr().lock();
-    run_with(args, &settings, input, &mut out, &mut err)
+    run_with(args, &settings, input, &mut out, &mut err, &mut answer)
 }
 
 fn stdin_is_terminal() -> bool {
     std::io::stdin().is_terminal()
 }
 
-fn run_with(args: &[String], settings: &Settings, input: Option<&mut dyn BufRead>, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
+/// The headless answer: a fresh `HeadlessSource` for `root`.
+pub fn headless(root: &Path, lines: &[String], settings: &Settings) -> Reply {
+    let cache = settings.cache_dir.as_ref().map(|d| crate::symbols::cache::file(d, root));
+    let mut src = HeadlessSource::new(root.to_path_buf(), settings.show_hidden, settings.show_ignored, cache);
+    answer_lines(lines, |l| section(l, &mut src))
+}
+
+/// Daemon first (unless `JETL_NO_DAEMON=1` or no runtime dir), headless fallback.
+#[cfg(unix)]
+pub fn answer(root: &Path, lines: &[String], settings: &Settings) -> Reply {
+    let rt = if std::env::var_os("JETL_NO_DAEMON").is_some_and(|v| v == "1") { None } else { crate::ipc::runtime_dir() };
+    answer_via(rt.as_deref(), root, lines, settings, &mut |rt, r, l| crate::ipc::client::ask(rt, r, l))
+}
+
+#[cfg(not(unix))]
+pub fn answer(root: &Path, lines: &[String], settings: &Settings) -> Reply {
+    headless(root, lines, settings)
+}
+
+#[cfg(unix)]
+type AskFn<'a> = dyn FnMut(&Path, &Path, &[String]) -> anyhow::Result<Reply> + 'a;
+
+#[cfg(unix)]
+fn answer_via(rt: Option<&Path>, root: &Path, lines: &[String], settings: &Settings, ask: &mut AskFn) -> Reply {
+    if let Some(reply) = rt.and_then(|rt| ask(rt, root, lines).ok()) {
+        return reply;
+    }
+    headless(root, lines, settings)
+}
+
+type AnswerFn<'a> = dyn FnMut(&Path, &[String], &Settings) -> Reply + 'a;
+
+fn run_with(
+    args: &[String],
+    settings: &Settings,
+    input: Option<&mut dyn BufRead>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+    answer: &mut AnswerFn,
+) -> i32 {
     let usage = |err: &mut dyn Write, m: &str| {
         let _ = writeln!(err, "jetl --query: {m}");
         2
@@ -266,9 +305,7 @@ fn run_with(args: &[String], settings: &Settings, input: Option<&mut dyn BufRead
     if lines.is_empty() {
         return usage(err, "no requests (see jetl --help)");
     }
-    let cache = settings.cache_dir.as_ref().map(|d| crate::symbols::cache::file(d, &root));
-    let mut src = HeadlessSource::new(root, settings.show_hidden, settings.show_ignored, cache);
-    let reply = answer_lines(&lines, |l| section(l, &mut src));
+    let reply = answer(&root, &lines, settings);
     let _ = out.write_all(reply.out.as_bytes());
     let _ = err.write_all(reply.err.as_bytes());
     let _ = out.flush();
@@ -301,7 +338,7 @@ mod tests {
         let mut out = Vec::new();
         let mut err = Vec::new();
         let mut cur = input.map(std::io::Cursor::new);
-        let code = run_with(&args, st, cur.as_mut().map(|c| c as &mut dyn std::io::BufRead), &mut out, &mut err);
+        let code = run_with(&args, st, cur.as_mut().map(|c| c as &mut dyn std::io::BufRead), &mut out, &mut err, &mut headless);
         (code, String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap())
     }
 
@@ -434,5 +471,23 @@ mod tests {
         assert_eq!(src.text("../x"), None);
         assert_eq!(src.kind("src"), Some(PathKind::Dir));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn answer_via_falls_back_on_stale_socket() {
+        let root = tmp("stale");
+        std::fs::write(root.join("a.rs"), "fn alpha() {}\n").unwrap();
+        let rt = root.join("rt");
+        crate::ipc::ensure_dir(&rt).unwrap();
+        drop(std::os::unix::net::UnixListener::bind(crate::ipc::socket_path(&rt, &root)).unwrap());
+        let st = Settings { show_hidden: false, show_ignored: false, cache_dir: None };
+        let lines = vec!["grep alpha".to_string()];
+        let want = headless(&root, &lines, &st);
+        let got = answer_via(Some(&rt), &root, &lines, &st, &mut |rt, r, l| crate::ipc::client::ask_with(rt, r, l, "b"));
+        assert_eq!(got, want);
+        let got = answer_via(None, &root, &lines, &st, &mut |_, _, _| panic!("ask must not run"));
+        assert_eq!(got, want);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
