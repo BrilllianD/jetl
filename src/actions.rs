@@ -1545,3 +1545,29 @@ impl Action {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Action ids are persisted: user keymaps, saved macros, `[ui] toolbar_items`, menus.
+    const PINNED: &str = include_str!("action_ids.txt");
+
+    #[test]
+    fn persisted_action_ids_still_resolve() {
+        let pinned: Vec<&str> = PINNED.lines().filter(|l| !l.is_empty()).collect();
+        for id in &pinned {
+            assert!(
+                Action::from_id(id).is_some(),
+                "action id `{id}` is persisted in user keymaps, macros and toolbar items; do not rename or remove it, keep the old id resolving (an alias in Action::from_id) instead"
+            );
+        }
+        for info in REGISTRY.iter() {
+            assert!(pinned.contains(&info.id), "new action id `{}`: append it to src/action_ids.txt", info.id);
+        }
+        let mut ids: Vec<&str> = REGISTRY.iter().map(|i| i.id).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), REGISTRY.len(), "duplicate action id in REGISTRY");
+    }
+}
