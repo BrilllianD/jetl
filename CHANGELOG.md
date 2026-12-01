@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A kept tab whose file is not valid UTF-8 now takes the branch's text after a branch swap, shown with replacement characters (yman 520).
 - A clean tab whose file holds a NUL byte in its first 8192 bytes is no longer reloaded after a git operation or a branch swap, even when the file is valid UTF-8; before, the text was replaced (yman 520, 521).
 - Unbinding the last chord under a prefix (`Ctrl+K ...`) frees the prefix key, and a keymap entry under an unknown context such as `[edtior]` is reported instead of ignored silently (yman 519).
+- The release tarball and the Arch package now ship the licenses of the bundled third-party highlight queries (yman 523).
 - `config.toml` unknown keys, unknown sections and out-of-range integer settings are named in the startup and reload messages, and integer settings are clamped to their catalog bounds (yman 519).
 
 ## [0.15.0] - 2026-11-24

@@ -71,6 +71,11 @@ rm -rf "$stage" "$tarball" "$tarball.sha256"
 mkdir -p "$stage/docs"
 install -m755 "$bin" "$stage/jetl"
 install -m644 README.md LICENSE CHANGELOG.md "$stage/"
+for lic in assets/queries/*/LICENSE; do
+    [[ -f "$lic" ]] || die "no query licenses found under assets/queries"
+    lang="$(basename "$(dirname "$lic")")"
+    install -Dm644 "$lic" "$stage/licenses/queries/$lang/LICENSE"
+done
 install -m644 docs/CONFIG.md docs/KEYMAP.md "$stage/docs/"
 
 # Reproducible-ish tarball: fixed order, owner and mtime (last commit time).

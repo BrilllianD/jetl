@@ -30,6 +30,10 @@ package() {
     cd "jetl-$pkgver-x86_64-unknown-linux-gnu"
     install -Dm755 jetl "$pkgdir/usr/bin/jetl"
     install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+    local lic
+    for lic in licenses/queries/*/LICENSE; do
+        install -Dm644 "$lic" "$pkgdir/usr/share/licenses/$pkgname/${lic#licenses/}"
+    done
     install -Dm644 -t "$pkgdir/usr/share/doc/jetl" \
         README.md CHANGELOG.md docs/CONFIG.md docs/KEYMAP.md
 }
