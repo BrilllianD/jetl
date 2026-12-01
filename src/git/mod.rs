@@ -1013,6 +1013,16 @@ pub(crate) async fn unstaged_texts(root: PathBuf, rel: String, old: Option<Strin
     Ok((base, new))
 }
 
+/// Bounds the `git cat-file --filters` processes of the gutter: under
+/// `* text=auto` every open buffer smudges, and a HEAD change reloads all of
+/// them at once (yman 566).
+static SMUDGE_PERMITS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+
+async fn smudged_bounded(top: &Path, spec: &str) -> Result<Option<Vec<u8>>> {
+    let _permit = SMUDGE_PERMITS.acquire().await.expect("static semaphore");
+    cli::smudged_blob(top, spec).await
+}
+
 /// A stored version of the file at `abs` in work-tree form: the blob goes
 /// through git's smudge filters when the file has any (`repo::blob_source`),
 /// else it is the raw git2 blob. A failing `git` leaves the raw text.
@@ -1021,7 +1031,7 @@ pub(crate) async fn blob_text_filtered(root: PathBuf, abs: PathBuf, which: BlobW
     let raw = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
     match found {
         (bytes, None) => Some(raw(&bytes)),
-        (bytes, Some((top, spec))) => match cli::smudged_blob(&top, &spec).await {
+        (bytes, Some((top, spec))) => match smudged_bounded(&top, &spec).await {
             Ok(Some(smudged)) => (!diff::is_binary(&smudged)).then(|| raw(&smudged)),
             Ok(None) => None,
             Err(e) => {
@@ -1713,5 +1723,58 @@ mod tests {
         std::fs::write(wt.join("a.txt"), "edited\n").unwrap();
         let doc = unstaged_doc(&wt, "a.txt").await.unwrap();
         assert_eq!((doc.old, doc.new), (vec!["a\n".to_string()], vec!["edited\n".to_string()]));
+    }
+
+    /// Peak number of `git` children of this process while 50 gutter bases
+    /// load at once in a `* text=auto` repository (yman 566). Linux only
+    /// (`/proc/self/task/*/children`); run alone, other tests' git children
+    /// would count too. The 1 ms sampler can miss short-lived processes: the
+    /// peak is a lower bound.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[ignore]
+    async fn gutter_bases_of_50_files_under_text_auto() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let r = TempRepo::new("smudge-load");
+        r.write(".gitattributes", "* text=auto\n");
+        let body: String = (0..200).map(|i| format!("line {i} of the file\n")).collect();
+        for i in 0..50 {
+            r.write(&format!("f{i:02}.txt"), &body);
+        }
+        git(&r.dir, &["add", "-A"]);
+        git(&r.dir, &["commit", "-qm", "first"]);
+
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        let sampler = {
+            let stop = stop.clone();
+            std::thread::spawn(move || {
+                let mut peak = 0usize;
+                while !stop.load(Ordering::Relaxed) {
+                    let mut n = 0;
+                    for task in std::fs::read_dir("/proc/self/task").into_iter().flatten().flatten() {
+                        let Ok(kids) = std::fs::read_to_string(task.path().join("children")) else { continue };
+                        n += kids
+                            .split_whitespace()
+                            .filter(|pid| std::fs::read_to_string(format!("/proc/{pid}/comm")).is_ok_and(|c| c.trim() == "git"))
+                            .count();
+                    }
+                    peak = peak.max(n);
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                peak
+            })
+        };
+
+        let t = std::time::Instant::now();
+        let tasks: Vec<_> = (0..50)
+            .map(|i| tokio::spawn(blob_text_filtered(r.dir.clone(), r.dir.join(format!("f{i:02}.txt")), BlobWhich::Head, None)))
+            .collect();
+        for task in tasks {
+            assert!(task.await.unwrap().is_some());
+        }
+        let ms = t.elapsed().as_secs_f64() * 1000.0;
+        stop.store(true, Ordering::Relaxed);
+        let peak = sampler.join().unwrap();
+        eprintln!("smudge: peak {peak} git children, {ms:.0} ms");
+        assert!(peak <= 8, "peak {peak} git children, the gutter allows 4 smudges at a time");
     }
 }

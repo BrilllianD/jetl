@@ -464,7 +464,7 @@ async fn clean_file_in(base: &Path, cache: &CleanCache, top: &Path, rel: &str, o
 /// apply. `spec` must start with `HEAD:` or `:` (never `-`, so it cannot be read as an option).
 /// `GIT_LFS_SKIP_SMUDGE=1` makes git-lfs give the pointer instead of downloading. Writes no
 /// object. Costs one git process, two when the object is missing (`Ok(None)`); a failing
-/// required driver is an `Err` with git's stderr.
+/// required driver is an `Err` with git's stderr. The gutter calls it at most 4 at a time.
 pub async fn smudged_blob(top: &Path, spec: &str) -> Result<Option<Vec<u8>>> {
     let a = args(&["cat-file", "--filters", spec]);
     let env: [(&str, &OsStr); 1] = [("GIT_LFS_SKIP_SMUDGE", OsStr::new("1"))];
