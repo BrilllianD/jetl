@@ -284,18 +284,20 @@ impl ContextMenu {
         self.scroll = self.scroll.min(max_scroll);
         let buf = frame.buffer_mut();
         let mid = self.rect.x + self.rect.width / 2;
-        if self.scroll > 0 {
-            buf.set_string(mid, self.rect.y, "▲", theme.popup_border.bg(theme.popup_bg));
-        }
-        if self.scroll < max_scroll {
-            buf.set_string(mid, self.rect.bottom() - 1, "▼", theme.popup_border.bg(theme.popup_bg));
+        if !self.rect.is_empty() {
+            if self.scroll > 0 {
+                buf.set_string(mid, self.rect.y, "▲", theme.popup_border.bg(theme.popup_bg));
+            }
+            if self.scroll < max_scroll {
+                buf.set_string(mid, self.rect.bottom() - 1, "▼", theme.popup_border.bg(theme.popup_bg));
+            }
         }
         for (i, item) in self.items.iter().enumerate().skip(self.scroll).take(rows) {
             let y = inner.y + (i - self.scroll) as u16;
             if item.is_separator() {
                 // Joined to the border on both sides.
                 let line = format!("├{}┤", "─".repeat(inner.width as usize));
-                buf.set_string(self.rect.x, y, line, theme.popup_border.bg(theme.popup_bg));
+                buf.set_stringn(self.rect.x, y, line, self.rect.width as usize, theme.popup_border.bg(theme.popup_bg));
                 continue;
             }
             let base = if !item.enabled {
@@ -309,7 +311,7 @@ impl ContextMenu {
             buf.set_stringn(inner.x + 1, y, &item.label, inner.width.saturating_sub(2) as usize, base);
             let trailing = item.trailing();
             if !trailing.is_empty() {
-                let kx = inner.right().saturating_sub(trailing.width() as u16 + 1);
+                let kx = inner.right().saturating_sub(trailing.width() as u16 + 1).max(inner.x);
                 buf.set_stringn(kx, y, trailing, (inner.right() - kx) as usize, base.patch(theme.dim));
             }
         }
@@ -462,6 +464,71 @@ mod tests {
         assert_eq!(m.rect, Rect::new(32, 4, 8, 5));
     }
 
+    /// Positions outside `area` whose cell was written to.
+    fn touched_outside(buf: &ratatui::buffer::Buffer, area: Rect) -> Vec<(u16, u16)> {
+        let blank = ratatui::buffer::Cell::default();
+        let mut out = Vec::new();
+        for y in 0..buf.area.height {
+            for x in 0..buf.area.width {
+                if !area.contains((x, y).into()) && buf[(x, y)] != blank {
+                    out.push((x, y));
+                }
+            }
+        }
+        out
+    }
+
+    fn marked() -> ContextMenu {
+        let mut new = MenuItem::new("New", Action::Tree(TreeAction::New));
+        new.shortcut = "Ctrl+N".into();
+        let mut quit = MenuItem::new("Quit", Action::App(AppAction::Quit));
+        quit.shortcut = "Ctrl+Shift+F12".into();
+        ContextMenu::new(vec![new, MenuItem::separator(), quit], 0, 0)
+    }
+
+    fn render_in(m: &mut ContextMenu, size: (u16, u16), area: Rect) -> ratatui::buffer::Buffer {
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(size.0, size.1)).unwrap();
+        term.draw(|f| m.render(f, area, &Theme::default())).unwrap().buffer.clone()
+    }
+
+    #[test]
+    fn zero_height_area_at_the_top_draws_nothing() {
+        let area = Rect::new(0, 0, 20, 0);
+        let r = std::panic::catch_unwind(|| {
+            let mut m = menu();
+            let buf = render_in(&mut m, (20, 5), area);
+            touched_outside(&buf, area)
+        });
+        assert!(r.is_ok(), "panicked");
+        assert!(r.unwrap().is_empty());
+    }
+
+    #[test]
+    fn zero_height_area_off_the_origin_draws_nothing() {
+        let area = Rect::new(2, 3, 16, 0);
+        let mut m = menu();
+        let buf = render_in(&mut m, (20, 8), area);
+        assert_eq!(touched_outside(&buf, area), vec![]);
+    }
+
+    #[test]
+    fn narrow_rect_keeps_the_separator_inside() {
+        let area = Rect::new(4, 2, 1, 6);
+        let mut m = marked();
+        let buf = render_in(&mut m, (20, 10), area);
+        assert_eq!(touched_outside(&buf, area), vec![]);
+    }
+
+    #[test]
+    fn shortcut_wider_than_the_row_keeps_the_border() {
+        let area = Rect::new(6, 1, 8, 6);
+        let mut m = marked();
+        let buf = render_in(&mut m, (30, 10), area);
+        assert_eq!(touched_outside(&buf, area), vec![]);
+        let quit_y = m.rect.y + 3;
+        assert_eq!(buf[(m.rect.x, quit_y)].symbol(), "│");
+    }
+
     #[test]
     fn context_menus_fit_tiny_screens() {
         let inside = |r: Rect, outer: Rect| {
@@ -475,26 +542,36 @@ mod tests {
             ContextMenu::new(items, 0, 0)
         };
         let mut bad = Vec::new();
-        for w in 1..=60u16 {
-            for h in 1..=20u16 {
-                let area = Rect::new(0, 0, w, h);
-                let anchors = [(0, 0), (w - 1, h - 1), (w, h), (w + 5, h + 5), (0, h + 5), (w + 5, 0)];
-                for (x, y) in anchors {
-                    let mut menus = [menu(), menu().shifted(), nested(), long()];
-                    menus[2].handle_key(key(KeyCode::Down));
-                    menus[2].handle_key(key(KeyCode::Right));
-                    for (n, m) in menus.iter_mut().enumerate() {
-                        m.move_to(x, y);
-                        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(w, h)).unwrap();
-                            term.draw(|f| m.render(f, area, &Theme::default())).unwrap();
-                        }));
-                        if r.is_err() {
-                            bad.push(format!("{w}x{h} anchor ({x},{y}) menu {n}: panic"));
-                            continue;
-                        }
-                        if let Some(r) = m.rects().into_iter().find(|r| !inside(*r, area)) {
-                            bad.push(format!("{w}x{h} anchor ({x},{y}) menu {n}: outside {r:?}"));
+        for (ox, oy) in [(0u16, 0u16), (3, 2)] {
+            for w in 1..=60u16 {
+                for h in 1..=20u16 {
+                    let area = Rect::new(ox, oy, w, h);
+                    let anchors = [(0, 0), (w - 1, h - 1), (w, h), (w + 5, h + 5), (0, h + 5), (w + 5, 0)];
+                    for (x, y) in anchors {
+                        let (x, y) = (x + ox, y + oy);
+                        let mut menus = [menu(), menu().shifted(), nested(), long(), marked()];
+                        menus[2].handle_key(key(KeyCode::Down));
+                        menus[2].handle_key(key(KeyCode::Right));
+                        for (n, m) in menus.iter_mut().enumerate() {
+                            m.move_to(x, y);
+                            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(w + ox + 3, h + oy + 2)).unwrap();
+                                let buf = term.draw(|f| m.render(f, area, &Theme::default())).unwrap().buffer.clone();
+                                touched_outside(&buf, area)
+                            }));
+                            match r {
+                                Err(_) => {
+                                    bad.push(format!("{w}x{h}+{ox},{oy} anchor ({x},{y}) menu {n}: panic"));
+                                    continue;
+                                }
+                                Ok(t) if !t.is_empty() => {
+                                    bad.push(format!("{w}x{h}+{ox},{oy} anchor ({x},{y}) menu {n}: touched {t:?}"));
+                                }
+                                Ok(_) => {}
+                            }
+                            if let Some(r) = m.rects().into_iter().find(|r| !inside(*r, area)) {
+                                bad.push(format!("{w}x{h}+{ox},{oy} anchor ({x},{y}) menu {n}: outside {r:?}"));
+                            }
                         }
                     }
                 }
