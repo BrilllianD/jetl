@@ -1,5 +1,6 @@
-# fmt and clippy on stable; tests on stable and the MSRV (rust-version in
-# Cargo.toml). libgit2 is built from the bundled source, no packages needed.
+# fmt and clippy on stable; tests on stable (plus the lang-rust-only suite)
+# and the MSRV (rust-version in Cargo.toml). libgit2 is built from the bundled
+# source, no packages needed.
 definitions:
   caches:
     cargo-registry: /usr/local/cargo/registry
@@ -20,6 +21,7 @@ definitions:
           - cargo-registry
         script:
           - cargo test
+          - cargo test --no-default-features --features lang-rust
     - step: &test-msrv
         name: test (1.90)
         image: rust:1.90
