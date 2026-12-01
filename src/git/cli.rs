@@ -98,7 +98,7 @@ pub(crate) fn prepare_command(cmd: &mut tokio::process::Command, root: &Path, ar
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     #[cfg(test)]
-    cmd.envs(TEST_GIT_ENV);
+    apply_test_env(cmd.as_std_mut());
     // git's messages are parsed (`CONFLICT`, `has no upstream branch`,
     // `not fully merged`), so they must be the untranslated ones. Only
     // LC_MESSAGES is set: hooks, credential helpers, gpg and ssh keep the
@@ -120,11 +120,46 @@ pub(crate) fn prepare_command(cmd: &mut tokio::process::Command, root: &Path, ar
 #[cfg(test)]
 pub(crate) const TEST_GIT_ENV: [(&str, &str); 2] = [("GIT_CONFIG_GLOBAL", "/dev/null"), ("GIT_CONFIG_NOSYSTEM", "1")];
 
-/// A `git` command for tests that spawn git themselves, with [`TEST_GIT_ENV`].
+/// Variables removed from every git child under `cargo test`. A `cargo test`
+/// started from a git hook or a worktree inherits them, and git would then act
+/// on the parent repository or with the parent's identity.
+#[cfg(test)]
+pub(crate) const TEST_GIT_ENV_REMOVE: [&str; 17] = [
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_COMMON_DIR",
+    "GIT_PREFIX",
+    "GIT_NAMESPACE",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_CONFIG_COUNT",
+    "GIT_AUTHOR_NAME",
+    "GIT_AUTHOR_EMAIL",
+    "GIT_AUTHOR_DATE",
+    "GIT_COMMITTER_NAME",
+    "GIT_COMMITTER_EMAIL",
+    "GIT_COMMITTER_DATE",
+    "GIT_TEMPLATE_DIR",
+];
+
+/// Set [`TEST_GIT_ENV`] and remove [`TEST_GIT_ENV_REMOVE`]. Call it before any
+/// caller-supplied env, which then overrides it.
+#[cfg(test)]
+fn apply_test_env(cmd: &mut std::process::Command) {
+    cmd.envs(TEST_GIT_ENV);
+    for name in TEST_GIT_ENV_REMOVE {
+        cmd.env_remove(name);
+    }
+}
+
+/// A `git` command for tests that spawn git themselves, with [`TEST_GIT_ENV`]
+/// set and [`TEST_GIT_ENV_REMOVE`] removed.
 #[cfg(test)]
 pub(crate) fn test_git() -> std::process::Command {
     let mut cmd = std::process::Command::new("git");
-    cmd.envs(TEST_GIT_ENV);
+    apply_test_env(&mut cmd);
     cmd
 }
 
@@ -230,7 +265,7 @@ fn ssh_config_probe(root: &Path) -> tokio::process::Command {
     let mut cmd = tokio::process::Command::new("git");
     cmd.args(["config", "--get", "core.sshCommand"]).current_dir(root).stdin(Stdio::null());
     #[cfg(test)]
-    cmd.envs(TEST_GIT_ENV);
+    apply_test_env(cmd.as_std_mut());
     cmd
 }
 
@@ -961,6 +996,28 @@ mod tests {
         assert!(envs.contains(&(OsStr::new("GIT_CONFIG_NOSYSTEM"), Some(OsStr::new("1")))), "{envs:?}");
     }
 
+    #[test]
+    fn test_git_removes_the_parent_repo_and_identity_env() {
+        let cmd = test_git();
+        let envs: Vec<_> = cmd.get_envs().collect();
+        for name in TEST_GIT_ENV_REMOVE {
+            assert!(envs.contains(&(OsStr::new(name), None)), "{name}: {envs:?}");
+        }
+    }
+
+    #[test]
+    fn prepare_command_removes_the_parent_repo_and_identity_env() {
+        let mut cmd = tokio::process::Command::new("git");
+        prepare_command(&mut cmd, &std::env::temp_dir(), &args(&["status"]), false);
+        let envs: Vec<_> = cmd.as_std().get_envs().collect();
+        for name in TEST_GIT_ENV_REMOVE {
+            assert!(envs.contains(&(OsStr::new(name), None)), "{name}: {envs:?}");
+        }
+        cmd.env("GIT_INDEX_FILE", "/x");
+        let envs: Vec<_> = cmd.as_std().get_envs().collect();
+        assert!(envs.contains(&(OsStr::new("GIT_INDEX_FILE"), Some(OsStr::new("/x")))), "{envs:?}");
+    }
+
     #[tokio::test]
     async fn git_runs_in_the_c_locale() {
         let out = git(&std::env::temp_dir(), &args(&["-c", "alias.lc=!printf '%s|%s' \"$LC_ALL\" \"$LC_MESSAGES\"", "lc"])).await.unwrap();
@@ -1228,7 +1285,7 @@ mod tests {
         repo.write(".gitattributes", "*.txt text=auto eol=crlf\n");
         repo.write("a.txt", "one\r\ntwo\r\n");
         let git = |args: &[&str]| {
-            let out = std::process::Command::new("git").args(args).current_dir(&repo.dir).output().unwrap();
+            let out = test_git().args(args).current_dir(&repo.dir).output().unwrap();
             assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         };
         git(&["add", "."]);
