@@ -1970,9 +1970,23 @@ pub(crate) mod tests {
         test_app_open(name, |_| None)
     }
 
-    /// [`test_app`] with a command line file, given the root.
+    /// Counter that makes every test app directory unique within the process (yman 549).
+    static NEXT_TEST_APP_DIR: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+    #[tokio::test]
+    async fn test_apps_with_one_name_get_different_directories() {
+        let (_a, dir_a) = test_app("dup-dir");
+        let (_b, dir_b) = test_app("dup-dir");
+        assert_ne!(dir_a, dir_b);
+        let _ = std::fs::remove_dir_all(&dir_a);
+        let _ = std::fs::remove_dir_all(&dir_b);
+    }
+
+    /// [`test_app`] with a command line file, given the root. The directory is
+    /// unique per call, so tests reopen it only through the returned path.
     fn test_app_open(name: &str, open: impl FnOnce(&std::path::Path) -> Option<(PathBuf, usize, usize)>) -> (App, PathBuf) {
-        let dir = std::env::temp_dir().join(format!("jetl-test-app-{name}-{}", std::process::id()));
+        let n = NEXT_TEST_APP_DIR.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("jetl-test-app-{name}-{}-{n}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let root = dir.join("root");
         std::fs::create_dir_all(&root).unwrap();
