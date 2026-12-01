@@ -528,17 +528,17 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "lang-python")]
     #[test]
     fn python_references() {
-        let Some((_, got)) = refs("a.py", "class A:\n    def m(self):\n        f()\n\ndef f():\n    A().m()\n") else { return };
+        let (_, got) = refs("a.py", "class A:\n    def m(self):\n        f()\n\ndef f():\n    A().m()\n").unwrap();
         assert_eq!(got, [row("f", "call", 2, 8, Some(1)), row("A", "call", 5, 4, Some(2)), row("m", "call", 5, 8, Some(2))]);
     }
 
+    #[cfg(feature = "lang-c")]
     #[test]
     fn c_references_skip_definition_names() {
-        let Some((_, got)) = refs("a.c", "typedef int T;\nstruct S { T x; };\nint f(struct S *p) { return g(p->x) + p->cb(); }\n") else {
-            return;
-        };
+        let (_, got) = refs("a.c", "typedef int T;\nstruct S { T x; };\nint f(struct S *p) { return g(p->x) + p->cb(); }\n").unwrap();
         assert_eq!(
             got,
             [
@@ -550,19 +550,18 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "lang-cpp")]
     #[test]
     fn cpp_references() {
-        let Some((_, got)) = refs("a.cpp", "struct P {};\nclass A { P p; void m(); };\nvoid A::m() { n::g(); this->m(); t<int>(); }\n")
-        else {
-            return;
-        };
+        let (_, got) = refs("a.cpp", "struct P {};\nclass A { P p; void m(); };\nvoid A::m() { n::g(); this->m(); t<int>(); }\n").unwrap();
         let short: Vec<(&str, &str, usize, usize)> = got.iter().map(|r| (r.0.as_str(), r.1, r.2, r.3)).collect();
         assert_eq!(short, [("P", "type", 1, 10), ("g", "call", 2, 17), ("m", "call", 2, 28), ("t", "call", 2, 33)]);
     }
 
+    #[cfg(feature = "lang-go")]
     #[test]
     fn go_type_definition_name_is_no_reference() {
-        let Some((_, got)) = refs("a.go", "package p\ntype T struct{}\nfunc F(t T) { F(t) }\n") else { return };
+        let (_, got) = refs("a.go", "package p\ntype T struct{}\nfunc F(t T) { F(t) }\n").unwrap();
         let of = |n: &str| got.iter().filter(|r| r.0 == n).map(|r| (r.1, r.2)).collect::<Vec<_>>();
         assert_eq!(of("T"), [("type", 2)]);
         assert_eq!(of("F"), [("call", 2)]);
@@ -615,10 +614,11 @@ mod tests {
         assert_eq!(got, [row("helper", "call", 5, 8, Some(0))]);
     }
 
+    #[cfg(feature = "lang-md")]
     #[test]
     fn markdown_headings_nest_by_level() {
         let src = "intro\n\n# Top\n\ntext\n\n## Sub\n\n### Deep\n\nbody\n\n## Sub2\n\nSetext two\n----------\n\n# Other\n";
-        let Some(got) = names("a.md", src) else { return };
+        let got = names("a.md", src).unwrap();
         let want = [("Top", 0), ("Sub", 1), ("Deep", 2), ("Sub2", 1), ("Setext two", 2), ("Other", 0)];
         let want: Vec<(String, &str, usize)> = want.iter().map(|(n, d)| (n.to_string(), "heading", *d)).collect();
         assert_eq!(got, want);
@@ -630,10 +630,11 @@ mod tests {
         assert!(got.is_empty(), "{got:?}");
     }
 
+    #[cfg(feature = "lang-md")]
     #[test]
     fn markdown_headings_in_quotes_and_lists_are_skipped() {
         for src in ["> # Q\n", "> # Q\n>\n> T\n> ===\n", "- # Item\n", "- a\n\n  ## Sub\n"] {
-            let Some(got) = names("a.md", src) else { return };
+            let got = names("a.md", src).unwrap();
             assert!(got.is_empty(), "{src:?}: {got:?}");
         }
         // A heading after the quote, outside it, is still a top-level symbol.

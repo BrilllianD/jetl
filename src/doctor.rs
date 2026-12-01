@@ -365,6 +365,7 @@ mod tests {
         assert!(!r.checks.iter().any(|c| c.group == Group::Lsp && c.name == "clangd"));
     }
 
+    #[cfg(feature = "lang-go")]
     #[test]
     fn formatters_sorted_and_none() {
         let r = run(&Config::default(), &[]);

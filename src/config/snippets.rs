@@ -304,6 +304,7 @@ mod tests {
         assert!(set.exact(Some("rust"), "Fn").is_none());
     }
 
+    #[cfg(feature = "lang-ts")]
     #[test]
     fn tsx_uses_typescript_snippets() {
         let (set, _) = SnippetSet::build(&[]);
