@@ -124,7 +124,7 @@ pub async fn serve_with(opts: ServeOpts) -> i32 {
     let gates = Arc::new(GateSlot {
         state: Mutex::new(GateState { running: false, runs: 0, last: None, cache: GateCache::new() }),
         done: Condvar::new(),
-        group: GateGroup::default(),
+        group: GateGroup::own_session(),
     });
     let root = Arc::new(opts.root.clone());
     let idle = tokio::time::sleep(opts.idle);

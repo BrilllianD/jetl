@@ -81,13 +81,24 @@ struct GroupState {
 }
 
 /// The process group of the gate running now; `close` kills it and refuses later gates.
+///
+/// `default()` is the headless group: gates stay in the caller's process group (a terminal Ctrl-C reaches them)
+/// and `close` has no group to kill. `own_session()` is the daemon's: each gate leads a session and group of its
+/// own, which `close` can kill.
 #[derive(Debug, Default)]
-pub struct GateGroup(Mutex<GroupState>);
+pub struct GateGroup {
+    state: Mutex<GroupState>,
+    own_session: bool,
+}
 
 impl GateGroup {
+    pub fn own_session() -> Self {
+        Self { state: Mutex::default(), own_session: true }
+    }
+
     /// Marks the group closed and SIGKILLs the running gate's process group, if any.
     pub fn close(&self) {
-        let mut st = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         st.closed = true;
         if let Some(pid) = st.pid.take() {
             kill_group(pid);
@@ -95,7 +106,7 @@ impl GateGroup {
     }
 
     fn set_pid(&self, pid: Option<u32>) {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).pid = pid;
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).pid = pid;
     }
 }
 
@@ -130,7 +141,7 @@ fn run_one(root: &Path, gate: &Gate, group: &GateGroup) -> (bool, f64, String) {
         let mut cmd = Command::new("sh");
         cmd.arg("-c").arg(&gate.run).current_dir(root).stdin(Stdio::null()).stdout(writer.try_clone()?).stderr(writer);
         #[cfg(unix)]
-        {
+        if group.own_session {
             use std::os::unix::process::CommandExt;
             // SAFETY: the closure only calls setsid, which is async-signal-safe; the gate leads its own
             // session and process group, so its pid is its group id.
@@ -141,7 +152,7 @@ fn run_one(root: &Path, gate: &Gate, group: &GateGroup) -> (bool, f64, String) {
                 });
             }
         }
-        let mut st = group.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut st = group.state.lock().unwrap_or_else(|e| e.into_inner());
         if st.closed {
             return Ok((false, "gate not started: the daemon is shutting down".into()));
         }
@@ -149,9 +160,11 @@ fn run_one(root: &Path, gate: &Gate, group: &GateGroup) -> (bool, f64, String) {
         // The command holds the pipe writers; without the drop `read_to_end` never sees EOF.
         drop(cmd);
         let mut child = spawned?;
-        st.pid = Some(child.id());
+        // Only a group the gate leads may be killed; without setsid the pid is not a group id.
+        let leader = group.own_session.then(|| child.id());
+        st.pid = leader;
         drop(st);
-        let mut guard = GroupGuard::new(Some(child.id()));
+        let mut guard = GroupGuard::new(leader);
         let mut buf = Vec::new();
         let read = reader.read_to_end(&mut buf);
         // Closed before `wait`: a child still writing gets SIGPIPE instead of blocking forever.
@@ -514,11 +527,23 @@ mod tests {
     #[test]
     fn gate_leads_its_own_group() {
         let r = root("leader");
-        let out = run_gates(&r, &[gate("g", "cut -d' ' -f1,5 /proc/$$/stat")], &GateGroup::default());
+        let out = run_gates(&r, &[gate("g", "cut -d' ' -f1,5 /proc/$$/stat")], &GateGroup::own_session());
         assert_eq!(out[0].status, Status::Pass);
         let words: Vec<&str> = out[0].output.split_whitespace().collect();
         assert_eq!(words.len(), 2);
         assert_eq!(words[0], words[1]);
+        let _ = std::fs::remove_dir_all(&r);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn default_group_keeps_the_callers_process_group() {
+        let r = root("inherit");
+        let out = run_gates(&r, &[gate("g", "cut -d' ' -f5 /proc/$$/stat")], &GateGroup::default());
+        assert_eq!(out[0].status, Status::Pass);
+        // SAFETY: getpgrp takes no arguments.
+        let mine = unsafe { libc::getpgrp() };
+        assert_eq!(out[0].output.trim(), mine.to_string());
         let _ = std::fs::remove_dir_all(&r);
     }
 
