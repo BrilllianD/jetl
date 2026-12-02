@@ -284,7 +284,7 @@ pub fn root_key(root: &Path) -> String {
 /// left for the next write, and the write still succeeds). A failed step
 /// before the publish leaves the old dump in place. A crash after staging
 /// is complete loses nothing: [`take_hot_exit`] offers the staging and
-/// `.old` directories of dead writers when `<key>` is missing. Returns the
+/// `.old` directories of dead writers, together with `<key>` when it exists. Returns the
 /// number of buffers written; `Ok(0)` and nothing touched when `snap` is
 /// empty; an error when not every buffer was written.
 ///
@@ -374,20 +374,35 @@ fn staging_dirs(hot_dir: &Path, key: &str) -> Vec<(u32, PathBuf)> {
 
 /// The dumps a writer cut off by a crash left in `hot_dir` for `root`: every
 /// `.<key>-<p>.tmp` and `<key>.old-<p>` directory of a dead `p` with a
-/// readable manifest of `root`, newest first. A staging directory counts
-/// because the publish may have been cut off right after it was complete.
-fn interrupted_dumps(hot_dir: &Path, key: &str, root: &Path) -> Option<Found> {
-    let dumps = staging_dirs(hot_dir, key)
-        .into_iter()
-        .chain(old_copies(hot_dir, key))
-        .filter(|(p, _)| !process_alive(*p))
-        .filter_map(|(_, dir)| {
+/// readable manifest of `root`, as `found_of` input. A staging directory
+/// counts because the publish may have been cut off right after it was
+/// complete. The name is ranked (`2` staging, `0` old copy) so that, on equal
+/// times, staging sorts before the target (`1`) and the old copy after it.
+fn interrupted(hot_dir: &Path, key: &str, root: &Path) -> Vec<(u64, String, PathBuf, Manifest)> {
+    let staging = staging_dirs(hot_dir, key).into_iter().map(|(p, dir)| (p, dir, 2));
+    let old = old_copies(hot_dir, key).into_iter().map(|(p, dir)| (p, dir, 0));
+    staging
+        .chain(old)
+        .filter(|(p, _, _)| !process_alive(*p))
+        .filter_map(|(_, dir, rank)| {
             let m = read_manifest(&dir).filter(|m| m.root == root)?;
-            let name = dir.file_name()?.to_str()?.to_string();
+            let name = format!("{rank}{}", dir.file_name()?.to_str()?);
             Some((m.time, name, dir, m))
         })
-        .collect();
-    found_of(root, dumps)
+        .collect()
+}
+
+/// Empty the entries of every dump that has a newer dump (by time, then
+/// ranked name) of the same pid in `dumps`: that process wrote again later,
+/// so what the earlier one held was saved or closed since. The directory
+/// stays in the list, so it is removed with the rest.
+fn drop_superseded(dumps: &mut [(u64, String, PathBuf, Manifest)]) {
+    let newest: Vec<(u32, u64, String)> = dumps.iter().map(|d| (d.3.pid, d.0, d.1.clone())).collect();
+    for d in dumps.iter_mut() {
+        if newest.iter().any(|(pid, time, name)| *pid == d.3.pid && (*time, name) > (d.0, &d.1)) {
+            d.3.buffers = Vec::new();
+        }
+    }
 }
 
 /// fsync the directory `dir`, so the entries created, renamed or removed in
@@ -457,26 +472,34 @@ pub fn remove_own_hot_exit(hot_dir: &Path, root: &Path, pid: u32) {
 /// is none or it belongs to another root (a key collision; left alone). Only
 /// a directory without a manifest is removed; one whose manifest cannot be
 /// read (damaged, or written by a build with another format version) is
-/// left in place. When the directory is missing, the interrupted staging and
-/// `.old` dumps of dead writers are offered (see [`write_hot_exit`]).
+/// left in place. The interrupted staging and `.old` dumps of dead writers
+/// (see [`write_hot_exit`]) are offered together with the dump (or alone when
+/// the directory is missing), through `found_of`: the newest entry per path
+/// wins and every directory lands in `dirs`. A dump with a newer one of the
+/// same pid is listed in `dirs` but offers no entries.
 pub fn take_hot_exit(hot_dir: &Path, root: &Path) -> Option<Found> {
     let key = root_key(root);
     let dir = hot_dir.join(&key);
-    let Some(m) = read_manifest(&dir) else {
-        if !dir.exists() {
-            return interrupted_dumps(hot_dir, &key, root);
+    let mut dumps = match read_manifest(&dir) {
+        Some(m) if m.root != root => return None,
+        Some(m) => {
+            let mut dumps = interrupted(hot_dir, &key, root);
+            dumps.push((m.time, format!("1{key}"), dir, m));
+            dumps
         }
-        if dir.is_dir() && !dir.join(MANIFEST).exists() {
-            remove_dumps(std::slice::from_ref(&dir));
+        None => {
+            if !dir.exists() {
+                interrupted(hot_dir, &key, root)
+            } else {
+                if dir.is_dir() && !dir.join(MANIFEST).exists() {
+                    remove_dumps(std::slice::from_ref(&dir));
+                }
+                return None;
+            }
         }
-        return None;
     };
-    if m.root != root {
-        return None;
-    }
-    let (time, mut entries) = (m.time, Vec::new());
-    push_entries(&dir, m, &mut entries);
-    Some(Found { root: root.to_path_buf(), time, dirs: vec![dir], entries })
+    drop_superseded(&mut dumps);
+    found_of(root, dumps)
 }
 
 /// How long a dump is kept for a project that never opens again.
@@ -1030,6 +1053,68 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    fn texts_of(found: &Found) -> Vec<(Option<PathBuf>, String)> {
+        found.entries.iter().map(|e| (e.path.clone(), std::fs::read_to_string(&e.text_file).unwrap())).collect()
+    }
+
+    #[test]
+    fn a_newer_staging_beside_the_target_wins() {
+        let base = temp_dir("hot-staging-beside");
+        let (hot, rec) = (base.join("hot"), base.join("recovery"));
+        let root = PathBuf::from("/tmp/project");
+        let a = root.join("a.txt");
+        let key = root_key(&root);
+        let first = hot_snap(&root, vec![snap_buffer(1, Some(&a), "a.txt", "first")]);
+        write_hot_exit(&hot, &rec, &first, DEAD, 100).unwrap();
+        let staging = hot.join(format!(".{key}-{}.tmp", DEAD - 1));
+        let second = hot_snap(&root, vec![snap_buffer(1, Some(&a), "a.txt", "second")]);
+        write_dump_to(&staging, &second, DEAD - 1, 200, true).unwrap();
+        let found = take_hot_exit(&hot, &root).unwrap();
+        assert_eq!(found.time, 200);
+        assert_eq!(found.dirs, vec![staging, hot.join(&key)]);
+        assert_eq!(texts_of(&found), vec![(Some(a), "second".to_string())]);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn an_old_copy_beside_the_target_is_consumed_with_it() {
+        let base = temp_dir("hot-old-beside");
+        let (hot, rec) = (base.join("hot"), base.join("recovery"));
+        let root = PathBuf::from("/tmp/project");
+        let a = root.join("a.txt");
+        let key = root_key(&root);
+        let first = hot_snap(&root, vec![snap_buffer(1, Some(&a), "a.txt", "first"), snap_buffer(2, None, "notes", "old note")]);
+        write_hot_exit(&hot, &rec, &first, DEAD, 100).unwrap();
+        let old = hot.join(format!("{key}.old-{}", DEAD - 1));
+        std::fs::rename(hot.join(&key), &old).unwrap();
+        let second = hot_snap(&root, vec![snap_buffer(1, Some(&a), "a.txt", "second")]);
+        write_dump_to(&hot.join(&key), &second, DEAD - 1, 200, true).unwrap();
+        let found = take_hot_exit(&hot, &root).unwrap();
+        assert_eq!(found.dirs, vec![hot.join(&key), old]);
+        assert_eq!(texts_of(&found), vec![(Some(a), "second".to_string()), (None, "old note".to_string())]);
+        remove_dumps(&found.dirs);
+        assert!(take_hot_exit(&hot, &root).is_none());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_same_process_old_copy_is_removed_not_offered() {
+        let base = temp_dir("hot-old-same-pid");
+        let hot = base.join("hot");
+        let root = PathBuf::from("/tmp/project");
+        let a = root.join("a.txt");
+        let key = root_key(&root);
+        let old = hot.join(format!("{key}.old-{DEAD}"));
+        let first = hot_snap(&root, vec![snap_buffer(1, Some(&a), "a.txt", "first"), snap_buffer(2, None, "notes", "stale")]);
+        write_dump_to(&old, &first, DEAD, 100, true).unwrap();
+        let second = hot_snap(&root, vec![snap_buffer(1, Some(&a), "a.txt", "second")]);
+        write_dump_to(&hot.join(&key), &second, DEAD, 100, true).unwrap();
+        let found = take_hot_exit(&hot, &root).unwrap();
+        assert_eq!(found.dirs, vec![hot.join(&key), old]);
+        assert_eq!(texts_of(&found), vec![(Some(a), "second".to_string())]);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     #[test]
     fn a_live_writers_staging_is_not_offered() {
         let base = temp_dir("hot-live-staging");
@@ -1047,12 +1132,11 @@ mod tests {
         let root = PathBuf::from("/tmp/project");
         let key = root_key(&root);
         let one = |text: &str| hot_snap(&root, vec![snap_buffer(1, None, "notes", text)]);
-        write_hot_exit(&hot, &rec, &one("older"), DEAD, 100).unwrap();
-        std::fs::rename(hot.join(&key), hot.join(format!("{key}.old-{DEAD}"))).unwrap();
         write_hot_exit(&hot, &rec, &one("newer"), DEAD - 2, 200).unwrap();
-        assert_eq!(dir_names(&hot), vec![key.clone()]);
+        write_dump_to(&hot.join(format!("{key}.old-{DEAD}")), &one("older"), DEAD, 100, true).unwrap();
         write_hot_exit(&hot, &rec, &one("newest"), DEAD - 1, 300).unwrap();
-        assert_eq!(dir_names(&hot), vec![key]);
+        assert_eq!(dir_names(&hot), vec![key.clone()]);
+        assert_eq!(std::fs::read_to_string(hot.join(&key).join("1.txt")).unwrap(), "newest");
         assert!(rec.join(format!("{DEAD}-100")).is_dir());
         assert!(rec.join(format!("{}-200", DEAD - 2)).is_dir());
         let _ = std::fs::remove_dir_all(&base);
