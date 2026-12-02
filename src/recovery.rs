@@ -230,10 +230,16 @@ pub fn scan(recovery_dir: &Path, root: &Path) -> Option<Found> {
         }
         dumps.push((m.time, name, dir, m));
     }
+    found_of(root, dumps)
+}
+
+/// The [`Found`] of `dumps` (time, name, directory, manifest): newest first,
+/// the name breaking ties so the order is stable, the newest entry per path
+/// only. `None` when there is no dump.
+fn found_of(root: &Path, mut dumps: Vec<(u64, String, PathBuf, Manifest)>) -> Option<Found> {
     if dumps.is_empty() {
         return None;
     }
-    // Newest first; the name breaks ties so the order is stable.
     dumps.sort_by(|a, b| (b.0, &b.1).cmp(&(a.0, &a.1)));
     let time = dumps[0].0;
     let mut entries: Vec<FoundEntry> = Vec::new();
@@ -269,13 +275,18 @@ pub fn root_key(root: &Path) -> String {
 
 /// Keep `snap` for the next session of its root (hot exit): the dump goes
 /// into `hot_dir/<root_key>/` in the [`write_dump`] layout (every file
-/// fsynced through `util::fs::write_atomic`), written whole
-/// into a staging directory (itself fsynced) and renamed over, then `hot_dir`
-/// (and `recovery_dir` after a demotion) fsynced, so a failure leaves any
-/// existing dump untouched; a failed fsync of `hot_dir` after the rename is
-/// logged, not returned. Returns the number of buffers written;
-/// `Ok(0)` and nothing touched when `snap` is empty; an error when not
-/// every buffer was written.
+/// fsynced through `util::fs::write_atomic`), written whole into a staging
+/// directory `.<key>-<pid>.tmp` (itself fsynced). Then, in this order: a
+/// leftover `<key>.old-<p>` of this `pid` or of a dead process is demoted;
+/// an existing dump is set aside as `<key>.old-<pid>`; the staging directory
+/// is renamed to `<key>`; `hot_dir` is fsynced (a failure is logged, not
+/// returned); the set-aside dump is demoted (a failure is logged, the copy is
+/// left for the next write, and the write still succeeds). A failed step
+/// before the publish leaves the old dump in place. A crash after staging
+/// is complete loses nothing: [`take_hot_exit`] offers the staging and
+/// `.old` directories of dead writers when `<key>` is missing. Returns the
+/// number of buffers written; `Ok(0)` and nothing touched when `snap` is
+/// empty; an error when not every buffer was written.
 ///
 /// The last process to quit owns the directory: a dump found there that
 /// another process wrote (`pid` differs) is moved to
@@ -292,6 +303,7 @@ pub fn write_hot_exit(hot_dir: &Path, recovery_dir: &Path, snap: &RecoverySnapsh
     let key = root_key(&snap.root);
     let target = hot_dir.join(&key);
     let staging = hot_dir.join(format!(".{key}-{pid}.tmp"));
+    let old = hot_dir.join(format!("{key}.old-{pid}"));
     remove_dumps(std::slice::from_ref(&staging));
     remove_stale_staging(hot_dir, &key, time);
     let n = match write_dump_to(&staging, snap, pid, time, true).and_then(|n| sync_dir(&staging).map(|()| n)) {
@@ -305,17 +317,77 @@ pub fn write_hot_exit(hot_dir: &Path, recovery_dir: &Path, snap: &RecoverySnapsh
             return Err(e);
         }
     };
-    let published = demote_earlier(&target, recovery_dir, pid, time).and_then(|()| std::fs::rename(&staging, &target));
-    if let Err(e) = published {
+    for (p, leftover) in old_copies(hot_dir, &key) {
+        if (p == pid || !process_alive(p))
+            && let Err(e) = demote_earlier(&leftover, recovery_dir, pid, time)
+        {
+            tracing::warn!("hot exit: demoting {} failed: {e}", leftover.display());
+        }
+    }
+    let set_aside = target.exists();
+    if set_aside && let Err(e) = std::fs::rename(&target, &old) {
+        remove_dumps(std::slice::from_ref(&staging));
+        return Err(e);
+    }
+    if let Err(e) = std::fs::rename(&staging, &target) {
+        if set_aside && let Err(e2) = std::fs::rename(&old, &target) {
+            tracing::warn!("hot exit: putting {} back failed: {e2}", old.display());
+        }
         remove_dumps(std::slice::from_ref(&staging));
         return Err(e);
     }
     // The dump is published and its files are fsynced: a failed fsync of
     // `hot_dir` only risks the rename itself, so it is not a failed write.
+    // It comes before the old copy leaves, so the publish is durable first.
     if let Err(e) = sync_dir(hot_dir) {
         tracing::warn!("hot exit: fsync of {} failed after the dump was published: {e}", hot_dir.display());
     }
+    if set_aside && let Err(e) = demote_earlier(&old, recovery_dir, pid, time) {
+        tracing::warn!("hot exit: demoting {} failed ({e}); left for the next write", old.display());
+    }
     Ok(n)
+}
+
+/// The `<key>.old-<p>` directories of `hot_dir` with their parsed `p`.
+fn old_copies(hot_dir: &Path, key: &str) -> Vec<(u32, PathBuf)> {
+    let Ok(rd) = std::fs::read_dir(hot_dir) else { return Vec::new() };
+    let prefix = format!("{key}.old-");
+    rd.flatten()
+        .filter_map(|e| {
+            let p = e.file_name().to_str()?.strip_prefix(&prefix)?.parse().ok()?;
+            Some((p, e.path()))
+        })
+        .collect()
+}
+
+/// The `.<key>-<p>.tmp` staging directories of `hot_dir` with their parsed `p`.
+fn staging_dirs(hot_dir: &Path, key: &str) -> Vec<(u32, PathBuf)> {
+    let Ok(rd) = std::fs::read_dir(hot_dir) else { return Vec::new() };
+    let prefix = format!(".{key}-");
+    rd.flatten()
+        .filter_map(|e| {
+            let p = e.file_name().to_str()?.strip_prefix(&prefix)?.strip_suffix(".tmp")?.parse().ok()?;
+            Some((p, e.path()))
+        })
+        .collect()
+}
+
+/// The dumps a writer cut off by a crash left in `hot_dir` for `root`: every
+/// `.<key>-<p>.tmp` and `<key>.old-<p>` directory of a dead `p` with a
+/// readable manifest of `root`, newest first. A staging directory counts
+/// because the publish may have been cut off right after it was complete.
+fn interrupted_dumps(hot_dir: &Path, key: &str, root: &Path) -> Option<Found> {
+    let dumps = staging_dirs(hot_dir, key)
+        .into_iter()
+        .chain(old_copies(hot_dir, key))
+        .filter(|(p, _)| !process_alive(*p))
+        .filter_map(|(_, dir)| {
+            let m = read_manifest(&dir).filter(|m| m.root == root)?;
+            let name = dir.file_name()?.to_str()?.to_string();
+            Some((m.time, name, dir, m))
+        })
+        .collect();
+    found_of(root, dumps)
 }
 
 /// fsync the directory `dir`, so the entries created, renamed or removed in
@@ -385,10 +457,15 @@ pub fn remove_own_hot_exit(hot_dir: &Path, root: &Path, pid: u32) {
 /// is none or it belongs to another root (a key collision; left alone). Only
 /// a directory without a manifest is removed; one whose manifest cannot be
 /// read (damaged, or written by a build with another format version) is
-/// left in place.
+/// left in place. When the directory is missing, the interrupted staging and
+/// `.old` dumps of dead writers are offered (see [`write_hot_exit`]).
 pub fn take_hot_exit(hot_dir: &Path, root: &Path) -> Option<Found> {
-    let dir = hot_dir.join(root_key(root));
+    let key = root_key(root);
+    let dir = hot_dir.join(&key);
     let Some(m) = read_manifest(&dir) else {
+        if !dir.exists() {
+            return interrupted_dumps(hot_dir, &key, root);
+        }
         if dir.is_dir() && !dir.join(MANIFEST).exists() {
             remove_dumps(std::slice::from_ref(&dir));
         }
@@ -882,13 +959,102 @@ mod tests {
         write_hot_exit(&hot, &rec, &one("first"), DEAD, 100).unwrap();
         write_hot_exit(&hot, &rec, &one("second"), DEAD - 1, 200).unwrap();
         assert_eq!(kept(&hot), "second");
+        assert_eq!(dir_names(&hot), vec![root_key(&root)]);
         assert!(rec.join(format!("{DEAD}-100")).is_dir());
         let offered = scan(&rec, &root).unwrap();
         assert_eq!(offered.entries.len(), 1);
         assert_eq!(std::fs::read_to_string(&offered.entries[0].text_file).unwrap(), "first");
         write_hot_exit(&hot, &rec, &one("third"), DEAD - 1, 300).unwrap();
         assert_eq!(kept(&hot), "third");
+        assert_eq!(dir_names(&hot), vec![root_key(&root)]);
         assert_eq!(dir_names(&rec), vec![format!("{DEAD}-100")], "same pid replaces, no second recovery dir");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Write one dump with `DEAD` and move the published directory to `name`
+    /// in `hot`, as a crash between the renames would leave it.
+    fn crashed_hot_exit(hot: &Path, rec: &Path, root: &Path, name: &str) -> PathBuf {
+        let snap = hot_snap(root, vec![snap_buffer(1, None, "notes", "written\n")]);
+        write_hot_exit(hot, rec, &snap, DEAD, 100).unwrap();
+        let to = hot.join(name);
+        std::fs::rename(hot.join(root_key(root)), &to).unwrap();
+        to
+    }
+
+    #[test]
+    fn a_crash_leaving_only_staging_offers_it() {
+        let base = temp_dir("hot-crash-staging");
+        let (hot, rec) = (base.join("hot"), base.join("recovery"));
+        let root = PathBuf::from("/tmp/project");
+        let staging = crashed_hot_exit(&hot, &rec, &root, &format!(".{}-{DEAD}.tmp", root_key(&root)));
+        let found = take_hot_exit(&hot, &root).unwrap();
+        assert_eq!(found.dirs, vec![staging]);
+        assert_eq!(found.entries.len(), 1);
+        assert_eq!(std::fs::read_to_string(&found.entries[0].text_file).unwrap(), "written\n");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_crash_leaving_only_the_old_copy_offers_it() {
+        let base = temp_dir("hot-crash-old");
+        let (hot, rec) = (base.join("hot"), base.join("recovery"));
+        let root = PathBuf::from("/tmp/project");
+        let old = crashed_hot_exit(&hot, &rec, &root, &format!("{}.old-{DEAD}", root_key(&root)));
+        let found = take_hot_exit(&hot, &root).unwrap();
+        assert_eq!(found.dirs, vec![old]);
+        assert_eq!(found.entries.len(), 1);
+        assert_eq!(std::fs::read_to_string(&found.entries[0].text_file).unwrap(), "written\n");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_crash_between_the_renames_offers_both_newest_first() {
+        let base = temp_dir("hot-crash-both");
+        let (hot, rec) = (base.join("hot"), base.join("recovery"));
+        let root = PathBuf::from("/tmp/project");
+        let a = root.join("a.txt");
+        let key = root_key(&root);
+        let first = hot_snap(&root, vec![snap_buffer(1, Some(&a), "a.txt", "first"), snap_buffer(2, None, "notes", "old note")]);
+        write_hot_exit(&hot, &rec, &first, DEAD, 100).unwrap();
+        let old = hot.join(format!("{key}.old-{}", DEAD - 1));
+        std::fs::rename(hot.join(&key), &old).unwrap();
+        let staging = hot.join(format!(".{key}-{}.tmp", DEAD - 1));
+        let second = hot_snap(&root, vec![snap_buffer(1, Some(&a), "a.txt", "second")]);
+        write_dump_to(&staging, &second, DEAD - 1, 200, true).unwrap();
+        let found = take_hot_exit(&hot, &root).unwrap();
+        assert_eq!(found.time, 200);
+        assert_eq!(found.dirs, vec![staging, old]);
+        let texts: Vec<(Option<PathBuf>, String)> =
+            found.entries.iter().map(|e| (e.path.clone(), std::fs::read_to_string(&e.text_file).unwrap())).collect();
+        assert_eq!(texts, vec![(Some(a), "second".to_string()), (None, "old note".to_string())]);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_live_writers_staging_is_not_offered() {
+        let base = temp_dir("hot-live-staging");
+        let (hot, rec) = (base.join("hot"), base.join("recovery"));
+        let root = PathBuf::from("/tmp/project");
+        crashed_hot_exit(&hot, &rec, &root, &format!(".{}-{}.tmp", root_key(&root), std::process::id()));
+        assert!(take_hot_exit(&hot, &root).is_none());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_leftover_old_copy_is_demoted_on_the_next_write() {
+        let base = temp_dir("hot-old-demote");
+        let (hot, rec) = (base.join("hot"), base.join("recovery"));
+        let root = PathBuf::from("/tmp/project");
+        let key = root_key(&root);
+        let one = |text: &str| hot_snap(&root, vec![snap_buffer(1, None, "notes", text)]);
+        write_hot_exit(&hot, &rec, &one("older"), DEAD, 100).unwrap();
+        std::fs::rename(hot.join(&key), hot.join(format!("{key}.old-{DEAD}"))).unwrap();
+        write_hot_exit(&hot, &rec, &one("newer"), DEAD - 2, 200).unwrap();
+        assert_eq!(dir_names(&hot), vec![key.clone()]);
+        write_hot_exit(&hot, &rec, &one("newest"), DEAD - 1, 300).unwrap();
+        assert_eq!(dir_names(&hot), vec![key]);
+        assert!(rec.join(format!("{DEAD}-100")).is_dir());
+        assert!(rec.join(format!("{}-200", DEAD - 2)).is_dir());
         let _ = std::fs::remove_dir_all(&base);
     }
 

@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A power loss while quitting no longer loses the hot-exit dump: the new dump is published before the old one is moved away, and a cut-off write is offered at the next start (yman 565).
 - A completion snippet over 64 KiB is inserted as plain text, so a hostile language server cannot freeze the editor with one (yman 555).
 - Send HTTP Request at Caret passes curl `-g` and `--proto =http,https`: only `http` and `https` URLs are sent, and `[]` and `{}` in a URL are no longer expanded by curl (yman 557).
 - A paste while a menu or the menu bar is open no longer types into the editor behind it (yman 520).
