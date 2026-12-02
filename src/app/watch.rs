@@ -118,6 +118,9 @@ impl App {
 /// write under the target's own name, never the link's, so such a tab would miss its change.
 fn linked_tabs(buffers: &[crate::editor::buffer::Buffer], changed: &[PathBuf]) -> Vec<PathBuf> {
     let mut out = Vec::new();
+    if changed.is_empty() {
+        return out;
+    }
     for p in buffers.iter().filter_map(|b| b.path.as_ref()) {
         let is_link = p.symlink_metadata().is_ok_and(|m| m.file_type().is_symlink());
         if !is_link || changed.contains(p) || out.contains(p) {

@@ -3050,12 +3050,12 @@ pub(crate) mod tests {
     }
 
     /// `link.txt` in the root pointing at `target` (holding `A`), opened as a tab through the link, then
-    /// `target` rewritten to `B` with an mtime 5 s later. Returns the link path.
+    /// `target` rewritten to `B` with an mtime 5 s later. `relative` links by file name (target in the root). Returns the link path.
     #[cfg(unix)]
-    fn open_link_then_rewrite_target(app: &mut App, target: &std::path::Path) -> PathBuf {
+    fn open_link_then_rewrite_target(app: &mut App, target: &std::path::Path, relative: bool) -> PathBuf {
         std::fs::write(target, "A\n").unwrap();
         let link = app.workspace.root.join("link.txt");
-        std::os::unix::fs::symlink(target, &link).unwrap();
+        std::os::unix::fs::symlink(if relative { std::path::Path::new(target.file_name().unwrap()) } else { target }, &link).unwrap();
         let g = app.workspace.generation;
         app.handle_msg(AppMsg::FileLoaded {
             generation: g,
@@ -3076,7 +3076,7 @@ pub(crate) mod tests {
         use crate::files::watch::Changes;
         let (mut app, dir) = test_app("symlink-tab-reload");
         let target = app.workspace.root.join("t.txt");
-        let link = open_link_then_rewrite_target(&mut app, &target);
+        let link = open_link_then_rewrite_target(&mut app, &target, false);
         app.fs_changed(Changes { paths: vec![target], ..Default::default() });
         handle_next(&mut app, |m| matches!(m, AppMsg::DiskText { .. })).await;
         assert_eq!(app.editor.buffers[0].text(), "B\n");
@@ -3086,11 +3086,25 @@ pub(crate) mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn symlink_tab_reloads_through_a_relative_link() {
+        use crate::files::watch::Changes;
+        let (mut app, dir) = test_app("symlink-tab-relative");
+        let target = app.workspace.root.join("t.txt");
+        let link = open_link_then_rewrite_target(&mut app, &target, true);
+        assert_eq!(std::fs::read_link(&link).unwrap(), std::path::Path::new("t.txt"));
+        app.fs_changed(Changes { paths: vec![target], ..Default::default() });
+        handle_next(&mut app, |m| matches!(m, AppMsg::DiskText { .. })).await;
+        assert_eq!(app.editor.buffers[0].text(), "B\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn symlink_tab_with_edits_asks_when_its_target_in_the_root_changes() {
         use crate::files::watch::Changes;
         let (mut app, dir) = test_app("symlink-tab-ask");
         let target = app.workspace.root.join("t.txt");
-        open_link_then_rewrite_target(&mut app, &target);
+        open_link_then_rewrite_target(&mut app, &target, false);
         type_text(&mut app, "1");
         app.fs_changed(Changes { paths: vec![target], ..Default::default() });
         let d = app.dialog.take().expect("a changed target asks");
@@ -3106,7 +3120,7 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&outside);
         std::fs::create_dir_all(&outside).unwrap();
         let target = outside.join("t.txt");
-        open_link_then_rewrite_target(&mut app, &target);
+        open_link_then_rewrite_target(&mut app, &target, false);
         type_text(&mut app, "1");
         app.perform(Action::Editor(EditorAction::Save));
         let d = app.dialog.take().expect("a save over a newer target asks");
