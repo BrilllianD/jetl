@@ -3475,6 +3475,37 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[tokio::test]
+    async fn replace_in_files_skips_a_read_only_tab() {
+        let (mut app, dir) = test_app("replace-read-only");
+        let root = app.workspace.root.clone();
+        let p1 = root.join("one.txt");
+        std::fs::write(&p1, "foo one\n").unwrap();
+        let p2 = load(&mut app, "two.txt", "foo two\n");
+        std::fs::write(&p2, "foo two\n").unwrap();
+        let i = app.editor.index_of(&p2).unwrap();
+        app.editor.buffers[i].read_only = true;
+        app.perform(Action::Find(FindAction::ReplaceInFiles));
+        for c in "foo".chars() {
+            app.handle_key(KeyEvent::new(KeyCode::Char(c), crossterm::event::KeyModifiers::NONE));
+        }
+        run_find(&mut app);
+        assert_eq!(app.find.hit_count(), 2);
+        app.find.replace.set_text("bar");
+        app.find.show_replace = true;
+        app.finish_dialog(DialogId::ReplaceInFiles, DialogResult::Button(0));
+        handle_next(&mut app, |m| matches!(m, AppMsg::ReplaceDone { .. })).await;
+        assert_eq!(std::fs::read_to_string(&p1).unwrap(), "bar one\n");
+        assert_eq!(app.editor.buffers[i].text(), "foo two\n", "untouched");
+        assert_eq!(std::fs::read_to_string(&p2).unwrap(), "foo two\n", "untouched on disk");
+        let has = |t: &str| app.notifications.iter().any(|n| n.text == t);
+        assert!(has("Replaced 1 match in 1 file"), "{:?}", app.notifications);
+        let want = format!("Replace in files: {}: open in a read-only tab; not replaced", p2.display());
+        assert!(has(&want), "{want}: {:?}", app.notifications);
+        assert!(!has("Replaced 2 matches in 2 files"), "{:?}", app.notifications);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Handle `TreeLoaded` messages until `done` holds.
     pub(crate) async fn tree_until(app: &mut App, done: impl Fn(&App) -> bool) {
         while !done(app) {

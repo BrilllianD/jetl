@@ -14,6 +14,10 @@ fn stale(path: &std::path::Path) -> String {
     format!("{}: changed since the search; search again", path.display())
 }
 
+fn read_only_tab(path: &std::path::Path) -> String {
+    format!("{}: open in a read-only tab; not replaced", path.display())
+}
+
 impl App {
     /// Alt+Enter in the Find window: show its search as a results tab in the editor.
     pub(super) fn find_open_in_tab(&mut self) {
@@ -64,6 +68,7 @@ impl App {
         let (mut files, mut matches, mut disk, mut errors) = (0usize, 0usize, Vec::new(), Vec::new());
         for (path, hits) in self.find.included_by_file() {
             match self.editor.index_of(&path) {
+                Some(i) if self.editor.buffers[i].read_only => errors.push(read_only_tab(&path)),
                 Some(i) => match self.editor.replace_hits(i, &hits, &re, &with, expand, preserve) {
                     Some(n) => {
                         files += usize::from(n > 0);
