@@ -215,7 +215,12 @@ mod tests {
     use super::*;
 
     fn tx(changes: Vec<Change>, before: Selections, after: Selections, kind: TxKind) -> Transaction {
-        Transaction { id: 0, changes, sel_before: before, sel_after: after, at: Instant::now(), kind, line_ending: None, folds: Vec::new() }
+        Transaction { id: 0, changes, sel_before: before, sel_after: after, at: t0(), kind, line_ending: None, folds: Vec::new() }
+    }
+
+    fn t0() -> Instant {
+        static T0: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+        *T0.get_or_init(Instant::now)
     }
 
     fn sels(ps: &[usize]) -> Selections {

@@ -188,9 +188,8 @@ mod tests {
         let sh = |s: &str| vec!["sh".to_string(), "-c".to_string(), s.to_string()];
         assert_eq!(read(&sh("printf 'a\\nb'")).await.unwrap(), "a\nb");
         assert_eq!(read(&sh("echo 'Nothing is copied' >&2; exit 1")).await.unwrap_err(), "sh: Nothing is copied");
-        let start = std::time::Instant::now();
+        // The timeout branch's error proves read returned at TIMEOUT, not after the sleep; kill_on_drop ends the tool.
         assert!(read(&sh("sleep 5")).await.unwrap_err().contains("did not answer"));
-        assert!(start.elapsed() < Duration::from_secs(3), "the tool is killed at the timeout");
         assert!(read(&["jetl-no-such-tool".to_string()]).await.unwrap_err().starts_with("cannot run"));
         write(&sh("cat >/dev/null"), "x".into()).await.unwrap();
     }

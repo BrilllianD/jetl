@@ -3472,9 +3472,10 @@ mod tests {
         ed.open_text(b.clone(), "b\n", false, &Theme::default());
         ed.buffers[0].insert("mine ", TxKind::Typing);
         ed.buffers[1].insert("mine ", TxKind::Typing);
-        std::thread::sleep(Duration::from_millis(20));
         std::fs::write(&a, "theirs a\n").unwrap();
         std::fs::write(&b, "theirs b\n").unwrap();
+        bump_mtime(&a);
+        bump_mtime(&b);
         let notes = with_cx(|cx| {
             assert!(!ed.save_all(cx));
             let dialogs: Vec<_> = cx.effects.iter().filter(|e| matches!(e, Effect::Dialog(_))).collect();
@@ -3566,8 +3567,8 @@ mod tests {
         ));
 
         // Changed on disk under unsaved edits: warn once, keep the disk text.
-        std::thread::sleep(Duration::from_millis(20));
         std::fs::write(&path, "theirs\n").unwrap();
+        bump_mtime(&path);
         cx.effects.clear();
         ed.buffers[0].insert("y", TxKind::Typing);
         ed.autosave(&mut cx);
@@ -3989,6 +3990,12 @@ mod tests {
         assert_eq!(ed.apply_clean_reloads(seq, read_clean(reads), &mut sink), 1);
         assert!(matches!(sink.as_slice(), [Capture { text: CaptureText::Rope(r), .. }] if r == "new\n"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Moves the file's mtime 5 s on, so a stamp comparison sees a change without a sleep.
+    fn bump_mtime(p: &Path) {
+        let at = crate::editor::buffer::file_mtime(p).unwrap() + std::time::Duration::from_secs(5);
+        std::fs::File::options().write(true).open(p).unwrap().set_modified(at).unwrap();
     }
 
     fn reload_dir(name: &str) -> PathBuf {

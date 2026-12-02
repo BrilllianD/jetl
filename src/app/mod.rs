@@ -2529,8 +2529,8 @@ pub(crate) mod tests {
         let d = app.dialog.take().expect("asks about unsaved changes");
         assert_eq!(d.id, DialogId::QuitDirty);
         // The file changed on disk meanwhile: the save waits for an answer.
-        std::thread::sleep(Duration::from_millis(20));
         std::fs::write(&a, "theirs\n").unwrap();
+        set_mtime(&a, crate::editor::buffer::file_mtime(&a).unwrap() + Duration::from_secs(5));
         app.finish_dialog(d.id, DialogResult::Button(0));
         assert!(!app.should_quit);
         let d = app.dialog.take().expect("overwrite or reload");
@@ -2853,9 +2853,10 @@ pub(crate) mod tests {
         let a = load(&mut app, "a.txt", "a\n");
         let b = load(&mut app, "b.txt", "b\n");
         type_text(&mut app, "mine ");
-        std::thread::sleep(Duration::from_millis(20));
         std::fs::write(&a, "theirs a\n").unwrap();
         std::fs::write(&b, "theirs b\n").unwrap();
+        set_mtime(&a, crate::editor::buffer::file_mtime(&a).unwrap() + Duration::from_secs(5));
+        set_mtime(&b, crate::editor::buffer::file_mtime(&b).unwrap() + Duration::from_secs(5));
         let changed = || Changes { paths: vec![a.clone(), b.clone()], ..Default::default() };
         app.handle_msg(AppMsg::FsChanged { generation: g, changes: changed() });
         // b.txt has unsaved edits: one question.
@@ -2973,8 +2974,8 @@ pub(crate) mod tests {
         let a = load(&mut app, "a.txt", "a\n");
         type_text(&mut app, "mine ");
         app.perform(Action::App(AppAction::Quit));
-        std::thread::sleep(Duration::from_millis(20));
         std::fs::write(&a, "theirs\n").unwrap();
+        set_mtime(&a, crate::editor::buffer::file_mtime(&a).unwrap() + Duration::from_secs(5));
         app.handle_msg(AppMsg::FsChanged { generation: g, changes: Changes { paths: vec![a], ..Default::default() } });
         assert_eq!(app.dialog.as_ref().map(|d| d.id.clone()), Some(DialogId::QuitDirty));
         assert!(app.notifications.iter().any(|n| n.text.contains("changed on disk")));
