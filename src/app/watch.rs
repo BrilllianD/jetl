@@ -62,7 +62,8 @@ impl App {
             self.run_configs_file_changed();
         }
         self.coverage_fs_changed(&changes.paths);
-        for path in changes.paths {
+        let linked = linked_tabs(&self.editor.buffers, &changes.paths);
+        for path in changes.paths.into_iter().chain(linked) {
             match self.editor.on_disk_change(&path) {
                 DiskChange::None => {}
                 DiskChange::Reload => self.read_changed(path),
@@ -111,4 +112,25 @@ impl App {
             self.history.capture(c);
         }
     }
+}
+
+/// Paths of open tabs that are symlinks resolving to one of the `changed` paths. The watcher reports a
+/// write under the target's own name, never the link's, so such a tab would miss its change.
+fn linked_tabs(buffers: &[crate::editor::buffer::Buffer], changed: &[PathBuf]) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for p in buffers.iter().filter_map(|b| b.path.as_ref()) {
+        let is_link = p.symlink_metadata().is_ok_and(|m| m.file_type().is_symlink());
+        if !is_link || changed.contains(p) || out.contains(p) {
+            continue;
+        }
+        let Ok(target) = std::fs::canonicalize(p) else { continue };
+        // The root may be given in a non-canonical form; the file-name filter keeps `canonicalize` off most paths.
+        let hit = changed
+            .iter()
+            .any(|c| *c == target || (c.file_name() == target.file_name() && std::fs::canonicalize(c).is_ok_and(|c| c == target)));
+        if hit {
+            out.push(p.clone());
+        }
+    }
+    out
 }

@@ -3049,6 +3049,73 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// `link.txt` in the root pointing at `target` (holding `A`), opened as a tab through the link, then
+    /// `target` rewritten to `B` with an mtime 5 s later. Returns the link path.
+    #[cfg(unix)]
+    fn open_link_then_rewrite_target(app: &mut App, target: &std::path::Path) -> PathBuf {
+        std::fs::write(target, "A\n").unwrap();
+        let link = app.workspace.root.join("link.txt");
+        std::os::unix::fs::symlink(target, &link).unwrap();
+        let g = app.workspace.generation;
+        app.handle_msg(AppMsg::FileLoaded {
+            generation: g,
+            path: link.clone(),
+            mtime: crate::editor::buffer::file_mtime(&link),
+            result: Ok(b"A\n".to_vec()),
+            focus: true,
+            view: None,
+        });
+        std::fs::write(target, "B\n").unwrap();
+        set_mtime(target, crate::editor::buffer::file_mtime(target).unwrap() + Duration::from_secs(5));
+        link
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn symlink_tab_reloads_when_its_target_in_the_root_changes() {
+        use crate::files::watch::Changes;
+        let (mut app, dir) = test_app("symlink-tab-reload");
+        let target = app.workspace.root.join("t.txt");
+        let link = open_link_then_rewrite_target(&mut app, &target);
+        app.fs_changed(Changes { paths: vec![target], ..Default::default() });
+        handle_next(&mut app, |m| matches!(m, AppMsg::DiskText { .. })).await;
+        assert_eq!(app.editor.buffers[0].text(), "B\n");
+        assert_eq!(app.editor.buffers[0].path.as_deref(), Some(link.as_path()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn symlink_tab_with_edits_asks_when_its_target_in_the_root_changes() {
+        use crate::files::watch::Changes;
+        let (mut app, dir) = test_app("symlink-tab-ask");
+        let target = app.workspace.root.join("t.txt");
+        open_link_then_rewrite_target(&mut app, &target);
+        type_text(&mut app, "1");
+        app.fs_changed(Changes { paths: vec![target], ..Default::default() });
+        let d = app.dialog.take().expect("a changed target asks");
+        assert_eq!(d.id, DialogId::OverwriteExternal(app.editor.buffers[0].id));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn symlink_tab_save_asks_when_its_target_outside_the_root_changes() {
+        let (mut app, dir) = test_app("symlink-tab-outside");
+        let outside = std::env::temp_dir().join(format!("jetl-test-symlink-outside-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&outside);
+        std::fs::create_dir_all(&outside).unwrap();
+        let target = outside.join("t.txt");
+        open_link_then_rewrite_target(&mut app, &target);
+        type_text(&mut app, "1");
+        app.perform(Action::Editor(EditorAction::Save));
+        let d = app.dialog.take().expect("a save over a newer target asks");
+        assert_eq!(d.id, DialogId::OverwriteExternal(app.editor.buffers[0].id));
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "B\n");
+        let _ = std::fs::remove_dir_all(&outside);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[tokio::test]
     async fn outside_change_never_replaces_an_open_dialog() {
         use crate::files::watch::Changes;
