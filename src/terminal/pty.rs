@@ -348,19 +348,18 @@ mod tests {
         assert!(holds(&out, "30 100"), "{}", String::from_utf8_lossy(&out));
 
         s.write(b"exit 3\n".to_vec());
-        let mut exit = None;
-        while exit.is_none() {
-            exit = pump(&s, &mut rx, &mut out, |_| false).await;
-        }
-        assert_eq!(exit.unwrap().exit_code(), 3);
+        let exit = pump(&s, &mut rx, &mut out, |_| false).await;
+        assert_eq!(exit.expect("an exit").exit_code(), 3);
     }
 
     /// The pid after `bg-` in `out`, skipping the echoed `bg-$!`.
     fn bg_pid(out: &[u8]) -> Option<u32> {
         let text = String::from_utf8_lossy(out);
         text.match_indices("bg-").find_map(|(i, _)| {
-            let digits: String = text[i + 3..].chars().take_while(|c| c.is_ascii_digit()).collect();
-            digits.parse().ok()
+            let rest = &text[i + 3..];
+            let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+            // A drain may end inside the pid: only a following line break completes it.
+            rest[digits.len()..].starts_with(['\r', '\n']).then(|| digits.parse().ok()).flatten()
         })
     }
 
@@ -378,6 +377,8 @@ mod tests {
         assert!(crate::util::process_gone(sleeper).await);
         // `kill` sets `closed` before the signal, so the waiter stores no exit.
         assert!(s.drain().exit.is_none());
+        // A second kill is a no-op.
         s.kill();
+        assert!(s.drain().exit.is_none());
     }
 }
