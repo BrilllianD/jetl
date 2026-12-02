@@ -271,6 +271,9 @@ pub fn curl_argv(req: &HttpRequest, body_file: Option<&Path>) -> Vec<String> {
         argv.push("--data-binary".into());
         argv.push(format!("@{}", p.display()));
     }
+    // `-g` keeps `[]{}` in the URL literal (no globbing, no fan-out); `--proto` limits the
+    // schemes curl accepts to http and https.
+    argv.extend(["-g", "--proto", "=http,https"].map(String::from));
     // `--url` keeps a URL that starts with `-` from being read as an option.
     argv.push("--url".into());
     argv.push(req.url.clone());
@@ -502,14 +505,19 @@ mod tests {
         let mut r = req("GET", "http://x/y");
         r.headers = vec![("A".into(), "1".into())];
         let want: Vec<String> =
-            ["curl", "-q", "-sS", "-i", "--max-time", "30", "-X", "GET", "-H", "@-", "--url", "http://x/y"].map(String::from).to_vec();
+            ["curl", "-q", "-sS", "-i", "--max-time", "30", "-X", "GET", "-H", "@-", "-g", "--proto", "=http,https", "--url", "http://x/y"]
+                .map(String::from)
+                .to_vec();
         assert_eq!(curl_argv(&r, None), want);
     }
 
     #[test]
     fn curl_argv_head_uses_the_head_flag() {
         let r = req("HEAD", "http://x/y");
-        let want: Vec<String> = ["curl", "-q", "-sS", "-i", "--max-time", "30", "--head", "--url", "http://x/y"].map(String::from).to_vec();
+        let want: Vec<String> =
+            ["curl", "-q", "-sS", "-i", "--max-time", "30", "--head", "-g", "--proto", "=http,https", "--url", "http://x/y"]
+                .map(String::from)
+                .to_vec();
         assert_eq!(curl_argv(&r, None), want);
     }
 
@@ -538,11 +546,38 @@ mod tests {
     #[test]
     fn curl_argv_with_body() {
         let r = req("POST", "http://x/y");
-        let want: Vec<String> =
-            ["curl", "-q", "-sS", "-i", "--max-time", "30", "-X", "POST", "--data-binary", "@/tmp/jetl-test.body", "--url", "http://x/y"]
-                .map(String::from)
-                .to_vec();
+        let want: Vec<String> = [
+            "curl",
+            "-q",
+            "-sS",
+            "-i",
+            "--max-time",
+            "30",
+            "-X",
+            "POST",
+            "--data-binary",
+            "@/tmp/jetl-test.body",
+            "-g",
+            "--proto",
+            "=http,https",
+            "--url",
+            "http://x/y",
+        ]
+        .map(String::from)
+        .to_vec();
         assert_eq!(curl_argv(&r, Some(Path::new("/tmp/jetl-test.body"))), want);
+    }
+
+    #[test]
+    fn curl_argv_turns_off_globbing_and_limits_schemes() {
+        let url = "http://h/?a[]=1&b={x,y}";
+        let got = curl_argv(&req("GET", url), None);
+        assert_eq!(got.last().map(String::as_str), Some(url));
+        let g = got.iter().position(|w| w == "-g").expect("-g missing");
+        let u = got.iter().position(|w| w == "--url").unwrap();
+        assert!(g < u, "-g must come before --url: {got:?}");
+        let p = got.iter().position(|w| w == "--proto").expect("--proto missing");
+        assert_eq!(got[p + 1], "=http,https");
     }
 
     #[test]
@@ -564,7 +599,9 @@ mod tests {
         assert!(got.iter().all(|w| !w.contains("s3cret")), "a header value is in the argv: {got:?}");
         assert!(got.iter().all(|w| !w.contains("Authorization")), "a header name is in the argv: {got:?}");
         let want: Vec<String> =
-            ["curl", "-q", "-sS", "-i", "--max-time", "30", "-X", "GET", "-H", "@-", "--url", "http://x/y"].map(String::from).to_vec();
+            ["curl", "-q", "-sS", "-i", "--max-time", "30", "-X", "GET", "-H", "@-", "-g", "--proto", "=http,https", "--url", "http://x/y"]
+                .map(String::from)
+                .to_vec();
         assert_eq!(got, want);
     }
 
