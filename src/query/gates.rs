@@ -4,12 +4,14 @@ use std::collections::VecDeque;
 use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::Mutex;
 use std::time::Instant;
 
 use serde::Deserialize;
 
 use crate::config::theme::error_summary;
 use crate::git::cli::{args, git_blocking};
+use crate::util::proc::{GroupGuard, kill_group};
 use crate::workspace::fnv1a64;
 
 pub const GATE_FILE: &str = ".jetl/gates.toml";
@@ -72,15 +74,40 @@ pub fn load(root: &Path) -> Result<Option<Vec<Gate>>, String> {
     Ok(Some(file.gate))
 }
 
-pub fn run(root: &Path) -> GateRun {
-    match load(root) {
-        Ok(None) => GateRun::NoFile,
-        Err(msg) => GateRun::BadFile(msg),
-        Ok(Some(gates)) => GateRun::Ran(run_gates(root, &gates)),
+#[derive(Debug, Default)]
+struct GroupState {
+    pid: Option<u32>,
+    closed: bool,
+}
+
+/// The process group of the gate running now; `close` kills it and refuses later gates.
+#[derive(Debug, Default)]
+pub struct GateGroup(Mutex<GroupState>);
+
+impl GateGroup {
+    /// Marks the group closed and SIGKILLs the running gate's process group, if any.
+    pub fn close(&self) {
+        let mut st = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        st.closed = true;
+        if let Some(pid) = st.pid.take() {
+            kill_group(pid);
+        }
+    }
+
+    fn set_pid(&self, pid: Option<u32>) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).pid = pid;
     }
 }
 
-pub fn run_gates(root: &Path, gates: &[Gate]) -> Vec<Outcome> {
+pub fn run(root: &Path, group: &GateGroup) -> GateRun {
+    match load(root) {
+        Ok(None) => GateRun::NoFile,
+        Err(msg) => GateRun::BadFile(msg),
+        Ok(Some(gates)) => GateRun::Ran(run_gates(root, &gates, group)),
+    }
+}
+
+pub fn run_gates(root: &Path, gates: &[Gate], group: &GateGroup) -> Vec<Outcome> {
     let mut failed = false;
     gates
         .iter()
@@ -88,7 +115,7 @@ pub fn run_gates(root: &Path, gates: &[Gate]) -> Vec<Outcome> {
             if failed {
                 return Outcome { name: g.name.clone(), status: Status::Skip, secs: None, output: String::new() };
             }
-            let (ok, secs, output) = run_one(root, g);
+            let (ok, secs, output) = run_one(root, g, group);
             failed = !ok;
             let status = if ok { Status::Pass } else { Status::Fail };
             Outcome { name: g.name.clone(), status, secs: Some(secs), output }
@@ -96,21 +123,44 @@ pub fn run_gates(root: &Path, gates: &[Gate]) -> Vec<Outcome> {
         .collect()
 }
 
-fn run_one(root: &Path, gate: &Gate) -> (bool, f64, String) {
+fn run_one(root: &Path, gate: &Gate, group: &GateGroup) -> (bool, f64, String) {
     let start = Instant::now();
     let go = || -> std::io::Result<(bool, String)> {
         let (mut reader, writer) = std::io::pipe()?;
         let mut cmd = Command::new("sh");
         cmd.arg("-c").arg(&gate.run).current_dir(root).stdin(Stdio::null()).stdout(writer.try_clone()?).stderr(writer);
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            // SAFETY: the closure only calls setsid, which is async-signal-safe; the gate leads its own
+            // session and process group, so its pid is its group id.
+            unsafe {
+                cmd.pre_exec(|| {
+                    libc::setsid();
+                    Ok(())
+                });
+            }
+        }
+        let mut st = group.0.lock().unwrap_or_else(|e| e.into_inner());
+        if st.closed {
+            return Ok((false, "gate not started: the daemon is shutting down".into()));
+        }
         let spawned = cmd.spawn();
         // The command holds the pipe writers; without the drop `read_to_end` never sees EOF.
         drop(cmd);
         let mut child = spawned?;
+        st.pid = Some(child.id());
+        drop(st);
+        let mut guard = GroupGuard::new(Some(child.id()));
         let mut buf = Vec::new();
         let read = reader.read_to_end(&mut buf);
         // Closed before `wait`: a child still writing gets SIGPIPE instead of blocking forever.
         drop(reader);
         let status = child.wait();
+        group.set_pid(None);
+        if status.is_ok() {
+            guard.disarm();
+        }
         read?;
         let status = status?;
         Ok((status.success(), String::from_utf8_lossy(&buf).into_owned()))
@@ -412,7 +462,7 @@ mod tests {
     fn load_missing_file_is_none() {
         let r = root("missing");
         assert_eq!(load(&r), Ok(None));
-        assert_eq!(run(&r), GateRun::NoFile);
+        assert_eq!(run(&r, &GateGroup::default()), GateRun::NoFile);
         let _ = std::fs::remove_dir_all(&r);
     }
 
@@ -421,7 +471,7 @@ mod tests {
         let r = root("bad");
         write(&r, "[[gate]]\nname = ");
         assert!(load(&r).is_err());
-        assert!(matches!(run(&r), GateRun::BadFile(_)));
+        assert!(matches!(run(&r, &GateGroup::default()), GateRun::BadFile(_)));
         let _ = std::fs::remove_dir_all(&r);
     }
 
@@ -439,7 +489,7 @@ mod tests {
     #[test]
     fn chain_stops_at_first_failure() {
         let r = root("chain");
-        let out = run_gates(&r, &[gate("a", "true"), gate("b", "false"), gate("c", "touch marker")]);
+        let out = run_gates(&r, &[gate("a", "true"), gate("b", "false"), gate("c", "touch marker")], &GateGroup::default());
         let st: Vec<Status> = out.iter().map(|o| o.status).collect();
         assert_eq!(st, [Status::Pass, Status::Fail, Status::Skip]);
         assert!(out[0].secs.is_some() && out[1].secs.is_some() && out[2].secs.is_none());
@@ -448,10 +498,35 @@ mod tests {
     }
 
     #[test]
+    fn closed_group_starts_no_gate() {
+        let r = root("closed");
+        let g = GateGroup::default();
+        g.close();
+        let out = run_gates(&r, &[gate("a", "touch marker"), gate("b", "true")], &g);
+        let st: Vec<Status> = out.iter().map(|o| o.status).collect();
+        assert_eq!(st, [Status::Fail, Status::Skip]);
+        assert_eq!(out[0].output, "gate not started: the daemon is shutting down");
+        assert!(!r.join("marker").exists());
+        let _ = std::fs::remove_dir_all(&r);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn gate_leads_its_own_group() {
+        let r = root("leader");
+        let out = run_gates(&r, &[gate("g", "cut -d' ' -f1,5 /proc/$$/stat")], &GateGroup::default());
+        assert_eq!(out[0].status, Status::Pass);
+        let words: Vec<&str> = out[0].output.split_whitespace().collect();
+        assert_eq!(words.len(), 2);
+        assert_eq!(words[0], words[1]);
+        let _ = std::fs::remove_dir_all(&r);
+    }
+
+    #[test]
     fn gate_runs_in_root_and_combines_output() {
         let r = root("combine");
         std::fs::write(r.join("here"), "").unwrap();
-        let out = run_gates(&r, &[gate("g", "echo out; echo err >&2; test -f here")]);
+        let out = run_gates(&r, &[gate("g", "echo out; echo err >&2; test -f here")], &GateGroup::default());
         assert_eq!(out[0].status, Status::Pass);
         assert!(out[0].output.contains("out") && out[0].output.contains("err"));
         let _ = std::fs::remove_dir_all(&r);
@@ -460,7 +535,7 @@ mod tests {
     #[test]
     fn failing_output_keeps_last_80_lines() {
         let r = root("tail");
-        let out = run_gates(&r, &[gate("g", "seq 1 100; exit 1")]);
+        let out = run_gates(&r, &[gate("g", "seq 1 100; exit 1")], &GateGroup::default());
         let text = render("# gates", &GateRun::Ran(out), false);
         assert!(text.contains("## g\n21\n"));
         assert!(text.contains("100\n"));

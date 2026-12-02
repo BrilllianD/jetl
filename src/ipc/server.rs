@@ -16,7 +16,7 @@ use tokio::sync::Notify;
 use super::{Ask, Hello, PROTOCOL, build_id, ensure_dir, read_frame, runtime_dir, socket_path, write_frame};
 use crate::event::AppMsg;
 use crate::query::cli::{Io, Settings, answer_lines, resolve_root, route};
-use crate::query::gates::{self, GateCache, GateRun};
+use crate::query::gates::{self, GateCache, GateGroup, GateRun};
 use crate::query::live::LiveSource;
 use crate::query::{Source, section};
 use crate::symbols::index::FileSymbols;
@@ -124,6 +124,7 @@ pub async fn serve_with(opts: ServeOpts) -> i32 {
     let gates = Arc::new(GateSlot {
         state: Mutex::new(GateState { running: false, runs: 0, last: None, cache: GateCache::new() }),
         done: Condvar::new(),
+        group: GateGroup::default(),
     });
     let root = Arc::new(opts.root.clone());
     let idle = tokio::time::sleep(opts.idle);
@@ -173,6 +174,8 @@ pub async fn serve_with(opts: ServeOpts) -> i32 {
     }
 
     drop(listener);
+    // The running gate's group dies with the daemon, and no later gate of its chain starts.
+    gates.group.close();
     // A start still walking a big tree cannot be cancelled; wait a second at most, `main` then
     // leaves through `std::process::exit` and the OS drops the watch.
     if let Ok(started) = tokio::time::timeout(Duration::from_secs(1), watcher).await {
@@ -210,6 +213,7 @@ struct GateState {
 struct GateSlot {
     state: Mutex<GateState>,
     done: Condvar,
+    group: GateGroup,
 }
 
 /// Publishes the run's result and wakes the waiters, also when the run panicked (result `None`).
@@ -247,7 +251,7 @@ impl GateSlot {
         let answer = match hit {
             Some(run) => (run, true),
             None => {
-                let run = gates::run(root);
+                let run = gates::run(root, &self.group);
                 if let Some(k) = before
                     && run.passed()
                     && gates::tree_key(root) == Some(k)
@@ -740,6 +744,34 @@ pub(crate) mod tests {
             assert_eq!(code, 0);
             assert!(!sock.exists());
         }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn shutdown_kills_the_running_gate_group() {
+        let root = tmp("killgrp");
+        let rt = root.join("rt");
+        gate_file(&root, &[("long", "sleep 30 & echo $! > sleep.pid; wait"), ("next", "touch next-ran")]);
+        let (handle, sock) = start(opts(&root, &rt, "b")).await;
+        let ask = gates_ask(sock.clone());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let pid = loop {
+            if let Some(pid) = std::fs::read_to_string(root.join("sleep.pid")).ok().and_then(|t| t.trim().parse::<u32>().ok()) {
+                break pid;
+            }
+            assert!(Instant::now() < deadline, "sleep.pid never appeared");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        };
+        let probe = sock.clone();
+        let bad = Hello { hello: PROTOCOL, build: "other".into() };
+        tokio::task::spawn_blocking(move || exchange(&probe, bad, &[])).await.unwrap();
+        let code = tokio::time::timeout(Duration::from_secs(5), handle).await.unwrap().unwrap();
+        assert_eq!(code, 0);
+        assert!(crate::util::process_gone(pid).await, "sleep {pid} lives on");
+        let reply = tokio::time::timeout(Duration::from_secs(10), ask).await.unwrap().unwrap();
+        assert!(reply.out.contains("long fail"), "{}", reply.out);
+        assert!(!root.join("next-ran").exists());
         let _ = std::fs::remove_dir_all(&root);
     }
 }

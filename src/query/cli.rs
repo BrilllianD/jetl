@@ -240,7 +240,7 @@ struct HeadlessIo<'a> {
 
 impl Io for HeadlessIo<'_> {
     fn gates(&mut self) -> Result<(GateRun, bool), String> {
-        Ok((gates::run(self.root), false))
+        Ok((gates::run(self.root, &gates::GateGroup::default()), false))
     }
 
     fn root(&self) -> &Path {

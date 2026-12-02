@@ -148,7 +148,7 @@ An outline over its cap is reduced by depth instead of cut: the deepest level wh
 
 ## Gates
 
-`jetl --query gates` runs the repo's gate chain and answers with the verdict. The chain is `.jetl/gates.toml`, a list of `[[gate]]` tables with `name` and `run`. Gates run in file order, each as `sh -c RUN` in the root, stdout and stderr combined. The chain stops at the first failure; the gates after it are `skip`. This repo's file:
+`jetl --query gates` runs the repo's gate chain and answers with the verdict. The chain is `.jetl/gates.toml`, a list of `[[gate]]` tables with `name` and `run`. Gates run in file order, each as `sh -c RUN` in the root, stdout and stderr combined. Each gate runs in a session and process group of its own, and a daemon that exits kills the running gate's group; the gates after it are not started. The chain stops at the first failure; the gates after it are `skip`. This repo's file:
 
 ```toml
 # Gate chain for `jetl --query gates` (docs/AGENT_QUERY.md); runs in order, stops at the first failure.
