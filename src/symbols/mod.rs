@@ -477,14 +477,59 @@ mod tests {
         }
     }
 
+    #[cfg_attr(
+        not(any(
+            feature = "lang-rust",
+            feature = "lang-python",
+            feature = "lang-c",
+            feature = "lang-cpp",
+            feature = "lang-go",
+            feature = "lang-csharp",
+            feature = "lang-php",
+            feature = "lang-ruby",
+            feature = "lang-kotlin",
+            feature = "lang-swift"
+        )),
+        allow(dead_code)
+    )]
     type RefRow = (String, &'static str, usize, usize, Option<usize>);
 
+    #[cfg_attr(
+        not(any(
+            feature = "lang-rust",
+            feature = "lang-python",
+            feature = "lang-c",
+            feature = "lang-cpp",
+            feature = "lang-go",
+            feature = "lang-csharp",
+            feature = "lang-php",
+            feature = "lang-ruby",
+            feature = "lang-kotlin",
+            feature = "lang-swift"
+        )),
+        allow(dead_code)
+    )]
     fn refs(file: &str, src: &str) -> Option<(Vec<Symbol>, Vec<RefRow>)> {
         let def = crate::editor::syntax::detect(std::path::Path::new(file))?;
         let (syms, refs) = extract_text_all(def, &mut tree_sitter::Parser::new(), src);
         Some((syms, refs.into_iter().map(|r| (r.name.to_string(), r.kind, r.line, r.col, r.enclosing)).collect()))
     }
 
+    #[cfg_attr(
+        not(any(
+            feature = "lang-rust",
+            feature = "lang-python",
+            feature = "lang-c",
+            feature = "lang-cpp",
+            feature = "lang-go",
+            feature = "lang-csharp",
+            feature = "lang-php",
+            feature = "lang-ruby",
+            feature = "lang-kotlin",
+            feature = "lang-swift"
+        )),
+        allow(dead_code)
+    )]
     fn row(n: &str, k: &'static str, l: usize, c: usize, e: Option<usize>) -> RefRow {
         (n.to_string(), k, l, c, e)
     }

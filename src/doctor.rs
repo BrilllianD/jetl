@@ -365,14 +365,17 @@ mod tests {
         assert!(!r.checks.iter().any(|c| c.group == Group::Lsp && c.name == "clangd"));
     }
 
-    #[cfg(feature = "lang-go")]
     #[test]
-    fn formatters_sorted_and_none() {
+    fn formatters_none() {
         let r = run(&Config::default(), &[]);
         let fm: Vec<_> = r.checks.iter().filter(|c| c.group == Group::Formatter).collect();
         assert_eq!(fm.len(), 1);
         assert_eq!((fm[0].name.as_str(), fm[0].status), ("none", Status::Off));
+    }
 
+    #[cfg(feature = "lang-go")]
+    #[test]
+    fn formatters_sorted() {
         let r = run(&cfg("[format]\nrust = [\"rustfmt\"]\ngo = [\"gofmt\"]\n"), &["gofmt"]);
         let fm: Vec<_> = r.checks.iter().filter(|c| c.group == Group::Formatter).collect();
         assert_eq!(fm.len(), 2);
