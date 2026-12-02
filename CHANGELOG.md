@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A completion snippet over 64 KiB is inserted as plain text, so a hostile language server cannot freeze the editor with one (yman 555).
 - A paste while a menu or the menu bar is open no longer types into the editor behind it (yman 520).
 - SCIP Find Usages over a large index builds its rows off the event loop, so the editor no longer stalls while preview lines are read; SCIP Go to Definition reads each file once and is faster (yman 521).
 - A kept tab whose file is not valid UTF-8 now takes the branch's text after a branch swap, shown with replacement characters (yman 520).

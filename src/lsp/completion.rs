@@ -302,6 +302,9 @@ pub fn parse_snippet_with(s: &str, vars: &dyn Fn(&str) -> Option<String>, indent
 /// Placeholder bodies (`${n:`, `${name:`) open at once; a `${` beyond this is literal text.
 const SNIPPET_DEPTH: usize = 64;
 
+/// A snippet body longer than this many bytes is inserted as plain text, unparsed.
+const SNIPPET_MAX_BYTES: usize = 64 * 1024;
+
 struct Snippet<'a> {
     c: Vec<char>,
     i: usize,
@@ -835,9 +838,13 @@ pub struct Accept {
 /// A snippet body as the text to insert: (text with the buffer's line
 /// breaks, the caret offset in chars at `$0`, the tabstops relative to the
 /// text's start, an implicit `$0` at the end when it has none). `vars` and
-/// `indent` as in [`parse_snippet_with`].
+/// `indent` as in [`parse_snippet_with`]. A body over [`SNIPPET_MAX_BYTES`]
+/// is inserted as its own text: not parsed, not re-indented, no variables
+/// filled, its only tabstop the implicit `$0` at the end.
 pub fn snippet_text(body: &str, vars: &dyn Fn(&str) -> Option<String>, indent: &str, crlf: bool) -> (String, usize, Vec<Tabstop>) {
-    let (t, mut stops) = parse_snippet_with(&body.replace("\r\n", "\n"), vars, indent);
+    let capped = body.len() > SNIPPET_MAX_BYTES;
+    let body = body.replace("\r\n", "\n");
+    let (t, mut stops) = if capped { (body, Vec::new()) } else { parse_snippet_with(&body, vars, indent) };
     if !stops.iter().any(|s| s.n == 0) {
         let len = t.chars().count();
         stops.push(Tabstop { n: 0, range: len..len, parent: None });
@@ -1099,6 +1106,35 @@ mod tests {
             let (t, stops) = parse_snippet(&s);
             assert_eq!(t, s);
             assert!(stops.is_empty());
+            assert!(start.elapsed() < std::time::Duration::from_secs(1), "{:?}", start.elapsed());
+        }
+    }
+
+    #[test]
+    fn snippet_text_over_the_cap_is_plain_text() {
+        let no = |_: &str| None;
+        let s = "${1:x}".to_string() + &"a".repeat(SNIPPET_MAX_BYTES);
+        let (t, at, stops) = snippet_text(&s, &no, "", false);
+        let len = s.chars().count();
+        assert_eq!(t, s);
+        assert_eq!(at, len);
+        assert_eq!(stops, vec![Tabstop { n: 0, range: len..len, parent: None }]);
+        let s = "${1:x}".to_string() + &"a".repeat(SNIPPET_MAX_BYTES - 6);
+        let (t, _, stops) = snippet_text(&s, &no, "", false);
+        assert!(t.starts_with('x'));
+        assert!(stops.iter().any(|s| s.n == 1));
+        let s = "a\r\n".repeat(SNIPPET_MAX_BYTES);
+        let (t, _, _) = snippet_text(&s, &no, "", true);
+        assert_eq!(t, s);
+    }
+
+    // yman 555: a body over SNIPPET_MAX_BYTES is never parsed, so these shapes stay cheap.
+    #[test]
+    fn snippet_text_hostile_shapes_are_capped() {
+        for s in ["${1|".repeat(100_000), "${a/".repeat(100_000), "${1:".repeat(100_000) + &"}".repeat(63)] {
+            let start = std::time::Instant::now();
+            let (t, _, _) = snippet_text(&s, &|_| None, "", false);
+            assert_eq!(t, s);
             assert!(start.elapsed() < std::time::Duration::from_secs(1), "{:?}", start.elapsed());
         }
     }
