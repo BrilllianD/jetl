@@ -97,6 +97,7 @@ libc = "0.2"
 
 [dev-dependencies]
 insta = "1.43"
+tokio = { version = "1.53", features = ["test-util"] }
 
 [features]
 default = ["lang-rust", "lang-js", "lang-ts", "lang-python", "lang-json", "lang-toml", "lang-bash", "lang-md", "lang-csharp", "lang-yaml", "lang-html", "lang-css", "lang-scss", "lang-xml", "lang-go", "lang-c", "lang-cpp", "lang-java", "lang-php", "lang-lua", "lang-dockerfile", "lang-make", "lang-ini", "lang-cmake", "lang-diff", "lang-properties", "lang-requirements", "lang-nginx", "lang-gitcommit", "lang-sql", "lang-ruby", "lang-kotlin", "lang-swift", "lang-zig", "lang-hcl", "lang-nix", "lang-proto", "lang-graphql", "structural"]

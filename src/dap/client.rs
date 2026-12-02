@@ -32,6 +32,10 @@ use crate::util::proc::kill_group;
 const TICK: Duration = Duration::from_millis(250);
 /// How long frames are awaited after the adapter exited, when something outside its group holds its stdout open.
 const CHILD_DRAIN: Duration = Duration::from_millis(500);
+/// The tokio clock, so a paused test runtime drives the machine's deadlines.
+fn now() -> Instant {
+    tokio::time::Instant::now().into_std()
+}
 /// The most [`DapClient::shutdown`] waits: both stop stages, each up to a `TICK` late, and a margin.
 pub const SHUTDOWN_LIMIT: Duration = Duration::from_secs(STOP_STAGE.as_secs() * 2 + 2);
 /// Why a session ended when its driver panicked; the hook has written the panic to the log.
@@ -373,7 +377,7 @@ impl<F: Fn(DapMsg)> Driver<F> {
         if let Input::Incoming(msg) = &input {
             log_incoming(self.id, msg);
         }
-        let actions = self.session.on_input(input, Instant::now());
+        let actions = self.session.on_input(input, now());
         self.apply(actions)
     }
 
@@ -424,7 +428,7 @@ async fn drive<F: Fn(DapMsg)>(spec: SessionSpec, conn: Conn, mut cmds: Unbounded
     let reader = spawn_reader(reader, in_tx);
     let writer = spawn_writer(writer, out_rx);
     let (generation, id) = (spec.generation, spec.id);
-    let session = Session::new(spec, Instant::now());
+    let session = Session::new(spec, now());
     let mut d = Driver { session, out, group, emit, generation, id };
     let first = d.session.start();
     d.apply(first);
@@ -451,11 +455,11 @@ async fn drive<F: Fn(DapMsg)>(spec: SessionSpec, conn: Conn, mut cmds: Unbounded
                 // Its frames may still be in the pipe, so this is not EOF yet. What it left running goes with its
                 // group, which closes the stdout those hold, and the reader gets to the real end.
                 d.group.kill();
-                drain = Some(Instant::now() + CHILD_DRAIN);
+                drain = Some(now() + CHILD_DRAIN);
                 false
             }
             _ = tick.tick() => {
-                let due = drain.is_some_and(|at| Instant::now() >= at);
+                let due = drain.is_some_and(|at| now() >= at);
                 cmds.is_closed() || d.feed(if due { Input::Eof } else { Input::Tick })
             }
         };
@@ -1126,10 +1130,10 @@ mod tests {
         assert_eq!(rest(&mut rx).await.last(), Some(&DapBody::Ended { reason: String::new() }));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn shutdown_against_a_silent_adapter_resolves_within_its_bound() {
         let (client, mut adapter, mut rx) = running(Order::InitializedFirst, caps()).await;
-        let started = std::time::Instant::now();
+        let started = tokio::time::Instant::now();
         let stop = tokio::spawn(client.shutdown());
         adapter.recv("terminate").await;
         adapter.recv("disconnect").await;
@@ -1141,10 +1145,10 @@ mod tests {
         assert_eq!(rest(&mut rx).await.last(), Some(&DapBody::Ended { reason: String::new() }));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn shutdown_with_a_cooperating_adapter_is_quick() {
         let (client, mut adapter, mut rx) = running(Order::LaunchDeferred, caps()).await;
-        let started = std::time::Instant::now();
+        let started = tokio::time::Instant::now();
         let stop = tokio::spawn(client.shutdown());
         let terminate = adapter.recv("terminate").await;
         adapter.respond(&terminate, Value::Null);
@@ -1156,7 +1160,7 @@ mod tests {
         assert_eq!(rest(&mut rx).await.last(), Some(&DapBody::Ended { reason: String::new() }));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn shutdown_after_the_end_resolves_at_once() {
         let (client, adapter, mut rx) = running(Order::LaunchDeferred, caps()).await;
         adapter.close();
@@ -1189,7 +1193,7 @@ mod tests {
         adapter.closed().await;
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_panic_in_the_driver_reports_the_end() {
         let (conn, mut adapter) = fake::connect(caps(), Order::LaunchDeferred);
         let (emit, mut rx) = panics_on_output();

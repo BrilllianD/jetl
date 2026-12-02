@@ -3978,12 +3978,13 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn a_second_stop_skips_a_stage() {
         let (mut app, dir, _fakes, mut fake) = live("debug-stop-twice", Order::LaunchEarly).await;
-        app.perform(Action::Debug(crate::actions::DebugAction::Stop));
-        fake.recv("terminate").await;
         let began = Instant::now();
         app.perform(Action::Debug(crate::actions::DebugAction::Stop));
+        fake.recv("terminate").await;
+        app.perform(Action::Debug(crate::actions::DebugAction::Stop));
         fake.recv("disconnect").await;
-        assert!(began.elapsed() < STOP_STAGE / 2, "disconnect took {:?}", began.elapsed());
+        // Ignoring the second press would leave the terminate stage to run out, STOP_STAGE after the first press at the earliest.
+        assert!(began.elapsed() < STOP_STAGE, "disconnect took {:?}", began.elapsed());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -8847,6 +8848,7 @@ pub(crate) mod tests {
     }
 
     /// The commands of the requests the client sends within a moment.
+    /// Only for absence: a request later than the window is missed, so a caller that expects requests waits for each with `FakeAdapter::recv`.
     async fn sent_since(fake: &mut FakeAdapter) -> Vec<String> {
         let mut out = Vec::new();
         while let Ok(m) = tokio::time::timeout(std::time::Duration::from_millis(150), fake.next()).await {
@@ -11828,8 +11830,9 @@ pub(crate) mod tests {
         app.layout.hide(ToolWindowId::Debug);
         app.debug_sync_vars();
         app.debug_sync_vars();
-        let seen = sent_since(&mut fake).await;
-        assert_eq!(seen.iter().filter(|c| *c == "evaluate").count(), 16, "{seen:?}");
+        for _ in 0..16 {
+            fake.recv("evaluate").await;
+        }
         app.debug_sync_vars();
         let seen = sent_since(&mut fake).await;
         assert!(!seen.iter().any(|c| c == "evaluate"), "no more in this seq: {seen:?}");
