@@ -66,20 +66,22 @@ pub enum AppMsg {
         result: anyhow::Result<Vec<crate::worktree::Worktree>>,
     },
     /// A saved session and its files (`files[i]` belongs to
-    /// `session.files[i]`), tagged with the workspace generation.
+    /// `session.files[i]`), tagged with the workspace generation. Each carries the mtime taken
+    /// before its read, like `FileLoaded.mtime`.
     SessionLoaded {
         generation: u64,
         session: Box<crate::workspace::Session>,
-        files: Vec<std::io::Result<Vec<u8>>>,
+        files: Vec<crate::workspace::ReadFile>,
     },
     /// The files of a branch's editor set (`files[i]` belongs to
     /// `set.files[i]`), read for branch swap `seq` (`App::sync_branch_set`),
-    /// tagged with the workspace generation.
+    /// tagged with the workspace generation. Each file carries the mtime taken before its read,
+    /// like `FileLoaded.mtime`.
     BranchSetLoaded {
         generation: u64,
         seq: u64,
         set: crate::workspace::BranchSet,
-        files: Vec<std::io::Result<Vec<u8>>>,
+        files: Vec<crate::workspace::ReadFile>,
     },
     /// Config files changed (`config::watch::ConfigWatcher`): which kinds,
     /// sorted. No generation: not tied to the root, and the reload reads

@@ -258,6 +258,29 @@ pub(crate) struct SessionSave {
     warned: bool,
 }
 
+/// A file read for a session restore or a branch swap, with the mtime taken just before the read.
+#[derive(Debug)]
+pub struct ReadFile {
+    /// `file_mtime` before the read, so a write that lands later stays visible to `changed_on_disk`.
+    /// `None`: the file could not be stamped.
+    pub mtime: Option<std::time::SystemTime>,
+    pub bytes: std::io::Result<Vec<u8>>,
+}
+
+impl ReadFile {
+    /// Stamp `path`, then read it.
+    pub fn read(path: &Path) -> Self {
+        let mtime = crate::editor::buffer::file_mtime(path);
+        Self { mtime, bytes: std::fs::read(path) }
+    }
+}
+
+/// Test helper: files without a stamp.
+#[cfg(test)]
+pub(crate) fn unstamped(files: Vec<std::io::Result<Vec<u8>>>) -> Vec<ReadFile> {
+    files.into_iter().map(|bytes| ReadFile { mtime: None, bytes }).collect()
+}
+
 /// The branch swap in flight (`App::sync_branch_set`).
 #[derive(Debug, Default)]
 pub(crate) struct BranchSwap {
@@ -1245,7 +1268,7 @@ impl App {
             if let Some((current, local)) = names {
                 session.follow_branch(current, local.as_deref());
             }
-            let files = session.files.iter().map(|f| std::fs::read(&f.path)).collect();
+            let files = session.files.iter().map(|f| ReadFile::read(&f.path)).collect();
             let _ = tx.send(AppMsg::SessionLoaded { generation, session: Box::new(session), files });
             if let Some((level, text)) = notice {
                 let _ = tx.send(AppMsg::Notify(level, text));
@@ -1289,7 +1312,7 @@ impl App {
         self.branch_swap.pending = Some((seq, incoming.clone()));
         let (generation, tx) = (self.workspace.generation, self.bus_tx.clone());
         tokio::task::spawn_blocking(move || {
-            let files = incoming.files.iter().map(|f| std::fs::read(&f.path)).collect();
+            let files = incoming.files.iter().map(|f| ReadFile::read(&f.path)).collect();
             let _ = tx.send(AppMsg::BranchSetLoaded { generation, seq, set: incoming, files });
         });
         self.dirty_frame = true;
@@ -1298,7 +1321,7 @@ impl App {
     /// The files of a branch swap's set arrived: open them unless the root
     /// changed or a later swap superseded this one. Clean tabs the set also
     /// lists take its disk text and bookmarks.
-    pub(crate) fn branch_set_loaded(&mut self, generation: u64, seq: u64, set: BranchSet, files: Vec<std::io::Result<Vec<u8>>>) {
+    pub(crate) fn branch_set_loaded(&mut self, generation: u64, seq: u64, set: BranchSet, files: Vec<ReadFile>) {
         if generation != self.workspace.generation || self.branch_swap.pending.as_ref().map(|(s, _)| *s) != Some(seq) {
             tracing::debug!("dropping a superseded branch set");
             return;
@@ -1322,7 +1345,7 @@ impl App {
     /// the active tab. Open tabs stay; with `take_kept`, clean ones first
     /// take the set's disk text and bookmark state (dirty ones keep theirs).
     /// Missing and unreadable files are skipped.
-    pub(crate) fn open_editor_set(&mut self, set: &BranchSet, files: Vec<std::io::Result<Vec<u8>>>, take_kept: bool) {
+    pub(crate) fn open_editor_set(&mut self, set: &BranchSet, files: Vec<ReadFile>, take_kept: bool) {
         let default = self.editor.default_group().to_string();
         if take_kept {
             let kept: Vec<(usize, usize)> = set
@@ -1340,8 +1363,12 @@ impl App {
             // are editor-global, so one still held would block another's.
             for &(k, i) in &kept {
                 let f = &set.files[k];
-                if let Some(Ok(bytes)) = files.get(k) {
-                    self.editor.reload_clean_bytes(&f.path, bytes.clone(), &mut sink);
+                if let Some(ReadFile { mtime, bytes: Ok(bytes) }) = files.get(k) {
+                    let reloaded = self.editor.reload_clean_bytes(&f.path, bytes.clone(), &mut sink);
+                    if reloaded && mtime.is_some() {
+                        // The stamp of the read, not of the file now (see `file_loaded`).
+                        self.editor.buffers[i].disk_mtime = *mtime;
+                    }
                 }
                 self.editor.buffers[i].set_bookmarks(&f.bookmarks);
             }
@@ -1352,11 +1379,11 @@ impl App {
                 self.history.capture(c);
             }
         }
-        for (f, result) in set.files.iter().zip(files) {
+        for (f, read) in set.files.iter().zip(files) {
             if self.editor.index_of(&f.path).is_some() {
                 continue;
             }
-            let bytes = match result {
+            let bytes = match read.bytes {
                 Ok(b) => b,
                 Err(e) => {
                     tracing::info!("session: skipping {}: {e}", f.path.display());
@@ -1365,6 +1392,10 @@ impl App {
             };
             let Some((text, lossy)) = self.decode_file(&f.path, bytes) else { continue };
             let i = self.editor.open_text(f.path.clone(), &text, lossy, &self.theme);
+            if read.mtime.is_some() {
+                // The stamp of the read, not of the file now (see `file_loaded`).
+                self.editor.buffers[i].disk_mtime = read.mtime;
+            }
             self.editor.restore_view(i, (f.line, f.col), (f.scroll_line, f.scroll_col), &f.folds, f.wrap);
             self.editor.buffers[i].set_bookmarks(&f.bookmarks);
             self.restore_file_bookmarks(i, f, &default);
@@ -1394,7 +1425,7 @@ impl App {
     /// folders, and files already open, are skipped. It also takes the
     /// per-branch sets and starts the periodic save. With no tab open and no
     /// pending file, the Project window is shown and focused.
-    pub fn session_loaded(&mut self, generation: u64, session: Session, files: Vec<std::io::Result<Vec<u8>>>) {
+    pub fn session_loaded(&mut self, generation: u64, session: Session, files: Vec<ReadFile>) {
         if generation != self.workspace.generation {
             tracing::debug!("dropping stale session for {}", session.root.display());
             return;
@@ -1786,14 +1817,14 @@ mod tests {
             tree: SessionNode::Split { axis: Axis::Horizontal, ratio: 500, a: Box::new(leaf(0)), b: Box::new(leaf(1)) },
             focused: 0,
         });
-        let ok = || vec![Ok(b"x\n".to_vec())];
+        let ok = || unstamped(vec![Ok(b"x\n".to_vec())]);
         app.branch_swap.pending = Some((2, set_b.clone()));
         app.branch_set_loaded(generation, 1, set_a, ok());
         assert!(app.editor.buffers.is_empty() && app.branch_swap.pending.is_some());
-        app.branch_set_loaded(generation - 1, 2, set_b.clone(), vec![Ok(b"x\n".to_vec()), Ok(b"x\n".to_vec())]);
+        app.branch_set_loaded(generation - 1, 2, set_b.clone(), unstamped(vec![Ok(b"x\n".to_vec()), Ok(b"x\n".to_vec())]));
         assert!(app.editor.buffers.is_empty());
         // The second group's only file is unreadable: its group collapses.
-        app.branch_set_loaded(generation, 2, set_b, vec![Ok(b"x\n".to_vec()), Err(std::io::Error::other("gone"))]);
+        app.branch_set_loaded(generation, 2, set_b, unstamped(vec![Ok(b"x\n".to_vec()), Err(std::io::Error::other("gone"))]));
         assert_eq!(app.editor.tab_names(), ["b.txt"]);
         assert!(app.branch_swap.pending.is_none());
         assert_eq!(app.editor.group_ids().len(), 1);
@@ -2147,7 +2178,7 @@ mod tests {
         assert_eq!(loaded, session);
         // The file lost a line since; the mark past the end is dropped.
         let generation = fresh.workspace.generation;
-        fresh.session_loaded(generation, loaded, vec![Ok(b"zero\none\ntwo".to_vec())]);
+        fresh.session_loaded(generation, loaded, unstamped(vec![Ok(b"zero\none\ntwo".to_vec())]));
         let b = &fresh.editor.buffers[0];
         assert_eq!(b.bookmarks.keys().copied().collect::<Vec<_>>(), vec![1]);
         assert_eq!(b.digits(), vec![(5, 1)]);
@@ -2209,7 +2240,7 @@ mod tests {
         let (mut fresh, fresh_dir) = crate::app::tests::test_app("session-letters-2");
         fresh.workspace.root = app.workspace.root.clone();
         let generation = fresh.workspace.generation;
-        fresh.session_loaded(generation, loaded, vec![Ok(b"l0\nl1\nl2\nl3\nl4\nl5\n".to_vec())]);
+        fresh.session_loaded(generation, loaded, unstamped(vec![Ok(b"l0\nl1\nl2\nl3\nl4\nl5\n".to_vec())]));
         let got: Vec<_> = fresh.editor.buffers[0].bookmarks.iter().map(|(l, b)| (*l, b.clone())).collect();
         let want: Vec<_> = app.editor.buffers[0].bookmarks.iter().map(|(l, b)| (*l, b.clone())).collect();
         assert_eq!(got, want);
@@ -2287,7 +2318,7 @@ mod tests {
         let (mut fresh, fresh_dir) = crate::app::tests::test_app("session-default-group-2");
         fresh.workspace.root = app.workspace.root.clone();
         let generation = fresh.workspace.generation;
-        fresh.session_loaded(generation, loaded, vec![Ok(b"l0\nl1\n".to_vec())]);
+        fresh.session_loaded(generation, loaded, unstamped(vec![Ok(b"l0\nl1\n".to_vec())]));
         assert_eq!(fresh.editor.default_group(), "Inbox");
         assert_eq!(fresh.editor.buffers[0].bookmarks[&1].group.as_deref(), Some("Bookmarks"));
         let _ = std::fs::remove_dir_all(&dir);
@@ -2348,7 +2379,7 @@ mod tests {
         let (mut fresh, fresh_dir) = crate::app::tests::test_app("session-group-order-2");
         fresh.workspace.root = app.workspace.root.clone();
         let generation = fresh.workspace.generation;
-        fresh.session_loaded(generation, loaded, vec![Ok(b"l0\nl1\nl2\n".to_vec())]);
+        fresh.session_loaded(generation, loaded, unstamped(vec![Ok(b"l0\nl1\nl2\n".to_vec())]));
         assert_eq!(fresh.editor.groups_in_use(), ["Net", "API", "later"]);
         // An old session without the key loads alphabetical.
         let mut json = serde_json::to_value(&session).unwrap();
@@ -2357,7 +2388,7 @@ mod tests {
         let (mut older, older_dir) = crate::app::tests::test_app("session-group-order-3");
         older.workspace.root = app.workspace.root.clone();
         let generation = older.workspace.generation;
-        older.session_loaded(generation, old, vec![Ok(b"l0\nl1\nl2\n".to_vec())]);
+        older.session_loaded(generation, old, unstamped(vec![Ok(b"l0\nl1\nl2\n".to_vec())]));
         assert_eq!(older.editor.groups_in_use(), ["API", "later", "Net"]);
         for d in [&dir, &fresh_dir, &older_dir] {
             let _ = std::fs::remove_dir_all(d);
@@ -2403,7 +2434,7 @@ mod tests {
         let (mut fresh, fresh_dir) = crate::app::tests::test_app("session-older-build-2");
         fresh.workspace.root = app.workspace.root.clone();
         let generation = fresh.workspace.generation;
-        fresh.session_loaded(generation, old, vec![Ok(b"l0\nl1\nl2\nl3\nl4\nl5\n".to_vec())]);
+        fresh.session_loaded(generation, old, unstamped(vec![Ok(b"l0\nl1\nl2\nl3\nl4\nl5\n".to_vec())]));
         let open: Vec<_> = fresh.editor.buffers[0].bookmarks.iter().map(|(l, b)| (*l, b.clone())).collect();
         assert_eq!(open, vec![(1, plain()), (3, digit(5)), (4, plain())], "every line is a bookmark; the letter and groups are gone");
         let gone = fresh.workspace.root.join("gone.txt");
@@ -2434,7 +2465,7 @@ mod tests {
         });
         let session: Session = serde_json::from_value(json).unwrap();
         let generation = app.workspace.generation;
-        app.session_loaded(generation, session, vec![Ok(b"a\nb\nc".to_vec())]);
+        app.session_loaded(generation, session, unstamped(vec![Ok(b"a\nb\nc".to_vec())]));
         let got: Vec<_> = app.editor.buffers[0].bookmarks.iter().map(|(l, b)| (*l, b.clone())).collect();
         assert_eq!(got, vec![(0, plain()), (1, marked(Mnemonic::letter('K'), None)), (2, plain())]);
         let _ = std::fs::remove_dir_all(&dir);
@@ -2481,7 +2512,7 @@ mod tests {
         let loaded = Session::load(&app.paths.sessions_dir(), &app.workspace.root).unwrap();
         assert_eq!(loaded, session);
         let generation = fresh.workspace.generation;
-        fresh.session_loaded(generation, loaded, vec![Ok(b"zero\none\ntwo".to_vec())]);
+        fresh.session_loaded(generation, loaded, unstamped(vec![Ok(b"zero\none\ntwo".to_vec())]));
         let b = &fresh.editor.buffers[0];
         assert_eq!(b.breakpoints.keys().copied().collect::<Vec<_>>(), vec![1], "line 3 is past the end");
         let want = BreakpointMark { spec: BreakpointSpec { condition: Some("i == 3".into()), ..Default::default() }, ..Default::default() };
@@ -2532,7 +2563,7 @@ mod tests {
         assert!(session.watches.is_empty() && session.files[0].breakpoint_specs.is_empty());
         assert!(session.closed_breakpoints[0].specs.is_empty());
         let generation = app.workspace.generation;
-        app.session_loaded(generation, session, vec![Ok(b"a\nb\nc\n".to_vec())]);
+        app.session_loaded(generation, session, unstamped(vec![Ok(b"a\nb\nc\n".to_vec())]));
         assert_eq!(app.editor.buffers[0].breakpoints.keys().copied().collect::<Vec<_>>(), vec![1]);
         assert!(app.editor.buffers[0].breakpoints[&1].spec.is_plain());
         assert_eq!(app.editor.closed_breakpoints(), vec![(gone, vec![2])]);
@@ -2625,7 +2656,7 @@ mod tests {
         let (mut fresh, fresh_dir) = crate::app::tests::test_app("session-disabled-specs-2");
         fresh.workspace.root = app.workspace.root.clone();
         let generation = fresh.workspace.generation;
-        fresh.session_loaded(generation, loaded, vec![Ok(b"zero\none\ntwo\nthree\n".to_vec())]);
+        fresh.session_loaded(generation, loaded, unstamped(vec![Ok(b"zero\none\ntwo\nthree\n".to_vec())]));
         let b = &fresh.editor.buffers[0];
         assert_eq!(b.breakpoints[&1].spec, off, "open file: disabled");
         assert_eq!(b.breakpoints[&2].spec, hits, "open file: hit count");
@@ -2653,7 +2684,7 @@ mod tests {
             ..Default::default()
         };
         let generation = app.workspace.generation;
-        app.session_loaded(generation, session, vec![Ok(b"a\nb\nc\n".to_vec())]);
+        app.session_loaded(generation, session, unstamped(vec![Ok(b"a\nb\nc\n".to_vec())]));
         let marks = &app.editor.buffers[0].breakpoints;
         assert!(marks[&1].spec.is_plain(), "{:?}", marks[&1]);
         assert_eq!(marks[&2].spec.hit_condition.as_deref(), Some("4"));
@@ -2694,7 +2725,7 @@ mod tests {
             ..Default::default()
         };
         let generation = app.workspace.generation;
-        app.session_loaded(generation, session, vec![Ok(b"a\nb\nc\n".to_vec())]);
+        app.session_loaded(generation, session, unstamped(vec![Ok(b"a\nb\nc\n".to_vec())]));
         let marks = &app.editor.buffers[0].breakpoints;
         assert_eq!(marks.keys().copied().collect::<Vec<_>>(), vec![1, 2]);
         assert!(marks[&1].spec.is_plain(), "{:?}", marks[&1]);
@@ -2767,7 +2798,7 @@ mod tests {
         };
         let mut set = set;
         set.files[0].breakpoint_specs = vec![cond_spec(1, "i == 2")];
-        app.open_editor_set(&set, vec![Ok(b"a\nb\n".to_vec())], false);
+        app.open_editor_set(&set, unstamped(vec![Ok(b"a\nb\n".to_vec())]), false);
         assert_eq!(app.editor.buffers[0].breakpoints.keys().copied().collect::<Vec<_>>(), vec![1]);
         assert_eq!(app.editor.buffers[0].breakpoints[&1].spec.condition.as_deref(), Some("i == 2"));
         assert_eq!(app.editor_set().files[0].breakpoints, vec![1]);
@@ -2779,7 +2810,7 @@ mod tests {
 
     /// A and B open on the outgoing set (A bookmarked) and the incoming set
     /// that lists B then A; returns the app, the incoming set and its files.
-    fn kept_tab_swap(name: &str, a_text: &[u8]) -> (App, PathBuf, BranchSet, Vec<std::io::Result<Vec<u8>>>) {
+    fn kept_tab_swap(name: &str, a_text: &[u8]) -> (App, PathBuf, BranchSet, Vec<ReadFile>) {
         let (mut app, dir) = crate::app::tests::test_app(name);
         let root = app.workspace.root.clone();
         let generation = app.workspace.generation;
@@ -2794,7 +2825,7 @@ mod tests {
         out_a.bookmark_letters = vec![('K', 2)];
         out_a.bookmark_groups = vec![("API".into(), 2)];
         let outgoing = BranchSet { files: vec![out_a, file("b.txt")], ..Default::default() };
-        app.open_editor_set(&outgoing, vec![Ok(SIX.to_vec()), Ok(SIX.to_vec())], false);
+        app.open_editor_set(&outgoing, unstamped(vec![Ok(SIX.to_vec()), Ok(SIX.to_vec())]), false);
         let mut in_b = file("b.txt");
         in_b.bookmarks = vec![3];
         in_b.bookmark_digits = vec![(1, 3)];
@@ -2803,11 +2834,11 @@ mod tests {
         in_a.bookmark_letters = vec![('Z', 1)];
         in_a.bookmark_groups = vec![("zeta".into(), 4)];
         let incoming = BranchSet { files: vec![in_b, in_a], ..Default::default() };
-        let files = vec![Ok(SIX.to_vec()), Ok(a_text.to_vec())];
+        let files = unstamped(vec![Ok(SIX.to_vec()), Ok(a_text.to_vec())]);
         (app, dir, incoming, files)
     }
 
-    fn land(app: &mut App, set: &BranchSet, files: Vec<std::io::Result<Vec<u8>>>) {
+    fn land(app: &mut App, set: &BranchSet, files: Vec<ReadFile>) {
         let generation = app.workspace.generation;
         app.branch_swap.pending = Some((7, set.clone()));
         app.branch_set_loaded(generation, 7, set.clone(), files);
@@ -2881,7 +2912,7 @@ mod tests {
         let json = serde_json::json!({ "root": app.workspace.root, "files": [{ "path": path, "bookmarks": [1, 2] }] });
         let session: Session = serde_json::from_value(json).unwrap();
         let generation = app.workspace.generation;
-        app.session_loaded(generation, session, vec![Ok(b"a\nb\nc\n".to_vec())]);
+        app.session_loaded(generation, session, unstamped(vec![Ok(b"a\nb\nc\n".to_vec())]));
         let b = &app.editor.buffers[0];
         assert_eq!(b.bookmarks.iter().map(|(l, d)| (*l, d.clone())).collect::<Vec<_>>(), vec![(1, plain()), (2, plain())]);
         assert!(app.editor.closed_digits().is_empty());
@@ -2917,7 +2948,7 @@ mod tests {
         fresh.workspace.root = app.workspace.root.clone();
         let loaded = Session::load(&app.paths.sessions_dir(), &app.workspace.root).unwrap();
         assert_eq!(loaded, session);
-        let files = loaded.files.iter().map(|f| std::fs::read(&f.path)).collect();
+        let files = loaded.files.iter().map(|f| ReadFile::read(&f.path)).collect();
         let generation = fresh.workspace.generation;
         fresh.session_loaded(generation, loaded, files);
         assert_eq!((wrap(&mut fresh, "a.txt", None), wrap(&mut fresh, "b.rs", None), wrap(&mut fresh, "c.md", None)), (false, true, true));
@@ -2940,7 +2971,7 @@ mod tests {
         let session: Session = serde_json::from_value(json).unwrap();
         assert_eq!((session.files[0].wrap, session.files[1].wrap), (None, None));
         let generation = app.workspace.generation;
-        app.session_loaded(generation, session, vec![Ok(b"a\n".to_vec()), Ok(b"b\n".to_vec())]);
+        app.session_loaded(generation, session, unstamped(vec![Ok(b"a\n".to_vec()), Ok(b"b\n".to_vec())]));
         let on: Vec<bool> = app.editor.buffers.iter().map(|b| b.view.wrap.on).collect();
         assert_eq!(on, [true, false], "defaults apply");
         let _ = std::fs::remove_dir_all(&dir);
@@ -2968,7 +2999,7 @@ mod tests {
         assert_eq!(wraps, [Some(false), None]);
         let (mut fresh, fresh_dir) = crate::app::tests::test_app("session-split-wrap-2");
         fresh.workspace.root = app.workspace.root.clone();
-        let files = session.files.iter().map(|f| std::fs::read(&f.path)).collect();
+        let files = session.files.iter().map(|f| ReadFile::read(&f.path)).collect();
         let generation = fresh.workspace.generation;
         fresh.session_loaded(generation, session, files);
         let ed = &mut fresh.editor;
@@ -3009,7 +3040,7 @@ mod tests {
         fresh.workspace.root = app.workspace.root.clone();
         let loaded = Session::load(&app.paths.sessions_dir(), &app.workspace.root).unwrap();
         assert_eq!(loaded, session);
-        let files = loaded.files.iter().map(|f| std::fs::read(&f.path)).collect();
+        let files = loaded.files.iter().map(|f| ReadFile::read(&f.path)).collect();
         let generation = fresh.workspace.generation;
         fresh.session_loaded(generation, loaded, files);
         let ed = &mut fresh.editor;
@@ -3036,7 +3067,7 @@ mod tests {
         let old: Session = serde_json::from_value(json).unwrap();
         let (mut one, one_dir) = crate::app::tests::test_app("session-splits-3");
         one.workspace.root = app.workspace.root.clone();
-        let files = old.files.iter().map(|f| std::fs::read(&f.path)).collect();
+        let files = old.files.iter().map(|f| ReadFile::read(&f.path)).collect();
         let generation = one.workspace.generation;
         one.session_loaded(generation, old, files);
         assert_eq!(one.editor.group_ids().len(), 1);
@@ -3190,7 +3221,7 @@ mod tests {
         std::fs::write(&path, "x\n").unwrap();
         let session = Session { files: vec![SessionFile { path, ..Default::default() }], ..empty_session(&root) };
         let generation = app.workspace.generation;
-        app.session_loaded(generation, session, vec![Ok(b"x\n".to_vec())]);
+        app.session_loaded(generation, session, unstamped(vec![Ok(b"x\n".to_vec())]));
         assert_eq!(app.editor.buffers.len(), 1);
         assert!(app.focus.is(PanelId::Editor));
         let _ = std::fs::remove_dir_all(&dir);

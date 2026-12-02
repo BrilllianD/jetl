@@ -421,7 +421,7 @@ pub(crate) mod tests {
     fn session_with(app: &App, rels: &[&str]) -> AppMsg {
         let root = app.workspace.root.clone();
         let files = rels.iter().map(|r| SessionFile { path: root.join(r), ..Default::default() }).collect();
-        let bytes = rels.iter().map(|r| std::fs::read(root.join(r))).collect();
+        let bytes = rels.iter().map(|r| crate::workspace::ReadFile::read(&root.join(r))).collect();
         AppMsg::SessionLoaded {
             generation: app.workspace.generation,
             session: Box::new(Session { root, files, ..Default::default() }),

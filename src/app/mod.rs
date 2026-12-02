@@ -2376,9 +2376,17 @@ pub(crate) mod tests {
         let path = app.workspace.root.join("a.txt");
         let file = crate::workspace::SessionFile { path, ..Default::default() };
         let session = crate::workspace::Session { root: app.workspace.root.clone(), files: vec![file], ..Default::default() };
-        app.handle_msg(AppMsg::SessionLoaded { generation: g - 1, session: Box::new(session.clone()), files: vec![Ok(b"x".to_vec())] });
+        app.handle_msg(AppMsg::SessionLoaded {
+            generation: g - 1,
+            session: Box::new(session.clone()),
+            files: crate::workspace::unstamped(vec![Ok(b"x".to_vec())]),
+        });
         assert!(app.editor.buffers.is_empty());
-        app.handle_msg(AppMsg::SessionLoaded { generation: g, session: Box::new(session), files: vec![Ok(b"x".to_vec())] });
+        app.handle_msg(AppMsg::SessionLoaded {
+            generation: g,
+            session: Box::new(session),
+            files: crate::workspace::unstamped(vec![Ok(b"x".to_vec())]),
+        });
         assert_eq!(app.editor.buffers.len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -2434,7 +2442,11 @@ pub(crate) mod tests {
         let session = crate::workspace::Session { root, files: vec![file(&a), file(&b)], active: Some(0), ..Default::default() };
         let g = app.workspace.generation;
         let text = || Ok(b"zero\none\ntwo\nthree\n".to_vec());
-        app.handle_msg(AppMsg::SessionLoaded { generation: g, session: Box::new(session), files: vec![text(), text()] });
+        app.handle_msg(AppMsg::SessionLoaded {
+            generation: g,
+            session: Box::new(session),
+            files: crate::workspace::unstamped(vec![text(), text()]),
+        });
         assert_eq!(app.editor.buffers.len(), 2);
         let active = app.editor.active_buffer().unwrap();
         assert_eq!(active.path.as_ref(), Some(&b));
@@ -2442,7 +2454,7 @@ pub(crate) mod tests {
         assert!(app.pending_open.is_none());
         // A later session for the same root (a switch back) skips open tabs.
         let again = crate::workspace::Session { root: app.workspace.root.clone(), files: vec![file(&b)], ..Default::default() };
-        app.handle_msg(AppMsg::SessionLoaded { generation: g, session: Box::new(again), files: vec![text()] });
+        app.handle_msg(AppMsg::SessionLoaded { generation: g, session: Box::new(again), files: crate::workspace::unstamped(vec![text()]) });
         assert_eq!(app.editor.buffers.len(), 2);
         assert_eq!(app.editor.active_buffer().unwrap().cursor_line_col(), (2, 1));
         let _ = std::fs::remove_dir_all(&dir);
@@ -2916,6 +2928,78 @@ pub(crate) mod tests {
         });
         assert!(app.editor.buffers[0].changed_on_disk(), "a read older than the file passed for in sync");
         assert_eq!(app.editor.on_disk_change(&a), crate::editor::DiskChange::Reload);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `a.txt` holding `A`, stamped, then rewritten to `B` with an mtime 5 s later: the stamp of a read that
+    /// the file has outrun.
+    fn outrun_read(app: &App) -> (PathBuf, Option<std::time::SystemTime>) {
+        let a = app.workspace.root.join("a.txt");
+        std::fs::write(&a, "A\n").unwrap();
+        let read_at = crate::editor::buffer::file_mtime(&a);
+        std::fs::write(&a, "B\n").unwrap();
+        set_mtime(&a, read_at.unwrap() + Duration::from_secs(5));
+        (a, read_at)
+    }
+
+    #[tokio::test]
+    async fn disk_read_stamp_session_loaded_keeps_the_read_stamp() {
+        let (mut app, dir) = test_app("disk-read-stamp-session");
+        let g = app.workspace.generation;
+        let (a, read_at) = outrun_read(&app);
+        let session = crate::workspace::Session {
+            root: app.workspace.root.clone(),
+            files: vec![crate::workspace::SessionFile { path: a.clone(), ..Default::default() }],
+            ..Default::default()
+        };
+        let files = vec![crate::workspace::ReadFile { mtime: read_at, bytes: Ok(b"A\n".to_vec()) }];
+        app.handle_msg(AppMsg::SessionLoaded { generation: g, session: Box::new(session), files });
+        let i = app.editor.index_of(&a).expect("the session opens the file");
+        assert!(app.editor.buffers[i].changed_on_disk(), "a read older than the file passed for in sync");
+        assert_eq!(app.editor.on_disk_change(&a), crate::editor::DiskChange::Reload);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn disk_read_stamp_branch_set_loaded_keeps_the_read_stamp() {
+        let (mut app, dir) = test_app("disk-read-stamp-branch-set");
+        let g = app.workspace.generation;
+        let (a, read_at) = outrun_read(&app);
+        let set = crate::workspace::BranchSet {
+            files: vec![crate::workspace::SessionFile { path: a.clone(), ..Default::default() }],
+            ..Default::default()
+        };
+        app.branch_swap.pending = Some((1, set.clone()));
+        let files = vec![crate::workspace::ReadFile { mtime: read_at, bytes: Ok(b"A\n".to_vec()) }];
+        app.handle_msg(AppMsg::BranchSetLoaded { generation: g, seq: 1, set, files });
+        let i = app.editor.index_of(&a).expect("the swap opens the file");
+        assert!(app.editor.buffers[i].changed_on_disk(), "a read older than the file passed for in sync");
+        assert_eq!(app.editor.on_disk_change(&a), crate::editor::DiskChange::Reload);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn disk_read_stamp_branch_set_kept_tab_keeps_the_read_stamp() {
+        let (mut app, dir) = test_app("disk-read-stamp-branch-set-kept");
+        let g = app.workspace.generation;
+        let a = app.workspace.root.join("a.txt");
+        std::fs::write(&a, "A\n").unwrap();
+        app.editor.open_text(a.clone(), "A\n", false, &app.theme);
+        // An old stamp, so `reload_clean_bytes` takes the new text.
+        app.editor.buffers[0].disk_mtime = Some(std::time::UNIX_EPOCH);
+        std::fs::write(&a, "B\n").unwrap();
+        let read_at = crate::editor::buffer::file_mtime(&a);
+        std::fs::write(&a, "C\n").unwrap();
+        set_mtime(&a, read_at.unwrap() + Duration::from_secs(5));
+        let set = crate::workspace::BranchSet {
+            files: vec![crate::workspace::SessionFile { path: a.clone(), ..Default::default() }],
+            ..Default::default()
+        };
+        app.branch_swap.pending = Some((1, set.clone()));
+        let files = vec![crate::workspace::ReadFile { mtime: read_at, bytes: Ok(b"B\n".to_vec()) }];
+        app.handle_msg(AppMsg::BranchSetLoaded { generation: g, seq: 1, set, files });
+        assert_eq!(app.editor.buffers[0].text(), "B\n");
+        assert!(app.editor.buffers[0].changed_on_disk(), "a read older than the file passed for in sync");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -5854,7 +5938,7 @@ pub(crate) mod tests {
         fresh.workspace.root = app.workspace.root.clone();
         let loaded = crate::workspace::Session::load(&app.paths.sessions_dir(), &app.workspace.root).unwrap();
         assert_eq!(loaded, session);
-        let files = loaded.files.iter().map(|_| Ok(b"x\n".to_vec())).collect();
+        let files = crate::workspace::unstamped(loaded.files.iter().map(|_| Ok(b"x\n".to_vec())).collect());
         let generation = fresh.workspace.generation;
         fresh.session_loaded(generation, loaded, files);
         assert_eq!(names(&fresh), ["a.txt", "b.txt", "c.txt"]);
@@ -5897,7 +5981,7 @@ pub(crate) mod tests {
         };
         app.editor.force_close_all();
         let generation = app.workspace.generation;
-        app.session_loaded(generation, session, (0..3).map(|_| Ok(b"x\n".to_vec())).collect());
+        app.session_loaded(generation, session, crate::workspace::unstamped((0..3).map(|_| Ok(b"x\n".to_vec())).collect()));
         assert_eq!(names(&app), ["x.txt", "y.txt"]);
         assert_eq!(app.editor.active_buffer().unwrap().name, "x.txt");
         let _ = std::fs::remove_dir_all(&dir);
