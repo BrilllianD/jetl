@@ -295,4 +295,89 @@ mod tests {
         assert_eq!(stat_session("42 (zsh) S 1 42 42 34816"), Some(42));
         assert_eq!(stat_session("garbage"), None);
     }
+
+    use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
+
+    const GEN: u64 = 7;
+    const ID: u64 = 3;
+
+    fn sh_spec() -> Spec {
+        Spec {
+            argv: vec!["/bin/sh".into()],
+            cwd: std::env::temp_dir(),
+            env: vec![("PATH".into(), std::env::var("PATH").unwrap_or_default()), ("PS1".into(), "$ ".into())],
+            env_remove: Vec::new(),
+            clear_env: true,
+            rows: 24,
+            cols: 80,
+        }
+    }
+
+    /// Wait for wakes and drain them into `out` until `done(out)` holds or
+    /// an exit arrives (it may come with the last bytes, so it is returned).
+    async fn pump(s: &Session, rx: &mut UnboundedReceiver<AppMsg>, out: &mut Vec<u8>, done: impl Fn(&[u8]) -> bool) -> Option<ExitStatus> {
+        loop {
+            let msg = tokio::time::timeout(Duration::from_secs(10), rx.recv()).await.expect("a wake in time");
+            assert!(matches!(msg, Some(AppMsg::TerminalOutput { generation: GEN, id: ID })), "{msg:?}");
+            let d = s.drain();
+            out.extend_from_slice(&d.bytes);
+            if d.exit.is_some() || done(out) {
+                return d.exit;
+            }
+        }
+    }
+
+    fn holds(out: &[u8], needle: &str) -> bool {
+        String::from_utf8_lossy(out).contains(needle)
+    }
+
+    #[tokio::test]
+    async fn a_shell_runs_resizes_and_reports_its_exit() {
+        let (tx, mut rx) = unbounded_channel();
+        let s = Session::spawn(&sh_spec(), ID, GEN, tx).unwrap();
+        let mut out = Vec::new();
+        // The terminal's echo of the input holds `$((6*7))`, not `42`.
+        s.write(b"echo jetl-$((6*7))\n".to_vec());
+        pump(&s, &mut rx, &mut out, |o| holds(o, "jetl-42")).await;
+        assert!(holds(&out, "jetl-42"), "{}", String::from_utf8_lossy(&out));
+
+        out.clear();
+        s.resize(30, 100);
+        s.write(b"stty size\n".to_vec());
+        pump(&s, &mut rx, &mut out, |o| holds(o, "30 100")).await;
+        assert!(holds(&out, "30 100"), "{}", String::from_utf8_lossy(&out));
+
+        s.write(b"exit 3\n".to_vec());
+        let mut exit = None;
+        while exit.is_none() {
+            exit = pump(&s, &mut rx, &mut out, |_| false).await;
+        }
+        assert_eq!(exit.unwrap().exit_code(), 3);
+    }
+
+    /// The pid after `bg-` in `out`, skipping the echoed `bg-$!`.
+    fn bg_pid(out: &[u8]) -> Option<u32> {
+        let text = String::from_utf8_lossy(out);
+        text.match_indices("bg-").find_map(|(i, _)| {
+            let digits: String = text[i + 3..].chars().take_while(|c| c.is_ascii_digit()).collect();
+            digits.parse().ok()
+        })
+    }
+
+    #[tokio::test]
+    async fn kill_ends_the_shell_and_its_jobs_and_reports_no_exit() {
+        let (tx, mut rx) = unbounded_channel();
+        let mut s = Session::spawn(&sh_spec(), ID, GEN, tx).unwrap();
+        let mut out = Vec::new();
+        s.write(b"sleep 30 & echo bg-$!\n".to_vec());
+        pump(&s, &mut rx, &mut out, |o| bg_pid(o).is_some()).await;
+        let sleeper = bg_pid(&out).expect("the job's pid");
+
+        s.kill();
+        assert!(crate::util::process_gone(s.pid()).await);
+        assert!(crate::util::process_gone(sleeper).await);
+        // `kill` sets `closed` before the signal, so the waiter stores no exit.
+        assert!(s.drain().exit.is_none());
+        s.kill();
+    }
 }
