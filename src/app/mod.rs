@@ -6418,19 +6418,37 @@ mod strip_tests {
         use crate::actions::PaletteKind;
         let (mut app, dir) = test_app("drag-ends-overlay");
         type Open = fn(&mut super::App);
-        let open: [(&str, Open); 3] = [
+        let open: [(&str, Open); 7] = [
             ("palette", |a| a.open_palette(PaletteKind::Actions)),
             ("dialog", |a| a.dialog = Some(crate::ui::dialog::Dialog::info("t", "x"))),
             ("menu bar", |a| a.toggle_main_menu()),
+            ("switcher", |a| a.open_switcher(false, false)),
+            ("settings", |a| a.open_settings_window()),
+            ("run configs", |a| a.open_run_configs()),
+            ("context menu", |a| a.menu = Some(crate::ui::menu::ContextMenu::new(Vec::new(), 0, 0))),
         ];
         for (name, f) in open {
             f(&mut app);
+            assert!(
+                app.palette.is_some()
+                    || app.dialog.is_some()
+                    || app.menu_bar.is_some()
+                    || app.switcher.is_some()
+                    || app.settings.is_some()
+                    || app.run_configs.is_some()
+                    || app.menu.is_some(),
+                "{name} did not open"
+            );
             app.drag = Some(super::Drag::GroupSplitter(0));
             app.handle_mouse(ev(MouseEventKind::Up(MouseButton::Left), 1, 1));
             assert!(app.drag.is_none(), "{name}");
             app.palette = None;
             app.dialog = None;
             app.menu_bar = None;
+            app.switcher = None;
+            app.settings = None;
+            app.run_configs = None;
+            app.menu = None;
         }
         let _ = std::fs::remove_dir_all(&dir);
     }

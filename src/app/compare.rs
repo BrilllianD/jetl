@@ -101,9 +101,9 @@ impl App {
         let title = format!("{name} vs Clipboard");
         let key = DiffKey::Text { rel, old_name: "Clipboard".into(), new_name };
         let register = self.clipboard.register.clone();
-        let seq = self.compare_ticket(&key);
         match self.clipboard_tools().paste.clone() {
             Paste::Command(argv) => {
+                let seq = self.compare_ticket(&key);
                 let (generation, tx) = (self.workspace.generation, self.bus_tx.clone());
                 tokio::spawn(async move {
                     let send = |result| {
@@ -416,6 +416,22 @@ mod tests {
 
     fn key(old_name: &str) -> DiffKey {
         DiffKey::Text { rel: "a.txt".into(), old_name: old_name.into(), new_name: "a.txt".into() }
+    }
+
+    #[tokio::test]
+    async fn an_empty_clipboard_leaves_a_compare_in_flight_alone() {
+        let (mut app, dir) = test_app("cmp-empty-keeps");
+        load(&mut app, "a.txt", "a\n");
+        app.clipboard.tools = Some(Tools { paste: Paste::Disabled, copy: None });
+        let k = key("Clipboard");
+        let s1 = app.compare_ticket(&k);
+        app.perform(Action::Editor(EditorAction::CompareWithClipboard));
+        assert!(toasts(&app).iter().any(|t| t.contains("The clipboard is empty")), "{:?}", toasts(&app));
+        assert_eq!(app.compare_latest, vec![(k.clone(), s1)]);
+        reply(&mut app, s1, &k);
+        assert_eq!(app.editor.buffers.len(), 2);
+        assert!(app.compare_latest.is_empty());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]
