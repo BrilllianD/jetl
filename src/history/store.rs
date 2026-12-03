@@ -1938,6 +1938,21 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The temp is a symlink to `/dev/full`, so the open succeeds and the write fails.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn write_index_removes_its_temp_when_the_write_fails() {
+        let dir = temp("tmp-write-fails");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("index.jsonl");
+        let tmp = file.with_extension(format!("tmp.{}", std::process::id()));
+        std::os::unix::fs::symlink("/dev/full", &tmp).unwrap();
+        assert!(write_index(&file, "line\n").is_err());
+        assert!(tmp.symlink_metadata().is_err(), "temp left behind");
+        assert!(!file.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn concurrent_appends_keep_every_line() {
         let dir = temp("threads");

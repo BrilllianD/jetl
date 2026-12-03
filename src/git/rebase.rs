@@ -180,6 +180,8 @@ pub struct Prepared {
 
 /// Remove a finished run's files: the todo always, the message files unless a
 /// rebase is still in progress (`--continue` runs their `exec` lines). Blocking.
+/// The work directory stays (one empty 0700 directory per process): another run
+/// in this process may be writing into it, and removing it would fail that write.
 pub fn cleanup(root: &Path, files: &[PathBuf]) {
     let Some(todo) = files.first() else { return };
     let _ = std::fs::remove_file(todo).map_err(|e| tracing::debug!("rebase cleanup {}: {e}", todo.display()));
@@ -188,9 +190,6 @@ pub fn cleanup(root: &Path, files: &[PathBuf]) {
         for f in &files[1..] {
             let _ = std::fs::remove_file(f).map_err(|e| tracing::debug!("rebase cleanup {}: {e}", f.display()));
         }
-    }
-    if let Some(dir) = todo.parent() {
-        let _ = std::fs::remove_dir(dir);
     }
 }
 
@@ -201,8 +200,7 @@ pub async fn prepare(root: &Path, plan: &RebasePlan) -> Result<Prepared, String>
     if head.stdout_text().trim() != plan.head {
         return Err(HEAD_MOVED.into());
     }
-    // A run finishing in this process may remove the directory (see `cleanup`) between its creation and the writes: try twice.
-    write_files(plan).or_else(|_| write_files(plan))
+    write_files(plan)
 }
 
 fn write_files(plan: &RebasePlan) -> Result<Prepared, String> {
