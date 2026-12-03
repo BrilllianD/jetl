@@ -83,10 +83,11 @@ use crate::files::rename_preview::{
 };
 use crate::history::Ack;
 use crate::lsp::caps::WILL_RENAME_FILES;
+use crate::lsp::client::Client;
 use crate::lsp::edits::{self, DiskStep, EditCounts, FileOp, OpenDoc, Step};
 use crate::lsp::locations::{LocationItem, UsagesFor};
 use crate::lsp::transport::ResponseError;
-use crate::lsp::{DocTag, EditOrigin, PendingTag, Refactoring, SCRATCH_SUFFIX, pos, symbols, sync};
+use crate::lsp::{DocTag, EditOrigin, PendingTag, Refactoring, SCRATCH_SUFFIX, ServerId, pos, symbols, sync};
 use crate::symbols::scip::{Occ, Span, SymId};
 use crate::ui::dialog::{Dialog, DialogId};
 use crate::ui::focus::{PanelId, ToolWindowId};
@@ -239,6 +240,8 @@ struct PendingRenameFiles {
     generation: u64,
     /// The server that answered the rename and is asked.
     server: String,
+    /// The rename request's tag: the answer is dropped when its buffer is gone or changed meanwhile.
+    doc: DocTag,
     /// The new name.
     name: String,
     /// The old name.
@@ -524,7 +527,7 @@ impl App {
         let edit = if value.is_null() { Ok(None) } else { edits::read_workspace_edit(value).map(Some) };
         match edit {
             Ok(Some(edit)) => match self.rename_needs_file_edits(server, &edit) {
-                Some(params) => self.rename_files_ask(server, params, old, name, edit),
+                Some(params) => self.rename_files_ask(server, t, params, old, name, edit),
                 None => self.rename_answer_edit(old, name, edit),
             },
             Ok(None) => self.lsp_hint("Nothing to rename"),
@@ -558,13 +561,13 @@ impl App {
     }
 
     /// Send `params` to `server` and hold the rename answer `edit` until the reply.
-    fn rename_files_ask(&mut self, server: &str, params: Value, old: String, name: String, edit: WorkspaceEdit) {
+    fn rename_files_ask(&mut self, server: &str, doc: DocTag, params: Value, old: String, name: String, edit: WorkspaceEdit) {
         self.lsp.last_seq += 1;
         let seq = self.lsp.last_seq;
         let Some(c) = self.lsp.clients.get_mut(server) else { return self.rename_answer_edit(old, name, edit) };
         c.request(WILL_RENAME_FILES, params, PendingTag::RenameFileEdits(seq));
         let generation = self.workspace.generation;
-        self.lsp.edit.rename_files = Some(PendingRenameFiles { seq, generation, server: server.to_string(), name, old, edit });
+        self.lsp.edit.rename_files = Some(PendingRenameFiles { seq, generation, server: server.to_string(), doc, name, old, edit });
     }
 
     /// The server's answer to `workspace/willRenameFiles` for its own rename: its edits go before the rename
@@ -573,6 +576,9 @@ impl App {
         let Some(p) = self.lsp.edit.rename_files.take_if(|p| p.seq == seq && p.generation == self.workspace.generation) else {
             return tracing::debug!("dropping a stale willRenameFiles answer of {server} for a rename");
         };
+        if self.editor.index_of_id(p.doc.buffer).is_none_or(|i| self.editor.buffers[i].version() != p.doc.version) {
+            return self.lsp_hint("Rename cancelled: the file changed while the server prepared it");
+        }
         let will = match result {
             Ok(v) if !v.is_null() => edits::read_workspace_edit(v).ok(),
             _ => None,
@@ -1311,14 +1317,19 @@ impl App {
         }
     }
 
+    /// The client `server` names, only while it is the instance (`server_id`) that asked.
+    fn asking_client(&self, server: &str, server_id: ServerId) -> Option<&Client> {
+        self.lsp.clients.get(server).filter(|c| c.id == server_id)
+    }
+
     fn edits_refused(&mut self, origin: EditOrigin, why: String) {
         self.notify(Level::Warn, format!("{}: {why}; nothing was changed", Self::edit_title(&origin)));
         if let EditOrigin::FileOp { seq, .. } = origin {
             // The operation still runs: the server's edit was an extra.
             return self.file_op_continue(seq);
         }
-        if let EditOrigin::ServerRequest { server, id, .. } = origin
-            && let Some(c) = self.lsp.clients.get(&server)
+        if let EditOrigin::ServerRequest { server, server_id, id, .. } = origin
+            && let Some(c) = self.asking_client(&server, server_id)
         {
             c.respond(id, Ok(json!({"applied": false, "failureReason": why})));
         }
@@ -1431,11 +1442,11 @@ impl App {
                     self.notify(Level::Info, format!("{title}: {ops}"));
                 }
             }
-            EditOrigin::ServerRequest { server, id, .. } => {
+            EditOrigin::ServerRequest { server, server_id, id, .. } => {
                 if let Some(ops) = ops_text {
                     self.notify(Level::Info, format!("{title}: {ops}"));
                 }
-                if let Some(c) = self.lsp.clients.get(&server) {
+                if let Some(c) = self.asking_client(&server, server_id) {
                     let mut answer = json!({"applied": errors.is_empty()});
                     if let Some(e) = errors.first() {
                         answer["failureReason"] = e.clone().into();
@@ -2639,6 +2650,25 @@ mod tests {
         server.request(id, "workspace/applyEdit", json!({"edit": edit}));
         handle_next(app, is_lsp).await;
         server.response(id).await["result"].clone()
+    }
+
+    #[tokio::test]
+    async fn an_apply_edit_answer_skips_a_restarted_server() {
+        let (mut app, dir) = test_app("lsp-apply-restarted");
+        let mut servers = with_fake_servers(&mut app, caps());
+        let mut server = open_on_server(&mut app, &mut servers, "a.rs", A).await;
+        let sid = app.lsp.clients["rust-analyzer"].id;
+        let origin = |server_id| EditOrigin::ServerRequest {
+            server: "rust-analyzer".into(),
+            server_id,
+            id: crate::lsp::transport::RequestId::Num(70),
+            label: None,
+        };
+        app.edits_refused(origin(sid + 1), "stale".into());
+        assert!(sent(&app, &mut server).await.iter().all(|m| m["id"] != 70), "a restarted server was answered");
+        app.edits_refused(origin(sid), "stale".into());
+        assert_eq!(server.response(70).await["result"]["applied"], false);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -4193,6 +4223,19 @@ mod tests {
             assert!(fx.app.notifications.iter().any(|n| n.level == Level::Warn && n.text == want), "{name}: {:?}", toasts(&fx.app));
             let _ = std::fs::remove_dir_all(&fx.dir);
         }
+    }
+
+    #[tokio::test]
+    async fn an_edit_while_will_rename_files_is_asked_drops_the_rename() {
+        let mut fx = ModRename::start("rename-mod-edited", false, false).await;
+        type_char(&mut fx.app);
+        let typed = text(&fx.app);
+        fx.will_rename(json!({"documentChanges": [use_edits(&fx.main)]})).await;
+        assert!(fx.util.exists() && !fx.assist.exists(), "the module was moved");
+        assert_eq!(text(&fx.app), typed);
+        let hint = "Rename cancelled: the file changed while the server prepared it";
+        assert!(toasts(&fx.app).iter().any(|t| t.contains(hint)), "{:?}", toasts(&fx.app));
+        let _ = std::fs::remove_dir_all(&fx.dir);
     }
 
     #[tokio::test]

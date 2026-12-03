@@ -267,7 +267,8 @@ pub enum EditOrigin {
     /// The code action with this title.
     CodeAction(String),
     /// `workspace/applyEdit` from `server`, answered once applied.
-    ServerRequest { server: String, id: RequestId, label: Option<String> },
+    /// `server_id` is the instance that asked; the answer goes only to it.
+    ServerRequest { server: String, server_id: ServerId, id: RequestId, label: Option<String> },
     /// A server's edit before a tree file operation (`will*Files`); `title` names the
     /// operation and the server.
     FileOp { seq: u64, title: String },

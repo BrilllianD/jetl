@@ -834,7 +834,7 @@ impl App {
                 p
             }) {
                 Ok(p) => {
-                    let origin = crate::lsp::EditOrigin::ServerRequest { server: name.to_string(), id, label: p.label };
+                    let origin = crate::lsp::EditOrigin::ServerRequest { server: name.to_string(), server_id: server, id, label: p.label };
                     self.server_apply_edit(name, p.edit, origin);
                     return;
                 }
