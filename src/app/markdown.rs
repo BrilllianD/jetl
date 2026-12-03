@@ -115,15 +115,15 @@ mod tests {
         {
             let b = app.editor.active_buffer_mut().unwrap();
             b.view.scroll_line = 20;
-            let at = b.rope.line_to_char(25);
+            let at = b.rope().line_to_char(25);
             b.view.sels = Selections::single(Selection::point(at));
         }
         app.open_file(path, true);
-        let at = app.editor.active_buffer().unwrap().rope.line_to_char(40);
+        let at = app.editor.active_buffer().unwrap().rope().line_to_char(40);
         app.editor.active_buffer_mut().unwrap().view.sels = Selections::single(Selection::point(at));
         app.perform(Action::Editor(EditorAction::InsertText("new ".into())));
         let source = app.editor.active_buffer().unwrap();
-        let (new_src, version) = (source.text(), source.version);
+        let (new_src, version) = (source.text(), source.version());
         app.markdown_preview_tick();
         let i = app.editor.index_of_id(pid).unwrap();
         let b = &mut app.editor.buffers[i];
@@ -133,9 +133,9 @@ mod tests {
         assert_eq!(b.cursor_line_col().0, 25);
         assert!(!b.dirty());
         assert!(!b.undo(), "undo must not reach the render");
-        let v = b.version;
+        let v = b.version();
         assert!(!app.editor.refresh_markdown_previews(&app.theme), "nothing is due on the second tick");
-        assert_eq!(app.editor.buffers[i].version, v);
+        assert_eq!(app.editor.buffers[i].version(), v);
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -146,13 +146,13 @@ mod tests {
         preview(&mut app);
         let (text, version) = {
             let b = app.editor.active_buffer().unwrap();
-            (b.text(), b.version)
+            (b.text(), b.version())
         };
         for a in [EditorAction::InsertText("x".into()), EditorAction::Backspace, EditorAction::Undo, EditorAction::Redo] {
             app.perform(Action::Editor(a));
         }
         let b = app.editor.active_buffer().unwrap();
-        assert_eq!((b.text(), b.version, b.dirty()), (text, version, false));
+        assert_eq!((b.text(), b.version(), b.dirty()), (text, version, false));
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -175,7 +175,7 @@ mod tests {
     async fn a_theme_change_rerenders() {
         let (mut app, dir) = test_app("md-theme");
         load(&mut app, "README.md", "# Title\n");
-        let source = app.editor.active_buffer().unwrap().version;
+        let source = app.editor.active_buffer().unwrap().version();
         preview(&mut app);
         let mut theme = app.theme.clone();
         let marked = ratatui::style::Color::Rgb(1, 2, 3);

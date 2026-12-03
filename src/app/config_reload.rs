@@ -945,7 +945,8 @@ mod tests {
         write(&app, "theme.toml", "[syntax]\nkeyword = \"#010203\"\n");
         reload(&mut app, &[ConfigFile::Theme]);
         let b = app.editor.active_buffer_mut().unwrap();
-        let style = b.syntax.as_mut().unwrap().highlights(&b.rope, 0, 1).style_at(0).unwrap();
+        let rope = b.rope().clone();
+        let style = b.syntax.as_mut().unwrap().highlights(&rope, 0, 1).style_at(0).unwrap();
         assert_eq!(style.fg, Some(Color::Rgb(1, 2, 3)));
         let _ = std::fs::remove_dir_all(&dir);
     }

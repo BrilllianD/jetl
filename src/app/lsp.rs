@@ -943,7 +943,8 @@ impl App {
     pub(crate) fn sync_diag_marks(&mut self) {
         let store = &self.lsp.diagnostics;
         for b in &mut self.editor.buffers {
-            b.diag_marks.sync(store, &b.rope, b.version, b.path.as_deref());
+            let (rope, version) = (b.rope().clone(), b.version());
+            b.diag_marks.sync(store, &rope, version, b.path.as_deref());
         }
     }
 
@@ -1075,7 +1076,7 @@ fn section(settings: Option<&Value>, section: Option<&str>) -> Value {
 /// Whether an extra server may open `b`: extras skip files over
 /// `max_highlight_bytes`, like the highlighter.
 fn extra_size_ok(b: &Buffer, config: &crate::config::Config) -> bool {
-    b.rope.len_bytes() <= config.editor.max_highlight_bytes
+    b.rope().len_bytes() <= config.editor.max_highlight_bytes
 }
 
 // Every test here opens a Rust file (a language server needs a language).
@@ -1724,7 +1725,7 @@ pub(crate) mod tests {
 
     fn caret(app: &App) -> (usize, usize) {
         let b = app.editor.active_buffer().unwrap();
-        crate::editor::selection::pos_to_line_col(&b.rope, b.view.sel().head)
+        crate::editor::selection::pos_to_line_col(b.rope(), b.view.sel().head)
     }
 
     /// The second line has an emoji (two UTF-16 units) before the error.
@@ -1755,7 +1756,7 @@ pub(crate) mod tests {
 
         let buf = draw(&mut app, 100, 24);
         let b = app.editor.active_buffer().unwrap();
-        let line1 = b.rope.line_to_char(1);
+        let line1 = b.rope().line_to_char(1);
         assert_eq!(b.diag_marks.marks.iter().map(|m| m.range.clone()).collect::<Vec<_>>(), [3..7, line1 + 17..line1 + 18]);
         let ta = app.editor.text_area();
         let (y0, y1) = (ta.y, ta.y + 1);
@@ -1871,7 +1872,7 @@ pub(crate) mod tests {
             .marks
             .iter()
             .map(|m| {
-                let start = b.rope.line_to_char(m.line);
+                let start = b.rope().line_to_char(m.line);
                 (m.line, m.range.start - start, m.range.end - start)
             })
             .collect()

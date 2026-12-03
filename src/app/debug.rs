@@ -2528,7 +2528,7 @@ impl App {
                         seq: self.debug_panel.selection_seq(),
                         loaded: self.debug_panel.auto_loaded(),
                         buffer: b.id,
-                        version: b.version,
+                        version: b.version(),
                         line,
                         extra: self.debug.inline_extra.revision,
                     },
@@ -2632,7 +2632,7 @@ impl App {
             self.debug.send(Command::Request { command: "evaluate".into(), arguments, tag });
             sent = true;
         }
-        let key = (self.editor.buffers[i].id, self.editor.buffers[i].version, line);
+        let key = (self.editor.buffers[i].id, self.editor.buffers[i].version(), line);
         if self.debug.inline_extra_for(seq).expr_key != Some(key) {
             let found = self.editor.buffers[i].frame_member_exprs(line);
             let extra = self.debug.inline_extra_for(seq);
@@ -6430,7 +6430,7 @@ pub(crate) mod tests {
         if edit {
             app.perform(Action::Editor(EditorAction::InsertText("// edit\n".into())));
         }
-        let head = app.editor.active_buffer().unwrap().rope.to_string().find(at).unwrap();
+        let head = app.editor.active_buffer().unwrap().rope().to_string().find(at).unwrap();
         app.editor.active_buffer_mut().unwrap().view.sels.primary_mut().head = head;
         (app, dir)
     }

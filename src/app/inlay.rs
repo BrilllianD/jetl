@@ -105,7 +105,7 @@ impl App {
             return;
         };
         let id = b.id;
-        let key = (id, b.version, visible.clone());
+        let key = (id, b.version(), visible.clone());
         let state = &mut self.lsp.inlay;
         if state.key.as_ref() != Some(&key) {
             self.inlay_cancel();
@@ -119,7 +119,7 @@ impl App {
         if state.done || state.since.is_none_or(|since| now < since + state.wait) {
             return;
         }
-        if b.inlays.fetched().is_some_and(|(v, r)| v == b.version && r.start <= visible.start && visible.end <= r.end) {
+        if b.inlays.fetched().is_some_and(|(v, r)| v == b.version() && r.start <= visible.start && visible.end <= r.end) {
             state.done = true;
             return;
         }
@@ -131,7 +131,7 @@ impl App {
         if !supported {
             return;
         }
-        let rope = &b.rope;
+        let rope = b.rope();
         let h = visible.len();
         let lo = visible.start.saturating_sub(h);
         let hi = (visible.end + h).min(rope.len_lines());
@@ -160,7 +160,7 @@ impl App {
         };
         let shown = self.lsp.inlays_shown;
         let Some(b) = self.editor.index_of_id(t.buffer).map(|i| &mut self.editor.buffers[i]) else { return };
-        if b.version != t.version {
+        if b.version() != t.version {
             return tracing::debug!("dropping a stale inlay hints answer");
         }
         let value = match result {
@@ -190,7 +190,7 @@ impl App {
         if !shown {
             return;
         }
-        b.inlays.set(parse_hints(&b.rope, value), t.version, lines);
+        b.inlays.set(parse_hints(b.rope(), value), t.version, lines);
         self.dirty_frame = true;
     }
 
@@ -302,7 +302,7 @@ mod tests {
     }
 
     fn char_at(app: &App, line: usize, col: usize) -> usize {
-        app.editor.active_buffer().unwrap().rope.line_to_char(line) + col
+        app.editor.active_buffer().unwrap().rope().line_to_char(line) + col
     }
 
     /// Settle, take the request and answer it with `hints`.

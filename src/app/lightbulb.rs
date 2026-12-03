@@ -64,7 +64,7 @@ impl App {
             return;
         };
         let line = b.cursor_line_col().0;
-        let key = (b.id, b.version, line, self.lsp.diagnostics.version());
+        let key = (b.id, b.version(), line, self.lsp.diagnostics.version());
         let state = &mut self.lsp.lightbulb;
         if state.key != Some(key) {
             self.lightbulb_cancel();
@@ -78,8 +78,8 @@ impl App {
             return;
         }
         state.done = true;
-        let start = b.rope.line_to_char(line);
-        let range = lsp_types::Range::new(pos::position(&b.rope, start), pos::position(&b.rope, start + line_len_no_eol(&b.rope, line)));
+        let start = b.rope().line_to_char(line);
+        let range = lsp_types::Range::new(pos::position(b.rope(), start), pos::position(b.rope(), start + line_len_no_eol(b.rope(), line)));
         let diags = self.diagnostics_overlapping(b, range);
         let id = b.id;
         let quickfixes = |k: Vec<String>| k.iter().any(|k| k == "quickfix" || k.starts_with("quickfix."));
@@ -115,7 +115,7 @@ impl App {
             return tracing::debug!("dropping a superseded lightbulb answer");
         };
         let Some(b) = self.editor.index_of_id(t.buffer).map(|i| &mut self.editor.buffers[i]) else { return };
-        if b.version != t.version {
+        if b.version() != t.version {
             return tracing::debug!("dropping a stale lightbulb answer");
         }
         if let Err(e) = &result {
@@ -209,7 +209,7 @@ mod tests {
     }
 
     fn version(app: &App) -> u64 {
-        app.editor.active_buffer().unwrap().version
+        app.editor.active_buffer().unwrap().version()
     }
 
     #[tokio::test]

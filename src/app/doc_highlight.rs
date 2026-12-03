@@ -55,8 +55,8 @@ impl App {
             return;
         };
         let id = b.id;
-        let word = search::caret_word(&b.rope, &b.view.sel());
-        let key = (id, b.version, word.clone());
+        let word = search::caret_word(b.rope(), &b.view.sel());
+        let key = (id, b.version(), word.clone());
         let state = &mut self.lsp.doc_highlight;
         if state.key.as_ref() != Some(&key) {
             self.doc_highlight_cancel();
@@ -69,7 +69,7 @@ impl App {
         if state.done || state.since.is_none_or(|since| now < since + DOC_HIGHLIGHT_DELAY) {
             return;
         }
-        let holds = b.doc_highlights.as_ref().is_some_and(|h| h.holds(&b.rope, b.version, &b.view.sel()));
+        let holds = b.doc_highlights.as_ref().is_some_and(|h| h.holds(b.rope(), b.version(), &b.view.sel()));
         let Some(word) = word.filter(|_| !holds) else {
             state.done = true;
             return;
@@ -83,7 +83,7 @@ impl App {
             return;
         }
         let Some(b) = self.editor.active_buffer() else { return };
-        let at = pos::position(&b.rope, b.view.sel().head);
+        let at = pos::position(b.rope(), b.view.sel().head);
         let params = json!({"position": at});
         if let Ok(req) = self.lsp_send(id, at, DOCUMENT_HIGHLIGHT, params, PendingTag::DocumentHighlight, false) {
             self.lsp.doc_highlight.req = Some((req, word));
@@ -115,7 +115,7 @@ impl App {
             return tracing::debug!("dropping a superseded document highlight answer");
         };
         let Some(b) = self.editor.index_of_id(t.buffer).map(|i| &mut self.editor.buffers[i]) else { return };
-        if b.version != t.version {
+        if b.version() != t.version {
             return tracing::debug!("dropping a stale document highlight answer");
         }
         if let Err(e) = &result {
@@ -131,7 +131,7 @@ impl App {
                         Some(DocumentHighlightKind::WRITE) => HighlightKind::Write,
                         _ => HighlightKind::Text,
                     };
-                    (pos::char_index(&b.rope, h.range.start)..pos::char_index(&b.rope, h.range.end), kind)
+                    (pos::char_index(b.rope(), h.range.start)..pos::char_index(b.rope(), h.range.end), kind)
                 })
                 .collect();
             DocHighlights::new(t.version, word, spans)
@@ -198,7 +198,7 @@ mod tests {
     }
 
     fn version(app: &App) -> u64 {
-        app.editor.active_buffer().unwrap().version
+        app.editor.active_buffer().unwrap().version()
     }
 
     /// The server's answer for `x` as rust-analyzer gave it: unsorted.
@@ -274,7 +274,7 @@ mod tests {
         // The `y` of `let y = x`.
         app.editor.active_buffer_mut().unwrap().goto_line(3, 8);
         let b = app.editor.active_buffer().unwrap();
-        assert!(!stored(&app).unwrap().holds(&b.rope, b.version, &b.view.sel()), "the answer is for x");
+        assert!(!stored(&app).unwrap().holds(b.rope(), b.version(), &b.view.sel()), "the answer is for x");
         settle(&mut app);
         let req = server.recv("textDocument/documentHighlight").await;
         assert_eq!(req["params"]["position"], json!({"line": 3, "character": 8}));

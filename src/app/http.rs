@@ -210,7 +210,7 @@ mod tests {
 
     fn goto_line(app: &mut App, line: usize) {
         let b = app.editor.active_buffer_mut().unwrap();
-        let at = b.rope.line_to_char(line);
+        let at = b.rope().line_to_char(line);
         b.view.sels.primary_mut().head = at;
     }
 
@@ -228,7 +228,7 @@ mod tests {
         let text = format!("### Ping\nGET http://127.0.0.1:{port}/\nAccept: text/plain\n");
         let path = load(&mut app, "api.http", &text);
         let b = app.editor.active_buffer_mut().unwrap();
-        let at = b.rope.line_to_char(2) - 1;
+        let at = b.rope().line_to_char(2) - 1;
         b.view.sels.primary_mut().anchor = at;
         b.view.sels.primary_mut().head = at;
         app.perform(Action::Editor(EditorAction::InsertText("typed".into())));

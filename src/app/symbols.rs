@@ -434,7 +434,7 @@ mod tests {
         handle_next(&mut app, |m| matches!(m, AppMsg::FileLoaded { .. })).await;
         assert_eq!(app.editor.active_path(), Some(b.as_path()));
         let buf = app.editor.active_buffer().unwrap();
-        assert_eq!(crate::editor::selection::pos_to_line_col(&buf.rope, buf.view.sel().head), (0, 7));
+        assert_eq!(crate::editor::selection::pos_to_line_col(buf.rope(), buf.view.sel().head), (0, 7));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

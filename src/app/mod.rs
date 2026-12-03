@@ -3615,8 +3615,8 @@ pub(crate) mod tests {
         assert_eq!(app.editor.active_path(), Some(path.as_path()));
         let b = app.editor.active_buffer().unwrap();
         assert_eq!(b.text(), "// foo in root\nfn name() {\n    \n}\n");
-        let (line, a, h) = (b.rope.char_to_line(b.view.sel().head), b.view.sel().anchor, b.view.sel().head);
-        let l1 = b.rope.line_to_char(1);
+        let (line, a, h) = (b.rope().char_to_line(b.view.sel().head), b.view.sel().anchor, b.view.sel().head);
+        let l1 = b.rope().line_to_char(1);
         assert_eq!((line, a - l1, h - l1), (1, 3, 7), "`name` is selected");
         assert!(app.editor.snippet_active());
         assert!(app.editor.active_buffer().unwrap().dirty());
@@ -3852,14 +3852,14 @@ pub(crate) mod tests {
         app.perform(Action::App(AppAction::KeymapReference));
         let tab = app.editor.active_buffer().unwrap();
         assert!(tab.name == "Keymap Reference" && tab.path.is_none() && tab.read_only, "{:?}", tab.name);
-        let first = tab.rope.to_string();
+        let first = tab.rope().to_string();
         assert!(first.contains("Ctrl+Alt+Shift+K"), "{first}");
         assert!(!first.contains("decoy"));
         let count = app.editor.buffers.len();
         app.keymap.bind_str("global", "ctrl-alt-shift-k", "none").unwrap();
         app.perform(Action::App(AppAction::KeymapReference));
         assert_eq!(app.editor.buffers.len(), count);
-        let second = app.editor.active_buffer().unwrap().rope.to_string();
+        let second = app.editor.active_buffer().unwrap().rope().to_string();
         assert_ne!(first, second);
         assert!(!second.contains("Ctrl+Alt+Shift+K"), "{second}");
         let _ = std::fs::remove_dir_all(&dir);

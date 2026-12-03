@@ -67,7 +67,7 @@ impl App {
             return false;
         }
         let Some(rel) = self.rel_path(&path) else { return false };
-        let line = b.rope.char_to_line(head);
+        let line = b.rope().char_to_line(head);
         let roots = graph::roots(&mut self.symbols, &word, &rel, line);
         if roots.is_empty() {
             self.lsp_hint(if self.symbols.indexing() {
@@ -397,7 +397,7 @@ impl App {
         for (d, disk) in children {
             let (line, col) = (d.symbol.line, d.symbol.col);
             let abs = root.join(&*d.path);
-            let open = self.editor.index_of(&abs).map(|i| &self.editor.buffers[i]).filter(|b| line < b.rope.len_lines());
+            let open = self.editor.index_of(&abs).map(|i| &self.editor.buffers[i]).filter(|b| line < b.rope().len_lines());
             let text = match open {
                 Some(b) => Some(b.line_text(line)),
                 None => disk,
@@ -602,7 +602,7 @@ mod tests {
 
     fn caret(app: &App) -> (usize, usize) {
         let b = app.editor.active_buffer().unwrap();
-        crate::editor::selection::pos_to_line_col(&b.rope, b.view.sel().head)
+        crate::editor::selection::pos_to_line_col(b.rope(), b.view.sel().head)
     }
 
     fn toasts(app: &App) -> Vec<String> {

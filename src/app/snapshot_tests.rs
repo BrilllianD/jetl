@@ -442,7 +442,7 @@ async fn editor_doc_highlights() {
     // The server's answer for the `x` at the caret: writes on lines 0 and 1,
     // reads on lines 1 and 2; line 3's `x` is not listed.
     let b = app.editor.active_buffer_mut().unwrap();
-    b.doc_highlights = Some(DocHighlights::new(b.version, 4..5, vec![(4..5, Write), (11..12, Write), (16..17, Read), (25..26, Read)]));
+    b.doc_highlights = Some(DocHighlights::new(b.version(), 4..5, vec![(4..5, Write), (11..12, Write), (16..17, Read), (25..26, Read)]));
     let mut marks = editor_marks(&app.theme);
     marks.push(Mark::bg('W', "write", app.theme.occurrence_write));
     marks.push(Mark::bg('R', "read", app.theme.occurrence_read));
@@ -481,7 +481,7 @@ async fn markdown_preview() {
     editor(app, EditorAction::MarkdownPreview);
     // The caret on a blank line, so no occurrence highlight covers the heading.
     let b = app.editor.active_buffer_mut().unwrap();
-    let at = b.rope.line_to_char(2);
+    let at = b.rope().line_to_char(2);
     b.view.sels = Selection::point(at).into();
     let term = draw_editor(app, 80, 24);
     let mut marks = editor_marks(&app.theme);
@@ -560,7 +560,7 @@ async fn editor_semantic_tokens() {
         tok("u32", 0, "no.such.capture"),
     ]);
     // The caret on the empty last line: no occurrence highlight over the tokens.
-    b.view.sels = Selection::point(b.rope.len_chars()).into();
+    b.view.sels = Selection::point(b.rope().len_chars()).into();
     let term = draw_editor(app, 50, 12);
     let mut marks = editor_marks(&app.theme);
     marks.push(Mark::style('P', "parameter", param));
@@ -3884,7 +3884,7 @@ async fn surround_with_dialog() {
     load(app, "main.rs", "fn main() {\n    a();\n    b();\n}\n");
     app.focus.set(PanelId::Editor);
     let b = app.editor.active_buffer_mut().unwrap();
-    let (a, h) = (b.rope.line_to_char(1), b.rope.line_to_char(3));
+    let (a, h) = (b.rope().line_to_char(1), b.rope().line_to_char(3));
     b.view.set_sel(Selection::new(a, h));
     app.perform(Action::Editor(EditorAction::SurroundWith));
     let term = draw_app(app, 80, 24);
@@ -3899,7 +3899,7 @@ async fn pipe_selection_dialog() {
     load(app, "notes.txt", "pear\napple\nfig\n");
     app.focus.set(PanelId::Editor);
     let b = app.editor.active_buffer_mut().unwrap();
-    let end = b.rope.line_to_char(2);
+    let end = b.rope().line_to_char(2);
     b.view.set_sel(Selection::new(0, end));
     app.format.pipe_history = vec!["sort".into(), "tr a-z A-Z".into()];
     app.perform(Action::Editor(EditorAction::PipeSelection));
@@ -3937,7 +3937,7 @@ async fn hover_popup() {
         kind: lsp_types::MarkupKind::Markdown,
         value: "```rust\nfn add_one(x: u32) -> u32\n```\n---\n# add_one\nAdds **one** to `x`, wrapping at `u32::MAX`; see [the docs](https://example.org/add_one) for more.".into(),
     });
-    let popup = crate::ui::hover::HoverPopup::new(app.editor.focused_group().id, b.id, b.version, b.view.sel().head, contents, hl);
+    let popup = crate::ui::hover::HoverPopup::new(app.editor.focused_group().id, b.id, b.version(), b.view.sel().head, contents, hl);
     app.hover = Some(popup.expect("hover text"));
     let term = draw_app(app, 80, 20);
     // Code lines keep the editor background; prose is on the popup's.
@@ -3957,7 +3957,7 @@ async fn quick_definition_popup() {
     moves(app, Motion::Right, 14);
     app.focus.set(PanelId::Editor);
     let b = app.editor.active_buffer().unwrap();
-    let (group, id, version, head) = (app.editor.focused_group().id, b.id, b.version, b.view.sel().head);
+    let (group, id, version, head) = (app.editor.focused_group().id, b.id, b.version(), b.view.sel().head);
     let code = "pub fn add_one(x: u32) -> u32 {\n    x.wrapping_add(1)\n}";
     let lines = super::lsp_nav::definition_lines("src/math.rs:12", code, crate::editor::syntax::language_for_name("rust"), &app.theme);
     app.hover = crate::ui::hover::HoverPopup::from_lines(group, id, version, head, lines);
@@ -4017,7 +4017,7 @@ async fn completion_popup() {
     app.focus.set(PanelId::Editor);
     // The list as a completion answer makes it, filtered by `pri`.
     let b = app.editor.active_buffer().unwrap();
-    let origin = Origin::new(b.id, &b.rope, b.view.sel().head);
+    let origin = Origin::new(b.id, b.rope(), b.view.sel().head);
     let (items, incomplete) = crate::lsp::completion::parse(serde_json::json!([
         {"label": "println!", "kind": 3, "detail": "macro_rules! println"},
         {"label": "print!", "kind": 3, "detail": "macro_rules! print", "labelDetails": {"detail": "(…)"}},
@@ -4050,7 +4050,7 @@ async fn completion_popup_snippets() {
     app.focus.set(PanelId::Editor);
     let b = app.editor.active_buffer().unwrap();
     let id = b.id;
-    let origin = Origin::new(id, &b.rope, b.view.sel().head);
+    let origin = Origin::new(id, b.rope(), b.view.sel().head);
     let at = origin.start;
     let (items, incomplete) = crate::lsp::completion::parse(serde_json::json!([
         {"label": "fn_ptr", "kind": 3, "detail": "fn()"},
@@ -4082,7 +4082,7 @@ fn completion_with_docs(app: &mut App, w: u16, h: u16, wide: bool) -> Terminal<T
     editor(app, EditorAction::Move(Motion::LineEnd, false));
     app.focus.set(PanelId::Editor);
     let b = app.editor.active_buffer().unwrap();
-    let origin = Origin::new(b.id, &b.rope, b.view.sel().head);
+    let origin = Origin::new(b.id, b.rope(), b.view.sel().head);
     let docs = "Prints to the standard output, with a newline.\n\n```rust\nprintln!(\"{}\", 1);\n```\n\nSee also `print!`.";
     let mut list = vec![
         serde_json::json!({"label": "println!", "kind": 3, "detail": "fn println!(…)", "documentation": {"kind": "markdown", "value": docs}}),
@@ -4222,7 +4222,7 @@ async fn editor_lightbulb() {
     app.sync_diag_marks();
     let b = app.editor.active_buffer_mut().unwrap();
     b.goto_line(1, 4);
-    b.lightbulb = Some((b.version, 1));
+    b.lightbulb = Some((b.version(), 1));
     let term = draw_editor(app, 40, 6);
     let mut marks = vec![Mark::style('L', "lightbulb", app.theme.lightbulb)];
     marks.extend(editor_marks(&app.theme));
@@ -4235,7 +4235,7 @@ async fn editor_lightbulb() {
     let line = row_text(term.backend().buffer(), 2, 40);
     assert!(line.contains('✖') && !line.contains('✱'), "{line}");
     let b = app.editor.active_buffer_mut().unwrap();
-    b.lightbulb = Some((b.version + 1, 1));
+    b.lightbulb = Some((b.version() + 1, 1));
     let term = draw_editor(app, 40, 6);
     let line = row_text(term.backend().buffer(), 2, 40);
     assert!(line.contains('✖') && !line.contains('✱'), "{line}");
@@ -4531,7 +4531,7 @@ async fn editor_inline_values() {
     load(app, "m.rs", "fn add(a: i32, b: i32) -> i32 {\n    let sum = a + b;\n    sum\n}\nfn main() {\n    add(1, 2);\n}\n");
     let b = app.editor.active_buffer_mut().unwrap();
     // A language-server hint at the end of line 2: the value comes one space after it.
-    let end = b.rope.line_to_char(2) + 7;
+    let end = b.rope().line_to_char(2) + 7;
     b.inlays.set(vec![Inlay::new(end, "-> i32", true, false, false).unwrap()], 0, 0..3);
     b.set_frame_values(2, &[("a", "1", false), ("b", "2", false), ("sum", "3", false)]);
     b.view.set_sel(Selection::point(0));

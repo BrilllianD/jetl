@@ -194,11 +194,11 @@ impl App {
                 .editor
                 .buffers
                 .iter()
-                .filter_map(|b| b.path.as_ref().filter(|p| p.starts_with(&path)).map(|p| (p.clone(), CaptureText::Rope(b.rope.clone()))))
+                .filter_map(|b| b.path.as_ref().filter(|p| p.starts_with(&path)).map(|p| (p.clone(), CaptureText::Rope(b.rope().clone()))))
                 .collect();
             self.history.put_label_dir(path, open, name, self.workspace.root.clone())
         } else {
-            let tab = self.editor.index_of(&path).map(|i| CaptureText::Rope(self.editor.buffers[i].rope.clone()));
+            let tab = self.editor.index_of(&path).map(|i| CaptureText::Rope(self.editor.buffers[i].rope().clone()));
             self.history.put_label(path, tab, name)
         };
         if !queued {
@@ -369,7 +369,7 @@ impl App {
         if !matches!(self.history_panel.diff_state().0, Some(DiffKey::Local { path: p, .. }) if p == path) {
             return;
         }
-        if self.editor.index_of(path).is_some_and(|i| self.editor.buffers[i].version != *v) {
+        if self.editor.index_of(path).is_some_and(|i| self.editor.buffers[i].version() != *v) {
             self.with_history_panel(|p, cx| p.reload_diff(cx));
         }
     }
@@ -377,8 +377,8 @@ impl App {
     fn start_local_diff(&mut self, key: DiffKey, seq: u64) {
         let DiffKey::Local { path, id, .. } = &key else { return };
         let tab = self.editor.index_of(path);
-        self.local_diff_follow = tab.map(|i| (path.clone(), self.editor.buffers[i].version, Instant::now()));
-        let current = self.editor.index_of(path).map(|i| self.editor.buffers[i].rope.clone());
+        self.local_diff_follow = tab.map(|i| (path.clone(), self.editor.buffers[i].version(), Instant::now()));
+        let current = self.editor.index_of(path).map(|i| self.editor.buffers[i].rope().clone());
         let (dir, path, id) = (self.history.dir().to_path_buf(), path.clone(), id.clone());
         let (tx, tab_width) = (self.bus_tx.clone(), self.git.tab_width);
         tokio::task::spawn_blocking(move || {

@@ -270,9 +270,10 @@ impl App {
         let root = self.workspace.root.clone();
         // Edits reparse at once, a freshly opened file waits for its first frame.
         if let Some(b) = self.editor.active_buffer_mut()
+            && let rope = b.rope().clone()
             && let Some(s) = &mut b.syntax
         {
-            s.reparse(&b.rope);
+            s.reparse(&rope);
         }
         let saved = || format!("{feature} needs a saved file");
         let b = self.editor.active_buffer().ok_or_else(saved)?;
@@ -282,24 +283,24 @@ impl App {
             return Err(unsupported.into());
         }
         let caret = b.view.sels.primary().head;
-        let tree = b.syntax.as_ref().and_then(|s| s.tree_at_char(&b.rope, caret));
-        let byte = b.rope.char_to_byte(caret.min(b.rope.len_chars()));
+        let tree = b.syntax.as_ref().and_then(|s| s.tree_at_char(b.rope(), caret));
+        let byte = b.rope().char_to_byte(caret.min(b.rope().len_chars()));
         let none = || "No test at the caret".to_string();
         let tree = tree.ok_or_else(none)?;
         let (found, command, rust) = match lang {
             "rust" => {
-                let f = caret::rust_test_at(tree, &b.rope, byte).ok_or_else(none)?;
+                let f = caret::rust_test_at(tree, b.rope(), byte).ok_or_else(none)?;
                 let t = caret::rust_test(&file, &root, &f);
                 let c = (t.dir.clone(), t.command());
                 (f, c, Some(t))
             }
             "python" => {
-                let f = caret::python_test_at(tree, &b.rope, byte).ok_or_else(none)?;
+                let f = caret::python_test_at(tree, b.rope(), byte).ok_or_else(none)?;
                 let c = caret::python_command(&file, &root, &f);
                 (f, c, None)
             }
             _ => {
-                let f = caret::js_test_at(tree, &b.rope, byte).ok_or_else(none)?;
+                let f = caret::js_test_at(tree, b.rope(), byte).ok_or_else(none)?;
                 let c = caret::js_command(&file, &root, &f)?;
                 (f, c, None)
             }

@@ -530,7 +530,7 @@ impl App {
         match target {
             GotoTarget::Char { line, col } => (line, col),
             GotoTarget::Utf16(pos) => match self.editor.active_buffer() {
-                Some(b) => crate::editor::selection::pos_to_line_col(&b.rope, crate::lsp::pos::char_index(&b.rope, pos)),
+                Some(b) => crate::editor::selection::pos_to_line_col(b.rope(), crate::lsp::pos::char_index(b.rope(), pos)),
                 None => (0, 0),
             },
         }
@@ -1034,7 +1034,7 @@ mod tests {
     async fn clean_tabs_reload_only_after_worktree_ops_that_succeeded() {
         let (mut app, dir) = test_app("msg-reload");
         let path = load(&mut app, "a.txt", "one\n");
-        let text = |app: &App| app.editor.buffers[app.editor.index_of(&path).unwrap()].rope.to_string();
+        let text = |app: &App| app.editor.buffers[app.editor.index_of(&path).unwrap()].rope().to_string();
         std::fs::write(&path, "two\n").unwrap();
 
         done(&mut app, GitOp::Fetch, "git fetch", true, "");
@@ -1063,7 +1063,7 @@ mod tests {
         let i = app.editor.index_of(&path).unwrap();
         app.editor.buffers[i].insert("x", TxKind::Typing);
         handle_next(&mut app, |m| matches!(m, AppMsg::CleanTexts { .. })).await;
-        assert_eq!(app.editor.buffers[i].rope.to_string(), "xone\n");
+        assert_eq!(app.editor.buffers[i].rope().to_string(), "xone\n");
         assert!(app.editor.buffers[i].dirty());
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1079,7 +1079,7 @@ mod tests {
         let generation = app.workspace.generation + 1;
         app.handle_msg(AppMsg::CleanTexts { generation, seq, texts });
         let i = app.editor.index_of(&path).unwrap();
-        assert_eq!(app.editor.buffers[i].rope.to_string(), "one\n");
+        assert_eq!(app.editor.buffers[i].rope().to_string(), "one\n");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

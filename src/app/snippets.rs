@@ -53,7 +53,7 @@ pub(super) fn snippet_clock() -> (i64, i64) {
 /// Whether `pos` of `b` lies in a string or comment by its parse; false
 /// without a grammar or a tree.
 fn in_string_or_comment(b: &Buffer, pos: usize) -> bool {
-    b.syntax.as_ref().and_then(|s| s.tree_at_char(&b.rope, pos)).is_some_and(|t| in_literal_at(&b.rope, t, pos))
+    b.syntax.as_ref().and_then(|s| s.tree_at_char(b.rope(), pos)).is_some_and(|t| in_literal_at(b.rope(), t, pos))
 }
 
 /// `body` with each `\t` as `unit` and each later line indented by `indent`.
@@ -139,11 +139,11 @@ fn prefix_before_caret(b: &Buffer) -> Option<(usize, String)> {
         return None;
     }
     let head = b.view.sel().head;
-    let start = word_start(&b.rope, head);
-    if start == head || (head < b.rope.len_chars() && is_word_char(b.rope.char(head))) {
+    let start = word_start(b.rope(), head);
+    if start == head || (head < b.rope().len_chars() && is_word_char(b.rope().char(head))) {
         return None;
     }
-    Some((start, b.rope.slice(start..head).to_string()))
+    Some((start, b.rope().slice(start..head).to_string()))
 }
 
 impl App {
@@ -155,8 +155,8 @@ impl App {
         }
         let Some(b) = self.editor.index_of_id(id).map(|i| &self.editor.buffers[i]) else { return Vec::new() };
         let lang = b.language().map(|d| d.name);
-        let at = at.min(b.rope.len_chars());
-        let line = b.rope.line(b.rope.char_to_line(at));
+        let at = at.min(b.rope().len_chars());
+        let line = b.rope().line(b.rope().char_to_line(at));
         let indent: String = line.chars().take_while(|&c| c == ' ' || c == '\t').collect();
         let unit = b.indent.unit();
         self.snippets.for_language(lang).into_iter().map(|s| snippet_item(s, &indent, &unit)).collect()
@@ -185,9 +185,10 @@ impl App {
             return;
         }
         if let Some(b) = self.editor.active_buffer_mut()
+            && let rope = b.rope().clone()
             && let Some(s) = b.syntax.as_mut()
         {
-            s.reparse(&b.rope);
+            s.reparse(&rope);
         }
     }
 
@@ -213,7 +214,7 @@ impl App {
             let b = self.editor.active_buffer().filter(|b| !b.read_only)?;
             let (start, prefix) = prefix_before_caret(b)?;
             let item = self.snippet_items(b.id, start).into_iter().find(|i| i.label == prefix)?;
-            Some((Origin::new(b.id, &b.rope, b.view.sel().head), item))
+            Some((Origin::new(b.id, b.rope(), b.view.sel().head), item))
         })();
         let Some((origin, item)) = found else {
             self.lsp_hint("No snippet for the word before the caret");
@@ -240,7 +241,7 @@ impl App {
         if found.is_empty() {
             return self.lsp_hint("No live template uses $TM_SELECTED_TEXT here");
         }
-        if b.view.sels.iter().all(|s| surround_range(&b.rope, s).is_empty()) {
+        if b.view.sels.iter().all(|s| surround_range(b.rope(), s).is_empty()) {
             return self.lsp_hint("Nothing to surround");
         }
         let rows = found
@@ -249,7 +250,7 @@ impl App {
             .collect();
         let prefixes = found.iter().map(|s| s.prefix.clone()).collect();
         self.dialog =
-            Some(Dialog::choice(DialogId::SurroundWith { buffer: b.id, version: b.version, prefixes }, "Surround With", "", rows));
+            Some(Dialog::choice(DialogId::SurroundWith { buffer: b.id, version: b.version(), prefixes }, "Surround With", "", rows));
         self.dispatcher.reset();
     }
 
@@ -257,7 +258,7 @@ impl App {
     /// buffer changed since the dialog opened.
     pub(super) fn surround_chosen(&mut self, buffer: BufferId, version: u64, prefix: Option<String>) {
         let Some(prefix) = prefix else { return };
-        let Some(b) = self.editor.active_buffer().filter(|b| b.id == buffer && b.version == version) else { return };
+        let Some(b) = self.editor.active_buffer().filter(|b| b.id == buffer && b.version() == version) else { return };
         let Some(s) = self.snippets.exact(b.language().map(|d| d.name), &prefix).cloned() else { return };
         self.surround_apply(&s);
     }
@@ -273,7 +274,7 @@ impl App {
         let unit = b.indent.unit();
         let mut kept: Vec<(usize, Range<usize>)> = Vec::new();
         for (i, sel) in b.view.sels.iter().enumerate() {
-            let r = surround_range(&b.rope, sel);
+            let r = surround_range(b.rope(), sel);
             if !r.is_empty() && kept.last().is_none_or(|(_, p)| *p != r) {
                 kept.push((i, r));
             }
@@ -281,16 +282,16 @@ impl App {
         let mut edits: Vec<CharEdit> = Vec::new();
         let mut stops_at: Vec<(usize, Vec<Tabstop>)> = Vec::new();
         for (k, (_, r)) in kept.iter().enumerate() {
-            let line = b.rope.char_to_line(r.start);
-            let indent: String = b.rope.line(line).chars().take_while(|&c| c == ' ' || c == '\t').collect();
-            let selected = dedent(&b.rope.slice(r.clone()).to_string(), &indent);
+            let line = b.rope().char_to_line(r.start);
+            let indent: String = b.rope().line(line).chars().take_while(|&c| c == ' ' || c == '\t').collect();
+            let selected = dedent(&b.rope().slice(r.clone()).to_string(), &indent);
             let body = adjust_body(&s.body, &indent, &unit);
             let vars = SnippetVars { selected, cursor: k, ..SnippetVars::new(b, &root, r.clone(), now, offset) };
             let (text, at, stops) = snippet_text(&body, &|n| vars.get(n), &indent, crlf);
             edits.push(CharEdit::new(r.start, r.end, text));
             stops_at.push((at, stops));
         }
-        let Ok(plan) = edits::plan(&b.rope, &edits) else {
+        let Ok(plan) = edits::plan(b.rope(), &edits) else {
             return self.lsp_hint("Surround With: the selections overlap");
         };
         let mut session = None;
@@ -325,9 +326,9 @@ impl App {
             Selections::new(ranges, primary.unwrap_or(0))
         };
         let Some(b) = self.editor.active_buffer_mut() else { return };
-        let before = b.version;
+        let before = b.version();
         b.apply(plan.changes, sels, TxKind::Other);
-        if let Some(mut s) = session.filter(|_| b.version != before) {
+        if let Some(mut s) = session.filter(|_| b.version() != before) {
             s.attach(b);
             self.editor.set_snippet(Some(s));
         }
@@ -342,13 +343,13 @@ impl App {
         let root = self.workspace.root.clone();
         let Some(b) = self.editor.active_buffer().filter(|b| !b.read_only) else { return };
         let crlf = b.line_ending == LineEnding::CrLf;
-        let at_end = b.rope.len_chars();
+        let at_end = b.rope().len_chars();
         let vars = SnippetVars::new(b, &root, at_end..at_end, now, offset);
         let (text, at, stops) = snippet_text(body, &|n| vars.get(n), "", crlf);
         if text.is_empty() {
             return;
         }
-        let Ok(plan) = edits::plan(&b.rope, &[CharEdit::new(at_end, at_end, text)]) else { return };
+        let Ok(plan) = edits::plan(b.rope(), &[CharEdit::new(at_end, at_end, text)]) else { return };
         let shift = plan.starts[0];
         let stops: Vec<Tabstop> = stops.into_iter().map(|t| Tabstop { range: t.range.start + shift..t.range.end + shift, ..t }).collect();
         let session = SnippetSession::new(b.id, group, stops);
@@ -357,9 +358,9 @@ impl App {
             None => Selections::point(shift + at),
         };
         let Some(b) = self.editor.active_buffer_mut() else { return };
-        let before = b.version;
+        let before = b.version();
         b.apply(plan.changes, sels, TxKind::Other);
-        if let Some(mut s) = session.filter(|_| b.version != before) {
+        if let Some(mut s) = session.filter(|_| b.version() != before) {
             s.attach(b);
             self.editor.set_snippet(Some(s));
         }
@@ -370,7 +371,7 @@ impl App {
     /// Ctrl+Space without a server. False when none matches.
     pub(super) fn snippet_popup(&mut self, origin: Origin) -> bool {
         let Some(b) = self.editor.active_buffer().filter(|b| b.id == origin.buffer) else { return false };
-        let Some(prefix) = origin.prefix(&b.rope, b.view.sel().head) else { return false };
+        let Some(prefix) = origin.prefix(b.rope(), b.view.sel().head) else { return false };
         let items = self.snippet_items(origin.buffer, origin.start);
         let mut state = CompletionState::new(origin, Vec::new(), false, &prefix, &mut self.lsp.completion.matcher);
         state.add_snippets(items, &mut self.lsp.completion.matcher);
@@ -466,12 +467,12 @@ mod tests {
 
     fn selected(app: &App) -> String {
         let b = app.editor.active_buffer().unwrap();
-        b.rope.slice(b.view.sel().range()).to_string()
+        b.rope().slice(b.view.sel().range()).to_string()
     }
 
     fn caret_line(app: &App) -> String {
         let b = app.editor.active_buffer().unwrap();
-        let (line, col) = pos_to_line_col(&b.rope, b.view.sel().head);
+        let (line, col) = pos_to_line_col(b.rope(), b.view.sel().head);
         let mut l: Vec<char> = b.line_text(line).chars().collect();
         l.insert(col, '|');
         l.into_iter().collect()
@@ -816,7 +817,7 @@ mod tests {
 
     fn select(app: &mut App, from: (usize, usize), to: (usize, usize)) {
         let b = app.editor.active_buffer_mut().unwrap();
-        let (a, h) = (line_col_to_pos(&b.rope, from.0, from.1), line_col_to_pos(&b.rope, to.0, to.1));
+        let (a, h) = (line_col_to_pos(b.rope(), from.0, from.1), line_col_to_pos(b.rope(), to.0, to.1));
         b.view.set_sel(Selection::new(a, h));
     }
 
@@ -990,7 +991,7 @@ mod tests {
         let heads: Vec<usize> = b.view.sels.iter().map(|s| s.head).collect();
         assert_eq!(heads.len(), 2);
         assert!(b.view.sels.iter().all(|s| s.is_empty()));
-        assert_eq!(heads, [b.rope.line_to_char(1) + 14, b.rope.line_to_char(2) + 14]);
+        assert_eq!(heads, [b.rope().line_to_char(1) + 14, b.rope().line_to_char(2) + 14]);
         assert!(app.editor.snippet.is_none());
         undo(&mut app);
         assert_eq!(text(&app), TWO);
@@ -1003,13 +1004,13 @@ mod tests {
         app.snippets = user_snippets("rust.toml", SM);
         load_two(&mut app);
         let b = app.editor.active_buffer_mut().unwrap();
-        let l = b.rope.line_to_char(1);
+        let l = b.rope().line_to_char(1);
         b.view.sels = Selections::new(vec![Selection::point(l + 5), Selection::point(l + 6)], 0);
         surround(&mut app, "sm");
         assert_eq!(text(&app), "fn main() {\n    Some(a();)\n    b();\n}\n");
         let b = app.editor.active_buffer().unwrap();
         let heads: Vec<usize> = b.view.sels.iter().map(|s| s.head).collect();
-        let at = b.rope.line_to_char(1) + 14;
+        let at = b.rope().line_to_char(1) + 14;
         assert!(heads.iter().all(|&h| h == at), "{heads:?} want {at}");
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -169,7 +169,7 @@ impl App {
         let Some(b) = self.editor.index_of_id(id).map(|i| &self.editor.buffers[i]) else { return };
         let (language, indent) = (b.language().map_or("", |l| l.name).to_string(), b.indent);
         let lsp_range =
-            range.clone().map(|r| lsp_types::Range { start: pos::position(&b.rope, r.start), end: pos::position(&b.rope, r.end) });
+            range.clone().map(|r| lsp_types::Range { start: pos::position(b.rope(), r.start), end: pos::position(b.rope(), r.end) });
         let opts = json!({"tabSize": indent.width, "insertSpaces": !indent.hard_tabs});
         let ranged = lsp_range.filter(|_| self.lsp_check(id, RANGE_FORMATTING).is_ok());
         let (method, params) = match ranged {

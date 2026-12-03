@@ -102,7 +102,7 @@ impl App {
     /// Ask at the caret; `trigger` is the trigger character typed.
     fn completion_request(&mut self, kind: u8, trigger: Option<char>, explicit: bool) {
         let Some(b) = self.editor.active_buffer() else { return };
-        let origin = Origin::new(b.id, &b.rope, b.view.sel().head);
+        let origin = Origin::new(b.id, b.rope(), b.view.sel().head);
         let mut context = json!({"triggerKind": kind});
         if let Some(c) = trigger {
             context["triggerCharacter"] = json!(c.to_string());
@@ -154,8 +154,8 @@ impl App {
             return;
         }
         let head = b.view.sel().head;
-        let coming = self.lsp.completion.request.as_ref().is_some_and(|(_, o, _)| o.buffer == b.id && o.prefix(&b.rope, head).is_some());
-        let word = head - completion::word_start(&b.rope, head);
+        let coming = self.lsp.completion.request.as_ref().is_some_and(|(_, o, _)| o.buffer == b.id && o.prefix(b.rope(), head).is_some());
+        let word = head - completion::word_start(b.rope(), head);
         if !coming && word >= self.config.lsp.completion_min_chars.max(1) {
             self.completion_request(INVOKED, None, false);
         }
@@ -176,7 +176,7 @@ impl App {
             .editor
             .active_buffer()
             .filter(|b| here && b.id == p.state.origin.buffer && b.view.sel().is_empty())
-            .and_then(|b| p.state.origin.prefix(&b.rope, b.view.sel().head));
+            .and_then(|b| p.state.origin.prefix(b.rope(), b.view.sel().head));
         let Some(prefix) = prefix else {
             self.completion_close();
             return false;
@@ -340,7 +340,7 @@ impl App {
         let resolved = p.state.order.get(p.state.selected).is_some_and(|i| p.resolved.contains(i));
         let origin = p.state.origin.clone();
         let Some(b) = self.editor.active_buffer() else { return };
-        let pos = crate::lsp::pos::position(&b.rope, b.view.sel().head);
+        let pos = crate::lsp::pos::position(b.rope(), b.view.sel().head);
         let params = serde_json::to_value(&item).unwrap_or(Value::Null);
         let snippet = p.state.order.get(p.state.selected).is_some_and(|&i| p.state.is_snippet(i));
         let resolvable = !resolved && !snippet && self.lsp_caps(origin.buffer).is_some_and(|c| c.has(RESOLVE));
@@ -379,7 +379,7 @@ impl App {
         let (now, offset) = super::snippets::snippet_clock();
         let vars = SnippetVars::new(b, &self.workspace.root, origin.start..b.view.sel().head.max(origin.start), now, offset);
         let Some(b) = self.editor.active_buffer_mut() else { return };
-        if b.id != origin.buffer || !b.view.sel().is_empty() || origin.prefix(&b.rope, b.view.sel().head).is_none() {
+        if b.id != origin.buffer || !b.view.sel().is_empty() || origin.prefix(b.rope(), b.view.sel().head).is_none() {
             return tracing::debug!("completion: the caret left the word; not accepted");
         }
         let crlf = b.line_ending == crate::editor::buffer::LineEnding::CrLf;
@@ -388,7 +388,7 @@ impl App {
         let others: Vec<(usize, usize)> =
             b.view.sels.iter().enumerate().filter(|&(i, s)| i != primary && s.is_empty()).map(|(i, s)| (i, s.head)).collect();
         let heads: Vec<usize> = others.iter().map(|o| o.1).collect();
-        let acc = completion::edit_for(item, origin, &b.rope, b.view.sel().head, &heads, crlf, &|n| vars.get(n));
+        let acc = completion::edit_for(item, origin, b.rope(), b.view.sel().head, &heads, crlf, &|n| vars.get(n));
         // A snippet's tabstops are walked only from a single caret.
         let session = if b.view.sels.is_multi() { None } else { SnippetSession::new(b.id, group, acc.stops.clone()) };
         let sels = match &session {
@@ -412,9 +412,9 @@ impl App {
                 sels
             }
         };
-        let before = b.version;
+        let before = b.version();
         b.apply(acc.changes, sels, TxKind::Other);
-        if let Some(mut s) = session.filter(|_| b.version != before) {
+        if let Some(mut s) = session.filter(|_| b.version() != before) {
             s.attach(b);
             self.editor.set_snippet(Some(s));
         }
@@ -482,7 +482,7 @@ impl App {
             .editor
             .active_buffer()
             .filter(|b| here && b.id == origin.buffer && b.view.sel().is_empty())
-            .and_then(|b| origin.prefix(&b.rope, b.view.sel().head));
+            .and_then(|b| origin.prefix(b.rope(), b.view.sel().head));
         let Some(prefix) = prefix else { return tracing::debug!("dropping a stale completion answer") };
         let armed = explicit || self.completion.as_ref().is_some_and(|p| p.armed);
         let (items, incomplete) = completion::parse(value);
@@ -558,7 +558,7 @@ mod tests {
     /// The caret line with `|` at the caret.
     fn caret_line(app: &App) -> String {
         let b = app.editor.active_buffer().unwrap();
-        let (line, col) = crate::editor::selection::pos_to_line_col(&b.rope, b.view.sel().head);
+        let (line, col) = crate::editor::selection::pos_to_line_col(b.rope(), b.view.sel().head);
         let mut l: Vec<char> = b.line_text(line).chars().collect();
         l.insert(col, '|');
         l.into_iter().collect()
@@ -658,7 +658,7 @@ mod tests {
     /// The selected text of the primary caret.
     fn selected(app: &App) -> String {
         let b = app.editor.active_buffer().unwrap();
-        b.rope.slice(b.view.sel().range()).to_string()
+        b.rope().slice(b.view.sel().range()).to_string()
     }
 
     #[tokio::test]

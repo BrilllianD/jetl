@@ -375,7 +375,7 @@ impl App {
                 (Some(i), _) => {
                     let b = &self.editor.buffers[i];
                     if let Some(path) = b.path.clone() {
-                        slots.push(RecentSlot::Item(item_at(path, &b.rope, p.pos)));
+                        slots.push(RecentSlot::Item(item_at(path, b.rope(), p.pos)));
                     }
                 }
                 (None, Some(path)) => slots.push(RecentSlot::Disk { path, pos: p.pos }),

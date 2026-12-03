@@ -283,7 +283,7 @@ impl App {
         } else {
             self.lsp_check(id, RENAME).map(|_| {
                 let Some(b) = self.editor.active_buffer() else { return };
-                let (word, version) = (word_at(b, b.view.sel().head), b.version);
+                let (word, version) = (word_at(b, b.view.sel().head), b.version());
                 if word.is_empty() {
                     return self.lsp_hint("Cannot rename this element");
                 }
@@ -302,8 +302,8 @@ impl App {
         let name = match serde_json::from_value::<Option<PrepareRenameResponse>>(value).ok().flatten() {
             None => return self.lsp_hint("Cannot rename this element"),
             Some(PrepareRenameResponse::Range(r)) => {
-                let (start, end) = (pos::char_index(&b.rope, r.start), pos::char_index(&b.rope, r.end));
-                b.rope.slice(start..end.max(start)).to_string()
+                let (start, end) = (pos::char_index(b.rope(), r.start), pos::char_index(b.rope(), r.end));
+                b.rope().slice(start..end.max(start)).to_string()
             }
             Some(PrepareRenameResponse::RangeWithPlaceholder { placeholder, .. }) => placeholder,
             Some(PrepareRenameResponse::DefaultBehavior { .. }) => word_at(b, b.view.sel().head),
@@ -339,7 +339,7 @@ impl App {
         if name.is_empty() {
             return;
         }
-        let same = self.editor.active_buffer().is_some_and(|b| b.version == t.version);
+        let same = self.editor.active_buffer().is_some_and(|b| b.version() == t.version);
         if !same || self.caret_position() != Some((t.buffer, t.pos)) {
             return self.lsp_hint("The file changed; rename again");
         }
@@ -365,7 +365,7 @@ impl App {
         if self.dialog.is_some() {
             return;
         }
-        let t = DocTag { buffer: id, version: b.version, pos, seq: 0, group: self.editor.focused_group().id };
+        let t = DocTag { buffer: id, version: b.version(), pos, seq: 0, group: self.editor.focused_group().id };
         let msg = if self.scip_rename_symbol(id, &word).is_some() {
             format!("Rename '{word}' to:")
         } else {
@@ -391,7 +391,7 @@ impl App {
         }
         let enc = ix.doc(&rel)?.encoding;
         let b = self.editor.buffers.iter().find(|b| b.id == id)?;
-        matches!(rename_preview::check_span(&b.rope, span, enc, word), SpanCheck::Exact(..)).then_some((rel, sym, set, span))
+        matches!(rename_preview::check_span(b.rope(), span, enc, word), SpanCheck::Exact(..)).then_some((rel, sym, set, span))
     }
 
     /// The snapshot of the index a SCIP rename of `old` to `new` needs, taken on the main thread: the occurrences of
@@ -436,7 +436,7 @@ impl App {
         if name.is_empty() {
             return None;
         }
-        let same = self.editor.active_buffer().is_some_and(|b| b.version == t.version);
+        let same = self.editor.active_buffer().is_some_and(|b| b.version() == t.version);
         if !same || self.caret_position() != Some((t.buffer, t.pos)) {
             self.lsp_hint("The file changed; rename again");
             return None;
@@ -465,9 +465,9 @@ impl App {
     /// and definitions excluded.
     fn text_rename_open(&mut self, old: String, name: String, path: PathBuf) {
         let caret = self.editor.active_buffer().map(|b| {
-            let start = crate::editor::selection::word_at(&b.rope, b.view.sel().head).start;
-            let line = b.rope.char_to_line(start);
-            (line, start - b.rope.line_to_char(line))
+            let start = crate::editor::selection::word_at(b.rope(), b.view.sel().head).start;
+            let line = b.rope().char_to_line(start);
+            (line, start - b.rope().line_to_char(line))
         });
         let purpose = UsagesFor::TextRename { old: old.clone(), new: name, path: path.clone(), caret, find_seq: self.find.current_seq() };
         if let Some(seq) = self.fallback_spawn(&old, &path, purpose) {
@@ -613,7 +613,9 @@ impl App {
         self.editor
             .buffers
             .iter()
-            .filter_map(|b| Some(OpenText { path: b.path.clone()?, id: b.id, rope: b.rope.clone(), version: b.version, dirty: b.dirty() }))
+            .filter_map(|b| {
+                Some(OpenText { path: b.path.clone()?, id: b.id, rope: b.rope().clone(), version: b.version(), dirty: b.dirty() })
+            })
             .collect()
     }
 
@@ -729,11 +731,11 @@ impl App {
         let r = b.view.sel().range();
         let range = match what {
             ActionsFor::OrganizeImports => {
-                lsp_types::Range::new(lsp_types::Position::new(0, 0), pos::position(&b.rope, b.rope.len_chars()))
+                lsp_types::Range::new(lsp_types::Position::new(0, 0), pos::position(b.rope(), b.rope().len_chars()))
             }
-            _ => lsp_types::Range::new(pos::position(&b.rope, r.start), pos::position(&b.rope, r.end)),
+            _ => lsp_types::Range::new(pos::position(b.rope(), r.start), pos::position(b.rope(), r.end)),
         };
-        let (id, head, version, path) = (b.id, pos::position(&b.rope, b.view.sel().head), b.version, b.path.clone());
+        let (id, head, version, path) = (b.id, pos::position(b.rope(), b.view.sel().head), b.version(), b.path.clone());
         let diagnostics = self.diagnostics_overlapping(b, range);
         let mut context = json!({"diagnostics": diagnostics, "triggerKind": 1});
         if !what.only().is_empty() {
@@ -1052,7 +1054,7 @@ impl App {
 
     /// Every open buffer with a path and its `Buffer::version`.
     fn open_versions(&self) -> HashMap<BufferId, u64> {
-        self.editor.buffers.iter().filter(|b| b.path.is_some()).map(|b| (b.id, b.version)).collect()
+        self.editor.buffers.iter().filter(|b| b.path.is_some()).map(|b| (b.id, b.version())).collect()
     }
 
     /// `server` went away: its command will not be answered.
@@ -1079,7 +1081,7 @@ impl App {
                 }
                 let b = self.editor.buffers.iter().find(|b| b.path.as_deref() == Some(f.path.as_path()))?;
                 let sent = self.lsp.edit.command.as_ref()?.versions.get(&b.id)?;
-                (*sent != b.version).then(|| b.name.clone())
+                (*sent != b.version()).then(|| b.name.clone())
             });
             if let Some(name) = moved {
                 return self.edits_refused(origin, format!("{name} changed while the command ran"));
@@ -1124,7 +1126,7 @@ impl App {
             .into_iter()
             .map(|r| {
                 let line = r.pos.line as usize;
-                let text = if line < b.rope.len_lines() { b.line_text(line) } else { String::new() };
+                let text = if line < b.rope().len_lines() { b.line_text(line) } else { String::new() };
                 let col = pos::line_char_col(&text, r.pos.character);
                 let shown = format!("{}{} {}", "  ".repeat(r.depth), symbols::kind_glyph(r.kind), r.name);
                 LocationItem { path: path.clone(), line, col, text: shown, mark: None }
@@ -1211,7 +1213,7 @@ impl App {
                     id: b.id,
                     path: b.path.clone()?,
                     name: b.name.clone(),
-                    rope: b.rope.clone(),
+                    rope: b.rope().clone(),
                     crlf: b.line_ending == LineEnding::CrLf,
                     version: self.lsp.docs.get(&b.id).map(|d| d.version),
                     dirty: b.dirty(),
@@ -1235,7 +1237,7 @@ impl App {
                 continue;
             }
             let b = &self.editor.buffers[i];
-            rows.push(OpenEdit { id, name: b.name.clone(), plan, edits, version: b.version });
+            rows.push(OpenEdit { id, name: b.name.clone(), plan, edits, version: b.version() });
         }
         if plan.disk.is_empty() {
             self.edits_applied(origin, EditCounts::default(), Vec::new(), Vec::new(), None, rows, then);
@@ -1355,7 +1357,7 @@ impl App {
         let mut open_made = false;
         if errors.is_empty() {
             for row in open {
-                let i = self.editor.index_of_id(row.id).filter(|&i| self.editor.buffers[i].version == row.version);
+                let i = self.editor.index_of_id(row.id).filter(|&i| self.editor.buffers[i].version() == row.version);
                 let Some(i) = i else {
                     errors.push(format!("{} changed while the edit was written; its changes were not made", row.name));
                     continue;

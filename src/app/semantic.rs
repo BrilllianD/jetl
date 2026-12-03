@@ -74,7 +74,7 @@ impl App {
         };
         let id = b.id;
         let range_only = self.lsp_caps(id).is_some_and(|c| !c.has(SEMANTIC_TOKENS_FULL) && c.has(SEMANTIC_TOKENS_RANGE));
-        let key = (id, b.version, if range_only { visible.clone() } else { 0..0 });
+        let key = (id, b.version(), if range_only { visible.clone() } else { 0..0 });
         let state = &mut self.lsp.semantic;
         if state.key.as_ref() != Some(&key) {
             self.semantic_cancel();
@@ -89,8 +89,8 @@ impl App {
             return;
         }
         let covered = match b.semantic.fetched() {
-            Some((v, None)) => v == b.version,
-            Some((v, Some(r))) => v == b.version && r.start <= visible.start && visible.end <= r.end,
+            Some((v, None)) => v == b.version(),
+            Some((v, Some(r))) => v == b.version() && r.start <= visible.start && visible.end <= r.end,
             None => false,
         };
         if covered {
@@ -105,7 +105,7 @@ impl App {
         let sent = if full {
             self.lsp_send(id, Position::default(), SEMANTIC_TOKENS_FULL, json!({}), PendingTag::SemanticTokens, false).map(|r| (r, None))
         } else {
-            let rope = &b.rope;
+            let rope = b.rope();
             let h = visible.len();
             let lo = visible.start.saturating_sub(h);
             let hi = (visible.end + h).min(rope.len_lines());
@@ -135,7 +135,7 @@ impl App {
             return tracing::debug!("dropping a superseded semantic tokens answer");
         };
         let Some(b) = self.editor.index_of_id(t.buffer).map(|i| &mut self.editor.buffers[i]) else { return };
-        if b.version != t.version {
+        if b.version() != t.version {
             return tracing::debug!("dropping a stale semantic tokens answer");
         }
         let value = match result {
@@ -165,7 +165,7 @@ impl App {
         if !self.config.lsp.semantic_tokens {
             return;
         }
-        let tokens = decode(&b.rope, &parse(value), &legend);
+        let tokens = decode(b.rope(), &parse(value), &legend);
         b.semantic.set(tokens);
         b.semantic.set_fetched(t.version, lines);
         self.dirty_frame = true;
@@ -262,7 +262,7 @@ mod tests {
     }
 
     fn char_at(app: &App, line: usize, col: usize) -> usize {
-        app.editor.active_buffer().unwrap().rope.line_to_char(line) + col
+        app.editor.active_buffer().unwrap().rope().line_to_char(line) + col
     }
 
     /// Settle, take the `/full` request and answer it with `data`.

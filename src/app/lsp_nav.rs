@@ -416,7 +416,7 @@ impl App {
         tag: impl FnOnce(DocTag) -> PendingTag,
         newest: bool,
     ) -> Result<super::lsp::Inflight, String> {
-        let version = self.editor.index_of_id(id).map(|i| self.editor.buffers[i].version).ok_or_else(String::new)?;
+        let version = self.editor.index_of_id(id).map(|i| self.editor.buffers[i].version()).ok_or_else(String::new)?;
         self.lsp.last_seq += 1;
         let seq = self.lsp.last_seq;
         let group = self.editor.focused_group().id;
@@ -445,7 +445,7 @@ impl App {
     /// The active buffer's id and caret as an LSP position.
     pub(super) fn caret_position(&self) -> Option<(BufferId, Position)> {
         let b = self.editor.active_buffer()?;
-        Some((b.id, pos::position(&b.rope, b.view.sel().head)))
+        Some((b.id, pos::position(b.rope(), b.view.sel().head)))
     }
 
     /// `lsp.goto_definition` (Ctrl+B, Ctrl+click). Without a server for
@@ -534,10 +534,10 @@ impl App {
         let mut open = HashMap::new();
         for b in &self.editor.buffers {
             let Some(path) = &b.path else { continue };
-            open.insert(path.clone(), b.rope.clone());
+            open.insert(path.clone(), b.rope().clone());
             let (Some(def), Some(rel)) = (b.language(), rel_of(path)) else { continue };
-            if b.dirty() && def.tags.is_some() && b.rope.len_bytes() as u64 <= crate::symbols::index::MAX_FILE_BYTES {
-                dirty.push((rel, def, b.rope.clone()));
+            if b.dirty() && def.tags.is_some() && b.rope().len_bytes() as u64 <= crate::symbols::index::MAX_FILE_BYTES {
+                dirty.push((rel, def, b.rope().clone()));
             }
         }
         UsagesJob { name: name.to_string(), from_rel: rel_of(from), root, index: self.symbols.reader(), dirty, open }
@@ -556,7 +556,7 @@ impl App {
     /// SCIP `scip` rows (stored in `purpose`'s `rows`).
     fn usages_spawn(&mut self, fallback: Option<UsagesJob>, scip: Option<ScipRowsJob>, purpose: UsagesFor) -> Option<u64> {
         let (buffer, pos) = self.caret_position()?;
-        let version = self.editor.active_buffer()?.version;
+        let version = self.editor.active_buffer()?.version();
         self.lsp.last_seq += 1;
         let seq = self.lsp.last_seq;
         let tag = DocTag { buffer, version, pos, seq, group: self.editor.focused_group().id };
@@ -575,7 +575,7 @@ impl App {
     /// The caret, the active buffer's version and the focused group are those of `t`.
     pub(super) fn doc_tag_current(&self, t: &DocTag) -> bool {
         self.caret_position() == Some((t.buffer, t.pos))
-            && self.editor.active_buffer().is_some_and(|b| b.version == t.version)
+            && self.editor.active_buffer().is_some_and(|b| b.version() == t.version)
             && self.editor.focused_group().id == t.group
     }
 
@@ -631,7 +631,7 @@ impl App {
     /// Text of line `line` of `abs` (no line break): the open buffer's, else
     /// the file's on disk, read once per file into `disk`.
     pub(super) fn line_of(&self, abs: &Path, line: usize, disk: &mut DiskLines) -> Option<String> {
-        let open = self.editor.index_of(abs).map(|i| &self.editor.buffers[i]).filter(|b| line < b.rope.len_lines());
+        let open = self.editor.index_of(abs).map(|i| &self.editor.buffers[i]).filter(|b| line < b.rope().len_lines());
         if let Some(b) = open {
             return Some(b.line_text(line));
         }
@@ -653,7 +653,7 @@ impl App {
         }
         let ix = self.scip.index.as_ref()?;
         let doc = ix.doc(&rel)?;
-        let (line, col) = crate::editor::selection::pos_to_line_col(&b.rope, b.view.sel().head);
+        let (line, col) = crate::editor::selection::pos_to_line_col(b.rope(), b.view.sel().head);
         let unit = scip::to_units(&b.line_text(line), col, doc.encoding);
         let occ = ix.occurrence_at(&rel, line as u32, unit)?;
         let (symbol, definition, span) = (occ.symbol, occ.definition, occ.span);
@@ -731,7 +731,7 @@ impl App {
         let mut open = HashMap::new();
         for b in &self.editor.buffers {
             let Some(p) = &b.path else { continue };
-            open.insert(p.clone(), b.rope.clone());
+            open.insert(p.clone(), b.rope().clone());
             if b.dirty()
                 && let Ok(r) = p.strip_prefix(&root)
             {
@@ -997,7 +997,7 @@ impl App {
         let shown = target.path.strip_prefix(&self.workspace.root).unwrap_or(&target.path).display().to_string();
         let heading = format!("{shown}:{}", line + 1);
         let (rope, def) = match self.editor.index_of(&target.path).map(|i| &self.editor.buffers[i]) {
-            Some(b) => (Some(b.rope.clone()), b.language()),
+            Some(b) => (Some(b.rope().clone()), b.language()),
             None => (None, None),
         };
         let (tx, generation) = (self.bus_tx.clone(), self.workspace.generation);
@@ -1031,7 +1031,7 @@ impl App {
             // Newest quick definition request only (util::seq::is_newest).
             || !crate::util::seq::is_newest(tag.seq, self.lsp.quick_seq)
             || self.caret_position() != Some((tag.buffer, tag.pos))
-            || self.editor.active_buffer().is_none_or(|b| b.version != tag.version)
+            || self.editor.active_buffer().is_none_or(|b| b.version() != tag.version)
             || self.editor.focused_group().id != tag.group
             || self.dialog.is_some()
             || self.palette.is_some()
@@ -1057,7 +1057,7 @@ impl App {
             match self.editor.index_of(&t.path).map(|i| &self.editor.buffers[i]) {
                 Some(b) => {
                     let line = t.range.start.line as usize;
-                    let text = (line < b.rope.len_lines()).then(|| b.line_text(line));
+                    let text = (line < b.rope().len_lines()).then(|| b.line_text(line));
                     items.push(LocationItem::at(t.path, t.range, text.as_deref()));
                 }
                 None => disk.push(t),
@@ -1116,7 +1116,7 @@ impl App {
         let Some(h) = &self.hover else { return };
         let overlay = self.editor_overlay_open();
         let same = self.editor.focused_group().id == h.group
-            && self.editor.active_buffer().is_some_and(|b| b.id == h.buffer && b.version == h.version && b.view.sel().head == h.head);
+            && self.editor.active_buffer().is_some_and(|b| b.id == h.buffer && b.version() == h.version && b.view.sel().head == h.head);
         if overlay || !same || !self.focus.is(PanelId::Editor) {
             self.hover = None;
             self.dirty_frame = true;
@@ -1166,8 +1166,8 @@ fn usage_group(rel: &str, from: Option<&str>, near: &HashSet<Arc<str>>) -> u8 {
 
 /// The identifier at char `at` of `b` (empty when there is none).
 pub(super) fn word_at(b: &crate::editor::buffer::Buffer, at: usize) -> String {
-    let r = crate::editor::selection::word_at(&b.rope, at);
-    let w = b.rope.slice(r).to_string();
+    let r = crate::editor::selection::word_at(b.rope(), at);
+    let w = b.rope().slice(r).to_string();
     if w.chars().all(|c| c.is_alphanumeric() || c == '_') { w } else { String::new() }
 }
 
@@ -1222,7 +1222,7 @@ mod tests {
 
     fn caret(app: &App) -> (usize, usize) {
         let b = app.editor.active_buffer().unwrap();
-        crate::editor::selection::pos_to_line_col(&b.rope, b.view.sel().head)
+        crate::editor::selection::pos_to_line_col(b.rope(), b.view.sel().head)
     }
 
     fn act(app: &mut App, a: LspAction) {
