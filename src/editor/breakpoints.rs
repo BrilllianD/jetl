@@ -103,43 +103,43 @@ impl Editor {
         }
     }
 
-    /// The breakpoints of every file with their specs, lines ascending: closed files, with open buffers
-    /// that have a path and a mark over them. A file with no mark is absent.
-    pub fn all_breakpoints(&self) -> BTreeMap<PathBuf, Vec<(usize, BreakpointSpec)>> {
-        let mut out: BTreeMap<PathBuf, Vec<(usize, BreakpointSpec)>> =
-            self.closed_breakpoints.iter().map(|(p, l)| (p.clone(), l.iter().map(|(l, s)| (*l, s.clone())).collect())).collect();
+    /// Closed files' breakpoints, with each open buffer that has a path laid over them (none: its path is dropped).
+    fn breakpoint_walk<T>(
+        &self,
+        closed: impl Fn(&Path, usize, &BreakpointSpec) -> T,
+        open: impl Fn(&Path, usize, &BreakpointMark) -> T,
+    ) -> BTreeMap<PathBuf, Vec<T>> {
+        let mut out: BTreeMap<PathBuf, Vec<T>> =
+            self.closed_breakpoints.iter().map(|(p, l)| (p.clone(), l.iter().map(|(l, s)| closed(p, *l, s)).collect())).collect();
         for b in &self.buffers {
             let Some(path) = &b.path else { continue };
             if b.breakpoints.is_empty() {
                 out.remove(path);
             } else {
-                out.insert(path.clone(), b.breakpoints.iter().map(|(l, m)| (*l, m.spec.clone())).collect());
+                out.insert(path.clone(), b.breakpoints.iter().map(|(l, m)| open(path, *l, m)).collect());
             }
         }
         out
     }
 
+    /// The breakpoints of every file with their specs, lines ascending: closed files, with open buffers
+    /// that have a path and a mark over them. A file with no mark is absent.
+    pub fn all_breakpoints(&self) -> BTreeMap<PathBuf, Vec<(usize, BreakpointSpec)>> {
+        self.breakpoint_walk(|_, l, s| (l, s.clone()), |_, l, m| (l, m.spec.clone()))
+    }
+
     /// Every breakpoint, paths ascending then lines ascending: closed files, with open buffers that have a path and a
-    /// mark over them (the walk of `all_breakpoints`).
+    /// mark over them (see `breakpoint_walk`).
     pub fn breakpoint_entries(&self) -> Vec<BreakpointEntry> {
         let entry =
             |path: &Path, line: usize, mark: BreakpointMark, open: bool| BreakpointEntry { path: path.to_path_buf(), line, mark, open };
-        let mut out: BTreeMap<PathBuf, Vec<BreakpointEntry>> = self
-            .closed_breakpoints
-            .iter()
-            .map(|(p, l)| {
-                (p.clone(), l.iter().map(|(l, s)| entry(p, *l, BreakpointMark { spec: s.clone(), ..Default::default() }, false)).collect())
-            })
-            .collect();
-        for b in &self.buffers {
-            let Some(path) = &b.path else { continue };
-            if b.breakpoints.is_empty() {
-                out.remove(path);
-            } else {
-                out.insert(path.clone(), b.breakpoints.iter().map(|(l, m)| entry(path, *l, m.clone(), true)).collect());
-            }
-        }
-        out.into_values().flatten().collect()
+        self.breakpoint_walk(
+            |p, l, s| entry(p, l, BreakpointMark { spec: s.clone(), ..Default::default() }, false),
+            |p, l, m| entry(p, l, m.clone(), true),
+        )
+        .into_values()
+        .flatten()
+        .collect()
     }
 
     /// Removes the breakpoint on `line` of `path`, open or closed; a closed file left with none leaves the closed map.

@@ -175,6 +175,10 @@ impl Editor {
             }
             Ok(outs) if outs.len() != req.ranges.len() => {
                 tracing::warn!("pipe gave {} outputs for {} ranges; nothing replaced", outs.len(), req.ranges.len());
+                cx.notify(
+                    Level::Warn,
+                    format!("Pipe `{cmd}` gave {} outputs for {} selections; nothing replaced", outs.len(), req.ranges.len()),
+                );
             }
             Ok(outs) => {
                 if !b.apply_piped(&req.ranges, &outs, req.line_mode) {
@@ -451,6 +455,22 @@ mod tests {
 
     fn buf(text: &str) -> Buffer {
         Buffer::from_text(1, None, text, false)
+    }
+
+    #[test]
+    fn pipe_output_count_mismatch_warns() {
+        use crate::config::Config;
+        use crate::config::theme::Theme;
+        use crate::ctx::with_cx;
+        use crate::event::{Effect, Level};
+        let mut ed = Editor::new(&Config::default());
+        ed.open_text(std::path::PathBuf::from("/tmp/p.txt"), "a\nb\n", false, &Theme::default());
+        let id = ed.active_buffer().unwrap().id;
+        let req = ed.pipe_request(id, "cat").unwrap();
+        let fx = with_cx(|cx| ed.pipe_done(&req, Ok(vec!["x".into(), "y".into()]), cx));
+        let want = "Pipe `cat` gave 2 outputs for 1 selections; nothing replaced";
+        assert!(fx.iter().any(|e| matches!(e, Effect::Notify(Level::Warn, t) if t == want)), "{fx:?}");
+        assert_eq!(ed.active_buffer().unwrap().text(), "a\nb\n");
     }
 
     #[test]

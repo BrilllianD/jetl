@@ -81,18 +81,22 @@ impl DiffTab {
     }
 }
 
+/// The first 8 characters of a sha.
+fn short_sha(s: &str) -> String {
+    s[..s.len().min(8)].to_string()
+}
+
 /// Tab title of a one-file diff: `Diff <file name>`, and a suffix naming the
 /// source when it is not the working tree against the index.
 pub(crate) fn file_title(key: &DiffKey) -> String {
     let rel = key.rel();
     let name = rel.rsplit('/').next().unwrap_or(rel);
-    let short = |s: &str| s[..s.len().min(8)].to_string();
     match key {
         DiffKey::Change { section: Section::Staged, .. } => format!("Diff {name} (staged)"),
         DiffKey::Change { section: Section::Untracked, .. } => format!("Diff {name} (new)"),
-        DiffKey::Commit { sha, .. } => format!("Diff {name} ({})", short(sha)),
+        DiffKey::Commit { sha, .. } => format!("Diff {name} ({})", short_sha(sha)),
         DiffKey::Range { base, top, .. } => {
-            format!("Diff {name} ({}..{})", base.as_deref().map_or("root".into(), short), short(top))
+            format!("Diff {name} ({}..{})", base.as_deref().map_or("root".into(), short_sha), short_sha(top))
         }
         DiffKey::Change { section: Section::Unstaged, .. } | DiffKey::Local { .. } | DiffKey::Text { .. } => format!("Diff {name}"),
     }
@@ -101,13 +105,12 @@ pub(crate) fn file_title(key: &DiffKey) -> String {
 /// What the header row says about `key`.
 pub(crate) fn header(key: &DiffKey) -> String {
     let label = key.label();
-    let short = |s: &str| s[..s.len().min(8)].to_string();
     match key {
         DiffKey::Change { section: Section::Staged, .. } => format!("{label}  (HEAD ↔ staged)"),
         DiffKey::Change { section: Section::Unstaged, .. } => format!("{label}  (staged ↔ working tree)"),
         DiffKey::Change { section: Section::Untracked, .. } => format!("{label}  (new file)"),
-        DiffKey::Commit { sha, .. } => format!("{}  {label}", short(sha)),
-        DiffKey::Range { base, top, .. } => format!("{label}  {}..{}", base.as_deref().map_or("root".into(), short), short(top)),
+        DiffKey::Commit { sha, .. } => format!("{}  {label}", short_sha(sha)),
+        DiffKey::Range { base, top, .. } => format!("{label}  {}..{}", base.as_deref().map_or("root".into(), short_sha), short_sha(top)),
         DiffKey::Local { .. } => label,
         DiffKey::Text { old_name, new_name, .. } => format!("{old_name} ↔ {new_name}"),
     }
