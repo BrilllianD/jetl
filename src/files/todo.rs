@@ -237,6 +237,7 @@ impl TodoPanel {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ctx::TestCtx;
     use crate::files::find::search_text;
 
     fn batch(seq: u64, hits: Vec<Hit>, done: bool) -> Batch {
@@ -300,15 +301,12 @@ mod tests {
 
     #[test]
     fn open_on_a_file_row_opens_its_first_hit() {
-        use crate::config::Config;
-        use crate::workspace::Workspace;
         let re = Regex::new(PATTERN).unwrap();
         let mut p = TodoPanel::default();
         p.search(Path::new("/r"), false, false);
         p.on_batch(batch(p.seq, search_text(Path::new("/r/a.txt"), b"x\nTODO\nFIXME\n", &re, 100), true));
-        let (config, theme, workspace) = (Config::default(), Theme::default(), Workspace::new("/tmp".into()));
-        let (bus, _rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut cx = Ctx { effects: Vec::new(), config: &config, theme: &theme, workspace: &workspace, bus };
+        let t = TestCtx::new();
+        let mut cx = t.cx();
         for (row, want) in [(0, 1), (2, 2)] {
             cx.effects.clear();
             p.list.select(row);

@@ -236,9 +236,7 @@ mod tests {
     use ratatui::backend::TestBackend;
 
     use super::*;
-    use crate::config::Config;
-    use crate::workspace::Workspace;
-    use std::path::PathBuf;
+    use crate::ctx::with_cx;
 
     fn labels(t: &TerminalTabs) -> Vec<String> {
         (0..t.len()).map(|i| t.label(i)).collect()
@@ -285,17 +283,6 @@ mod tests {
         assert_eq!(t.active, 0);
         t.step(false);
         assert_eq!(t.active, 2);
-    }
-
-    /// Run `f` with a throwaway `Ctx`; returns the effects it pushed.
-    fn with_cx(f: impl FnOnce(&mut Ctx)) -> Vec<Effect> {
-        let config = Config::default();
-        let theme = Theme::default();
-        let workspace = Workspace::new(PathBuf::from("/tmp"));
-        let (bus, _rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut cx = Ctx { effects: Vec::new(), config: &config, theme: &theme, workspace: &workspace, bus };
-        f(&mut cx);
-        cx.effects
     }
 
     fn is_new(e: &Effect) -> bool {

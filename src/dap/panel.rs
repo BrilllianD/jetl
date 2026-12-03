@@ -1247,6 +1247,7 @@ mod tests {
 
     use super::*;
     use crate::actions::Action;
+    use crate::ctx::with_cx;
     use crate::run::matcher::{Link, Severity};
 
     const PHASES: [Option<Phase>; 7] = [
@@ -1270,16 +1271,6 @@ mod tests {
         let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
         term.draw(|f| p.render(f, f.area(), true, &theme, phase)).unwrap();
         term
-    }
-
-    /// Runs `f` with a throwaway `Ctx`; the effects it left.
-    fn with_cx(f: impl FnOnce(&mut Ctx)) -> Vec<Effect> {
-        let (config, theme, workspace) =
-            (crate::config::Config::default(), Theme::default(), crate::workspace::Workspace::new("/tmp".into()));
-        let (bus, _rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut cx = Ctx { effects: Vec::new(), config: &config, theme: &theme, workspace: &workspace, bus };
-        f(&mut cx);
-        cx.effects
     }
 
     fn press(x: u16, y: u16, clicks: u8) -> Mouse {

@@ -767,6 +767,7 @@ fn format_elapsed(d: Duration) -> String {
 mod tests {
     use super::*;
     use crate::actions::PaletteKind;
+    use crate::ctx::with_cx;
 
     #[test]
     fn elapsed_format() {
@@ -936,12 +937,7 @@ mod tests {
 
     /// Perform a panel action with a throwaway `Ctx`; returns its effects.
     fn act(p: &mut RunPanel, a: RunAction) -> Vec<Effect> {
-        let (config, theme, workspace) =
-            (crate::config::Config::default(), Theme::default(), crate::workspace::Workspace::new("/tmp".into()));
-        let (bus, _rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut cx = Ctx { effects: Vec::new(), config: &config, theme: &theme, workspace: &workspace, bus };
-        p.handle_action(&a, &mut cx);
-        cx.effects
+        with_cx(|cx| p.handle_action(&a, cx))
     }
 
     fn libtest_panel(root: &std::path::Path) -> RunPanel {

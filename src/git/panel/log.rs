@@ -1129,13 +1129,11 @@ fn checkout_candidates<'a>(refs: &str, branches: &'a [BranchInfo]) -> (Vec<&'a B
 
 #[cfg(test)]
 mod tests {
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
 
     use super::{author_fits, branches_at, checkout_candidates, ref_labels, refs_cap, row_refs_cap};
     use crate::actions::{Action, GitAction};
-    use crate::config::Config;
-    use crate::config::theme::Theme;
-    use crate::ctx::Ctx;
+    use crate::ctx::{Ctx, TestCtx};
     use crate::event::{Effect, Level};
     use crate::git::GitRequest;
     use crate::git::model::{
@@ -1143,7 +1141,6 @@ mod tests {
         StatusSnapshot,
     };
     use crate::git::panel::{Area, GitPanel, GitTab};
-    use crate::workspace::Workspace;
 
     #[test]
     fn branches_at_keeps_only_branches() {
@@ -1153,13 +1150,7 @@ mod tests {
     }
 
     fn with_cx<T>(f: impl FnOnce(&mut Ctx) -> T) -> Vec<Effect> {
-        let config = Config::default();
-        let theme = Theme::default();
-        let workspace = Workspace::new(PathBuf::from("/tmp/root"));
-        let (bus, _rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut cx = Ctx { effects: Vec::new(), config: &config, theme: &theme, workspace: &workspace, bus };
-        let _ = f(&mut cx);
-        cx.effects
+        TestCtx::at(Path::new("/tmp/root")).run(f)
     }
 
     fn file(status: char, path: &str) -> CommitFile {

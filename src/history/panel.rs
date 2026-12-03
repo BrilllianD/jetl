@@ -1074,17 +1074,12 @@ fn human_size(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::Config;
+    use crate::ctx::TestCtx;
     use crate::history::Kind;
-    use crate::workspace::Workspace;
 
     /// Run `f` with a context; returns its effects.
     fn with_cx(f: impl FnOnce(&mut Ctx)) -> Vec<Effect> {
-        let (config, theme, workspace) = (Config::default(), Theme::default(), Workspace::new(PathBuf::from("/w")));
-        let (bus, _rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut cx = Ctx { effects: Vec::new(), config: &config, theme: &theme, workspace: &workspace, bus };
-        f(&mut cx);
-        cx.effects
+        TestCtx::at(Path::new("/w")).run(f)
     }
 
     /// An entry of /w/a.txt at minute `min` past midnight UTC, day 20 000.

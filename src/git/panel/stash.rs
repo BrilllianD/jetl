@@ -280,25 +280,16 @@ impl GitPanel {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
+    use std::path::Path;
 
-    use crate::config::Config;
-    use crate::config::theme::Theme;
-    use crate::ctx::Ctx;
+    use crate::ctx::{Ctx, TestCtx};
     use crate::event::Effect;
     use crate::git::GitRequest;
     use crate::git::model::{CommitDetails, CommitFile, StashEntry};
     use crate::git::panel::{Area, GitPanel, GitTab};
-    use crate::workspace::Workspace;
 
     fn with_cx<T>(f: impl FnOnce(&mut Ctx) -> T) -> Vec<Effect> {
-        let config = Config::default();
-        let theme = Theme::default();
-        let workspace = Workspace::new(PathBuf::from("/tmp/root"));
-        let (bus, _rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut cx = Ctx { effects: Vec::new(), config: &config, theme: &theme, workspace: &workspace, bus };
-        let _ = f(&mut cx);
-        cx.effects
+        TestCtx::at(Path::new("/tmp/root")).run(f)
     }
 
     fn entry(index: usize, oid: &str) -> StashEntry {

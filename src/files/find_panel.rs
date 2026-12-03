@@ -810,8 +810,7 @@ impl FindPanel {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::Config;
-    use crate::workspace::Workspace;
+    use crate::ctx::TestCtx;
 
     fn hit(path: &str, line: usize, matched: &str) -> Hit {
         Hit {
@@ -841,8 +840,8 @@ mod tests {
 
     #[test]
     fn step_skips_file_rows_wraps_and_opens() {
-        let (config, theme, workspace) = (Config::default(), Theme::default(), Workspace::new(std::env::temp_dir()));
-        let mut cx = test_ctx(&config, &theme, &workspace);
+        let t = TestCtx::at(&std::env::temp_dir());
+        let mut cx = t.cx();
         let mut p = panel();
         assert_eq!(p.list.selected, 1);
         for want in [2, 4, 1] {
@@ -901,9 +900,8 @@ mod tests {
         p.list.select(1);
         let dir = std::env::temp_dir().join(format!("jetl-test-find-delete-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let (config, theme, workspace) = (Config::default(), Theme::default(), Workspace::new(dir.clone()));
-        let (bus, _rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut cx = Ctx { effects: Vec::new(), config: &config, theme: &theme, workspace: &workspace, bus };
+        let t = TestCtx::at(&dir);
+        let mut cx = t.cx();
         let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
         // At the end of the text Delete has nothing to remove and keeps the results.
         assert!(p.handle_key(key(KeyCode::Delete), &mut cx));
@@ -969,8 +967,8 @@ mod tests {
 
     #[tokio::test]
     async fn preserve_case_toggle_does_not_search() {
-        let (dir, config, theme, workspace) = temp_root("preserve-toggle");
-        let mut cx = test_ctx(&config, &theme, &workspace);
+        let (dir, t) = temp_root("preserve-toggle");
+        let mut cx = t.cx();
         let mut p = FindPanel::new();
         p.query.set_text("foo");
         p.search(&mut cx);
@@ -997,8 +995,8 @@ mod tests {
 
     #[test]
     fn ask_replace_all_names_preserved_case() {
-        let (dir, config, theme, workspace) = temp_root("ask-pc");
-        let mut cx = test_ctx(&config, &theme, &workspace);
+        let (dir, t) = temp_root("ask-pc");
+        let mut cx = t.cx();
         let mut p = panel();
         p.show_replace = true;
         p.replace.set_text("bar");
@@ -1039,11 +1037,6 @@ mod tests {
         check(&mut p, off, "regex with a group reference");
     }
 
-    fn test_ctx<'a>(config: &'a Config, theme: &'a Theme, workspace: &'a Workspace) -> Ctx<'a> {
-        let (bus, _rx) = tokio::sync::mpsc::unbounded_channel();
-        Ctx { effects: Vec::new(), config, theme, workspace, bus }
-    }
-
     #[tokio::test]
     async fn open_rename_turns_structural_off() {
         let mut p = FindPanel::new();
@@ -1051,8 +1044,8 @@ mod tests {
         p.preserve_case = true;
         let dir = std::env::temp_dir().join(format!("jetl-test-find-rename-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let (config, theme, workspace) = (Config::default(), Theme::default(), Workspace::new(dir.clone()));
-        let mut cx = test_ctx(&config, &theme, &workspace);
+        let t = TestCtx::at(&dir);
+        let mut cx = t.cx();
         p.open_rename("old", "new", HashMap::new(), &mut cx);
         assert!(!p.structural && !p.preserve_case && p.show_replace && p.replace_shown());
         let _ = std::fs::remove_dir_all(&dir);
@@ -1133,16 +1126,17 @@ mod tests {
         (preview_of(ops), hits)
     }
 
-    fn temp_root(name: &str) -> (std::path::PathBuf, Config, Theme, Workspace) {
+    fn temp_root(name: &str) -> (std::path::PathBuf, TestCtx) {
         let dir = std::env::temp_dir().join(format!("jetl-test-find-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        (dir.clone(), Config::default(), Theme::default(), Workspace::new(dir))
+        let t = TestCtx::at(&dir);
+        (dir, t)
     }
 
     #[tokio::test]
     async fn open_preview_sets_fields_and_groups_rows() {
-        let (dir, config, theme, workspace) = temp_root("preview-open");
-        let mut cx = test_ctx(&config, &theme, &workspace);
+        let (dir, t) = temp_root("preview-open");
+        let mut cx = t.cx();
         let mut p = FindPanel::new();
         p.structural = true;
         p.regex = true;
@@ -1160,8 +1154,8 @@ mod tests {
 
     #[tokio::test]
     async fn typing_in_either_field_or_toggling_drops_the_preview() {
-        let (dir, config, theme, workspace) = temp_root("preview-type");
-        let mut cx = test_ctx(&config, &theme, &workspace);
+        let (dir, t) = temp_root("preview-type");
+        let mut cx = t.cx();
         let key = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
         let open = |p: &mut FindPanel, cx: &mut Ctx| {
             let (preview, hits) = rows(0);
@@ -1202,8 +1196,8 @@ mod tests {
 
     #[tokio::test]
     async fn take_and_restore_preview() {
-        let (dir, config, theme, workspace) = temp_root("preview-take");
-        let mut cx = test_ctx(&config, &theme, &workspace);
+        let (dir, t) = temp_root("preview-take");
+        let mut cx = t.cx();
         let mut p = FindPanel::new();
         let (preview, hits) = rows(0);
         p.open_preview(preview, hits, &mut cx);
@@ -1224,8 +1218,8 @@ mod tests {
 
     #[tokio::test]
     async fn status_counts_excluded_and_file_operations() {
-        let (dir, config, theme, workspace) = temp_root("preview-status");
-        let mut cx = test_ctx(&config, &theme, &workspace);
+        let (dir, t) = temp_root("preview-status");
+        let mut cx = t.cx();
         let mut p = FindPanel::new();
         let (preview, hits) = rows(2);
         p.open_preview(preview, hits, &mut cx);
@@ -1354,8 +1348,8 @@ mod tests {
 
     #[tokio::test]
     async fn ask_replace_all_in_preview() {
-        let (dir, config, theme, workspace) = temp_root("preview-ask");
-        let mut cx = test_ctx(&config, &theme, &workspace);
+        let (dir, t) = temp_root("preview-ask");
+        let mut cx = t.cx();
         let mut p = FindPanel::new();
         p.open_preview(preview_of(1), Vec::new(), &mut cx);
         p.ask_replace_all(&mut cx);
@@ -1385,8 +1379,8 @@ mod tests {
 
     #[test]
     fn preserve_case_toggle_is_refused_in_a_rename_preview() {
-        let (dir, config, theme, workspace) = temp_root("preserve-rename");
-        let mut cx = test_ctx(&config, &theme, &workspace);
+        let (dir, t) = temp_root("preserve-rename");
+        let mut cx = t.cx();
         let mut p = preview_panel(vec![rename_hit("a", 0, 3, "new", Some((0, 0)), RenameSource::Exact)]);
         assert!(p.handle_action(&FindAction::TogglePreserveCase, &mut cx));
         assert!(!p.preserve_case, "a rename never shapes its text");

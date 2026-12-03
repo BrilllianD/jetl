@@ -33,3 +33,56 @@ impl Ctx<'_> {
         self.effects.push(Effect::Focus(p));
     }
 }
+
+#[cfg(test)]
+pub(crate) use testing::{TestCtx, with_cx};
+
+#[cfg(test)]
+mod testing {
+    use std::path::Path;
+
+    use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+
+    use super::Ctx;
+    use crate::config::Config;
+    use crate::config::theme::Theme;
+    use crate::event::{AppMsg, Effect};
+    use crate::workspace::Workspace;
+
+    /// The owned pieces a `Ctx` borrows, for panel tests.
+    pub(crate) struct TestCtx {
+        pub config: Config,
+        pub theme: Theme,
+        pub workspace: Workspace,
+        pub bus: UnboundedSender<AppMsg>,
+        #[allow(dead_code)] // keeps the channel open; Slice 13 tests may read it
+        pub rx: UnboundedReceiver<AppMsg>,
+    }
+
+    impl TestCtx {
+        pub(crate) fn new() -> Self {
+            Self::at(Path::new("/tmp"))
+        }
+
+        pub(crate) fn at(root: &Path) -> Self {
+            let (bus, rx) = unbounded_channel();
+            Self { config: Config::default(), theme: Theme::default(), workspace: Workspace::new(root.to_path_buf()), bus, rx }
+        }
+
+        pub(crate) fn cx(&self) -> Ctx<'_> {
+            Ctx { effects: Vec::new(), config: &self.config, theme: &self.theme, workspace: &self.workspace, bus: self.bus.clone() }
+        }
+
+        /// Runs `f` with a fresh `Ctx`; the effects it left.
+        pub(crate) fn run<T>(&self, f: impl FnOnce(&mut Ctx) -> T) -> Vec<Effect> {
+            let mut cx = self.cx();
+            let _ = f(&mut cx);
+            cx.effects
+        }
+    }
+
+    /// Runs `f` with a throwaway `Ctx` on the `/tmp` workspace; the effects it left.
+    pub(crate) fn with_cx<T>(f: impl FnOnce(&mut Ctx) -> T) -> Vec<Effect> {
+        TestCtx::new().run(f)
+    }
+}
