@@ -34,7 +34,7 @@ use lsp_types::{
     WorkspaceFileOperationsClientCapabilities, WorkspaceFolder, WorkspaceSymbolClientCapabilities,
 };
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, BufReader};
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use tokio::sync::oneshot;
 
@@ -106,21 +106,27 @@ fn server_command(argv: &[String], cwd: &Path, tied: bool) -> std::io::Result<to
 /// Called with each output line of an adapter, as logged (lossy, without the line end).
 pub type LineTap = Arc<dyn Fn(&str) + Send + Sync>;
 
+/// The longest piece of an output line that is logged and tapped at once.
+const MAX_LOG_LINE: usize = 16 * 1024;
+
 /// Log `r` line by line at debug level as `"{name} {stream}: …"`, then hand the line to `tap`.
 fn log_lines(name: String, stream: &'static str, r: impl AsyncRead + Send + Unpin + 'static, tap: Option<LineTap>) {
-    tokio::spawn(async move {
-        // By bytes: stopping at a line that is not UTF-8 would close the pipe and kill the writer with SIGPIPE.
-        let mut r = BufReader::new(r);
-        let mut line = Vec::new();
-        while r.read_until(b'\n', &mut line).await.is_ok_and(|n| n > 0) {
-            let text = String::from_utf8_lossy(&line);
-            tracing::debug!("{name} {stream}: {}", text.trim_end());
-            if let Some(tap) = &tap {
-                tap(text.trim_end());
-            }
-            line.clear();
+    tokio::spawn(async move { pump_lines(&name, stream, r, tap).await });
+}
+
+/// The body of [`log_lines`]. A line over [`MAX_LOG_LINE`] bytes comes in several pieces.
+async fn pump_lines(name: &str, stream: &str, r: impl AsyncRead + Unpin, tap: Option<LineTap>) {
+    // By bytes: stopping at a line that is not UTF-8 would close the pipe and kill the writer with SIGPIPE.
+    let mut r = BufReader::new(r);
+    let mut line = Vec::new();
+    while (&mut r).take(MAX_LOG_LINE as u64).read_until(b'\n', &mut line).await.is_ok_and(|n| n > 0) {
+        let text = String::from_utf8_lossy(&line);
+        tracing::debug!("{name} {stream}: {}", text.trim_end());
+        if let Some(tap) = &tap {
+            tap(text.trim_end());
         }
-    });
+        line.clear();
+    }
 }
 
 fn spawn_server(name: &str, argv: &[String], cwd: &Path, tied: bool) -> std::io::Result<Conn> {
@@ -602,8 +608,12 @@ async fn drive(spec: StartSpec, conn: Conn, mut cmds: UnboundedReceiver<Command>
                 }
                 Some(Command::Send(msg, tag)) => {
                     if held.len() >= MAX_QUEUED {
-                        let (old, _) = held.pop_front().expect("full");
+                        let (old, old_tag) = held.pop_front().expect("full");
                         tracing::warn!("{}: dropping {:?} queued before initialization", spec.name, old.method());
+                        if let (Outgoing::Request { .. }, Some(tag)) = (&old, old_tag) {
+                            let error = ResponseError::new(ResponseError::REQUEST_CANCELLED, "Dropped before the server started: too many queued messages");
+                            send(LspMsg::Response { generation, server, tag, result: Err(error) });
+                        }
                     }
                     held.push_back((msg, tag));
                 }
@@ -632,6 +642,7 @@ async fn drive(spec: StartSpec, conn: Conn, mut cmds: UnboundedReceiver<Command>
                     let Some((tag, _)) = pending.remove(&id) else { continue };
                     let error = ResponseError::new(-32803, format!("no answer in {} s", spec.request_timeout.as_secs_f32()));
                     send(LspMsg::Response { generation, server, tag, result: Err(error) });
+                    let _ = out.send(Outgoing::notification("$/cancelRequest", json!({"id": id})));
                 }
             }
         }
@@ -721,9 +732,19 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn spawn_logged_sends_stdout_and_stderr_lines_to_the_log() {
+    impl LogBuf {
+        fn text(&self) -> String {
+            String::from_utf8_lossy(&self.0.lock().unwrap()).into_owned()
+        }
+    }
+
+    /// Capture the debug log of this thread into a buffer until the guard drops.
+    fn capture_log() -> (LogBuf, tracing::subscriber::DefaultGuard) {
+        /// A second dispatcher that is never dropped. While at most one dispatcher is registered, tracing-core
+        /// (`Rebuilder::JustOne`) asks only the registering thread's default about a new callsite, so a test on
+        /// another thread without a subscriber can cache `Interest::never` for the argv line (yman 622).
+        static SECOND: std::sync::OnceLock<tracing::Dispatch> = std::sync::OnceLock::new();
+        SECOND.get_or_init(|| tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default()));
         let buf = LogBuf::default();
         let sub = tracing_subscriber::fmt()
             .with_max_level(tracing::Level::DEBUG)
@@ -733,14 +754,20 @@ mod tests {
                 move || buf.clone()
             })
             .finish();
+        (buf, tracing::subscriber::set_default(sub))
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn spawn_logged_sends_stdout_and_stderr_lines_to_the_log() {
         // The current-thread runtime of `#[tokio::test]` runs the reader tasks on this thread, under this default.
-        let _guard = tracing::subscriber::set_default(sub);
+        let (buf, _guard) = capture_log();
         let argv = ["sh", "-c", "echo to-out; echo to-err >&2"].map(String::from);
         let mut child = spawn_logged("adapt", &argv, Path::new("/tmp")).unwrap();
         tokio::time::timeout(Duration::from_secs(5), child.wait()).await.expect("exits in time").unwrap();
         let mut log = String::new();
         for _ in 0..250 {
-            log = String::from_utf8_lossy(&buf.0.lock().unwrap()).into_owned();
+            log = buf.text();
             if log.contains("adapt stdout: to-out") && log.contains("adapt stderr: to-err") {
                 return;
             }
@@ -752,36 +779,18 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn spawn_logged_logs_its_argv() {
-        let buf = LogBuf::default();
-        let sub = tracing_subscriber::fmt()
-            .with_max_level(tracing::Level::DEBUG)
-            .with_ansi(false)
-            .with_writer({
-                let buf = buf.clone();
-                move || buf.clone()
-            })
-            .finish();
-        let _guard = tracing::subscriber::set_default(sub);
+        let (buf, _guard) = capture_log();
         let argv = ["sh", "-c", "exit 0"].map(String::from);
         let mut child = spawn_logged("adapt", &argv, Path::new("/tmp")).unwrap();
         tokio::time::timeout(Duration::from_secs(5), child.wait()).await.expect("exits in time").unwrap();
-        let log = String::from_utf8_lossy(&buf.0.lock().unwrap()).into_owned();
+        let log = buf.text();
         assert!(log.contains(r#"adapt: spawning ["sh", "-c", "exit 0"]"#), "the log lacks the argv line: {log:?}");
     }
 
     #[cfg(unix)]
     #[tokio::test]
     async fn spawn_logged_tapped_sees_both_streams_and_logs_its_argv() {
-        let buf = LogBuf::default();
-        let sub = tracing_subscriber::fmt()
-            .with_max_level(tracing::Level::DEBUG)
-            .with_ansi(false)
-            .with_writer({
-                let buf = buf.clone();
-                move || buf.clone()
-            })
-            .finish();
-        let _guard = tracing::subscriber::set_default(sub);
+        let (buf, _guard) = capture_log();
         let seen = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
         let tap: LineTap = {
             let seen = seen.clone();
@@ -799,7 +808,7 @@ mod tests {
         let mut lines = seen.lock().unwrap().clone();
         lines.sort();
         assert_eq!(lines, ["err", "out"]);
-        let log = String::from_utf8_lossy(&buf.0.lock().unwrap()).into_owned();
+        let log = buf.text();
         assert!(log.contains(r#"adapt: spawning ["sh", "-c", "echo out; echo err >&2"]"#), "the log lacks the argv line: {log:?}");
     }
 
@@ -937,12 +946,17 @@ mod tests {
     #[tokio::test]
     async fn messages_wait_for_initialize_and_the_oldest_are_dropped_past_the_limit() {
         let (conn, mut server) = manual();
-        let (bus, _rx) = mpsc::unbounded_channel();
+        let (bus, mut rx) = mpsc::unbounded_channel();
         let mut client = Client::start(spec(), conn, bus);
         let id = client.request("test/held", json!({}), PendingTag::Initialize);
         assert_eq!(id, 1);
         for i in 0..64 {
             client.notify("test/n", json!({"i": i}));
+        }
+        // The dropped request is answered at once, before the server has started.
+        match next_lsp(&mut rx).await {
+            LspMsg::Response { tag: PendingTag::Initialize, result: Err(e), .. } => assert_eq!(e.code, ResponseError::REQUEST_CANCELLED),
+            other => panic!("expected the dropped request's error, got {other:?}"),
         }
         server.answer_initialize().await;
         assert_eq!(server.read().await.expect("initialized")["method"], "initialized");
@@ -1024,12 +1038,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn long_output_lines_are_cut_into_bounded_chunks() {
+        let mut bytes = vec![b'a'; 40000];
+        bytes.extend_from_slice(b"\nend\n");
+        let seen = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let tap: LineTap = {
+            let seen = seen.clone();
+            Arc::new(move |l| seen.lock().unwrap().push(l.to_string()))
+        };
+        pump_lines("t", "stderr", &bytes[..], Some(tap)).await;
+        let lines = seen.lock().unwrap().clone();
+        assert!(lines.iter().all(|l| l.len() <= MAX_LOG_LINE), "every line is bounded");
+        assert_eq!(lines.last().map(String::as_str), Some("end"));
+        assert_eq!(lines[..lines.len() - 1].concat(), "a".repeat(40000));
+    }
+
+    #[tokio::test]
     async fn a_request_without_an_answer_times_out() {
-        let (conn, _server) = fake::connect(json!({}));
+        let (conn, mut server) = fake::connect(json!({}));
         let (bus, mut rx) = mpsc::unbounded_channel();
         let mut client = Client::start(StartSpec { request_timeout: Duration::ZERO, ..spec() }, conn, bus);
         assert!(matches!(next_lsp(&mut rx).await, LspMsg::Started { .. }));
-        client.request("test/slow", json!({}), PendingTag::Initialize);
+        let id = client.request("test/slow", json!({}), PendingTag::Initialize);
         match next_lsp(&mut rx).await {
             LspMsg::Response { result: Err(e), .. } => {
                 assert_eq!(e.code, -32803);
@@ -1037,6 +1067,7 @@ mod tests {
             }
             other => panic!("expected the timeout error, got {other:?}"),
         }
+        assert_eq!(server.recv("$/cancelRequest").await["params"], json!({"id": id}));
     }
 
     #[tokio::test]

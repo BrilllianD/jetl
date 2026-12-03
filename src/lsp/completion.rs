@@ -916,10 +916,10 @@ pub fn edit_for(
     }
     for e in item.additional_text_edits.iter().flatten() {
         let extra = CharEdit::new(map(e.range.start, false), map(e.range.end, true), edits::line_breaks(&e.new_text, 0, crlf).0);
-        let overlaps = extra.start < main.end && main.start < extra.end
-            || (extra.start == extra.end && main.start < extra.start && extra.start < main.end);
-        if overlaps {
-            tracing::debug!("completion: an additional edit overlaps the item's edit; left out");
+        // Insertions at one point do not overlap (as in `edits::plan`); an insertion strictly inside a replacement does.
+        let overlaps = |a: &CharEdit, b: &CharEdit| a.start < b.end && b.start < a.end;
+        if all.iter().any(|kept| overlaps(&extra, kept)) {
+            tracing::debug!("completion: an additional edit overlaps another edit; left out");
         } else {
             all.push(extra);
         }
@@ -1330,6 +1330,12 @@ mod tests {
         // One overlapping the main edit is left out; others stay.
         let it = CompletionItem {
             additional_text_edits: Some(vec![TextEdit::new(range(0, 0, 0, 1), "X".into()), TextEdit::new(range(0, 3, 0, 4), "!".into())]),
+            ..item("abc")
+        };
+        assert_eq!(accept("q ab|c", "", &it), "X abc|c");
+        // Two extras on one range: the later is left out, the earlier stays.
+        let it = CompletionItem {
+            additional_text_edits: Some(vec![TextEdit::new(range(0, 0, 0, 1), "X".into()), TextEdit::new(range(0, 0, 0, 1), "Y".into())]),
             ..item("abc")
         };
         assert_eq!(accept("q ab|c", "", &it), "X abc|c");

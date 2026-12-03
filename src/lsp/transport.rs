@@ -12,6 +12,8 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
 /// A frame larger than this is taken for a broken stream.
 const MAX_BODY: usize = 64 * 1024 * 1024;
+/// The longest header line `read_frame` accepts, line end included.
+const MAX_HEADER_LINE: usize = 4096;
 
 /// A request id: ours are numbers, a server may use strings.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -134,8 +136,11 @@ pub async fn read_frame<R: AsyncBufRead + Unpin>(r: &mut R) -> io::Result<Option
     let mut first = true;
     loop {
         line.clear();
-        if r.read_until(b'\n', &mut line).await? == 0 {
+        if (&mut *r).take(MAX_HEADER_LINE as u64 + 1).read_until(b'\n', &mut line).await? == 0 {
             return if first { Ok(None) } else { Err(io::ErrorKind::UnexpectedEof.into()) };
+        }
+        if line.len() > MAX_HEADER_LINE {
+            return Err(invalid("header line too long"));
         }
         first = false;
         let text = std::str::from_utf8(&line).map_err(|_| invalid("header is not UTF-8"))?.trim_end_matches(['\r', '\n']);
@@ -264,6 +269,12 @@ mod tests {
         // Header names are case-insensitive; other headers are skipped.
         let body = read(b"content-length: 2\r\nContent-Type: application/vscode-jsonrpc; charset=utf-8\r\n\r\n{}").await.unwrap();
         assert_eq!(body.as_deref(), Some(&b"{}"[..]));
+        // A header line over the cap is an error, not an unbounded read.
+        let mut padded = b"X-Pad: ".to_vec();
+        padded.extend(std::iter::repeat_n(b'a', 5000));
+        padded.extend_from_slice(b"\r\nContent-Length: 2\r\n\r\n{}");
+        let err = read_frame(&mut BufReader::new(padded.as_slice())).await.unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
         assert!(Incoming::parse(b"{}").is_err());
         assert!(Incoming::parse(b"not json").is_err());
     }
