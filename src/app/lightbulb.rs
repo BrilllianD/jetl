@@ -19,6 +19,7 @@ use serde_json::{Value, json};
 use super::App;
 use super::lsp::Inflight;
 use super::lsp_nav::CODE_ACTION;
+use super::lsp_tick::Debounce;
 use crate::editor::buffer::BufferId;
 use crate::editor::selection::line_len_no_eol;
 use crate::lsp::transport::ResponseError;
@@ -32,11 +33,7 @@ pub(super) const LIGHTBULB_DELAY: Duration = Duration::from_millis(250);
 #[derive(Debug, Default)]
 pub(super) struct Lightbulb {
     /// Buffer, `Buffer::version`, caret line, `DiagnosticStore::version`.
-    key: Option<(BufferId, u64, usize, u64)>,
-    /// When `key` last changed.
-    since: Option<Instant>,
-    /// The request for `key` was made (or found pointless).
-    done: bool,
+    tick: Debounce<(BufferId, u64, usize, u64)>,
     /// The request in flight and the line it asks about.
     req: Option<(Inflight, usize)>,
 }
@@ -60,24 +57,19 @@ impl App {
         let focused = self.focus.is(PanelId::Editor);
         let Some(b) = self.editor.active_buffer().filter(|_| focused) else {
             self.lightbulb_cancel();
-            self.lsp.lightbulb.key = None;
+            self.lsp.lightbulb.tick.forget();
             return;
         };
         let line = b.cursor_line_col().0;
         let key = (b.id, b.version(), line, self.lsp.diagnostics.version());
-        let state = &mut self.lsp.lightbulb;
-        if state.key != Some(key) {
+        if self.lsp.lightbulb.tick.settle(key, now, LIGHTBULB_DELAY) {
             self.lightbulb_cancel();
-            let state = &mut self.lsp.lightbulb;
-            state.key = Some(key);
-            state.since = Some(now);
-            state.done = false;
             return;
         }
-        if state.done || state.since.is_none_or(|since| now < since + LIGHTBULB_DELAY) {
+        if !self.lsp.lightbulb.tick.due(now) {
             return;
         }
-        state.done = true;
+        self.lsp.lightbulb.tick.finish();
         let start = b.rope().line_to_char(line);
         let range = lsp_types::Range::new(pos::position(b.rope(), start), pos::position(b.rope(), start + line_len_no_eol(b.rope(), line)));
         let diags = self.diagnostics_overlapping(b, range);
@@ -101,10 +93,8 @@ impl App {
 
     /// Cancel the request in flight, if any.
     fn lightbulb_cancel(&mut self) {
-        if let Some((req, _)) = self.lsp.lightbulb.req.take()
-            && let Some(c) = self.lsp.clients.get(&req.server)
-        {
-            c.cancel(req.id);
+        if let Some((req, _)) = self.lsp.lightbulb.req.take() {
+            self.cancel_inflight(req);
         }
     }
 

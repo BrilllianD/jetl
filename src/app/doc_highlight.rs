@@ -22,6 +22,7 @@ use serde_json::{Value, json};
 use super::App;
 use super::lsp::Inflight;
 use super::lsp_nav::DOCUMENT_HIGHLIGHT;
+use super::lsp_tick::Debounce;
 use crate::editor::buffer::BufferId;
 use crate::editor::search::{self, DocHighlights, HighlightKind};
 use crate::lsp::transport::ResponseError;
@@ -34,11 +35,7 @@ pub(super) const DOC_HIGHLIGHT_DELAY: Duration = Duration::from_millis(200);
 #[derive(Debug, Default)]
 pub(super) struct DocHighlightReqs {
     /// Buffer, `Buffer::version`, caret word.
-    key: Option<(BufferId, u64, Option<Range<usize>>)>,
-    /// When `key` last changed.
-    since: Option<Instant>,
-    /// The request for `key` was made (or found pointless).
-    done: bool,
+    tick: Debounce<(BufferId, u64, Option<Range<usize>>)>,
     /// The request in flight and the word it asks about.
     req: Option<(Inflight, Range<usize>)>,
 }
@@ -50,34 +47,29 @@ impl App {
         let on = self.config.editor.highlight_occurrences && self.config.lsp.enabled;
         let Some(b) = self.editor.active_buffer().filter(|_| on) else {
             self.doc_highlight_cancel();
-            self.lsp.doc_highlight.key = None;
+            self.lsp.doc_highlight.tick.forget();
             self.doc_highlight_clear();
             return;
         };
         let id = b.id;
         let word = search::caret_word(b.rope(), &b.view.sel());
         let key = (id, b.version(), word.clone());
-        let state = &mut self.lsp.doc_highlight;
-        if state.key.as_ref() != Some(&key) {
+        if self.lsp.doc_highlight.tick.settle(key, now, DOC_HIGHLIGHT_DELAY) {
             self.doc_highlight_cancel();
-            let state = &mut self.lsp.doc_highlight;
-            state.key = Some(key);
-            state.since = Some(now);
-            state.done = false;
             return;
         }
-        if state.done || state.since.is_none_or(|since| now < since + DOC_HIGHLIGHT_DELAY) {
+        if !self.lsp.doc_highlight.tick.due(now) {
             return;
         }
         let holds = b.doc_highlights.as_ref().is_some_and(|h| h.holds(b.rope(), b.version(), &b.view.sel()));
         let Some(word) = word.filter(|_| !holds) else {
-            state.done = true;
+            self.lsp.doc_highlight.tick.finish();
             return;
         };
         // Not tracked yet, or the server is still starting: try again next tick.
         let Some(caps) = self.lsp_caps(id) else { return };
         let supported = caps.has(DOCUMENT_HIGHLIGHT);
-        self.lsp.doc_highlight.done = true;
+        self.lsp.doc_highlight.tick.finish();
         if !supported {
             self.doc_highlight_clear();
             return;
@@ -92,10 +84,8 @@ impl App {
 
     /// Cancel the request in flight, if any.
     fn doc_highlight_cancel(&mut self) {
-        if let Some((req, _)) = self.lsp.doc_highlight.req.take()
-            && let Some(c) = self.lsp.clients.get(&req.server)
-        {
-            c.cancel(req.id);
+        if let Some((req, _)) = self.lsp.doc_highlight.req.take() {
+            self.cancel_inflight(req);
         }
     }
 

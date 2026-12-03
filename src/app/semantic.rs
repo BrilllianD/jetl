@@ -32,12 +32,11 @@ use serde_json::{Value, json};
 
 use super::App;
 use super::lsp::Inflight;
-use super::lsp_tick::{Retries, TIMED_OUT};
-use crate::editor::buffer::BufferId;
+use super::lsp_tick::{Debounce, LinesKey, Retries, padded_lines};
 use crate::lsp::caps::{SEMANTIC_TOKENS_FULL, SEMANTIC_TOKENS_RANGE};
 use crate::lsp::semantic::{decode, parse};
 use crate::lsp::transport::ResponseError;
-use crate::lsp::{DocTag, PendingTag, pos};
+use crate::lsp::{DocTag, PendingTag};
 
 /// How long the buffer and version (and the visible lines for a range-only
 /// server) must stay put before the server is asked.
@@ -46,17 +45,11 @@ pub(super) const SEMANTIC_DELAY: Duration = Duration::from_millis(300);
 /// The tokens' debounce and its request in flight (in `LspService`).
 #[derive(Debug, Default)]
 pub(super) struct SemanticReqs {
-    /// Buffer, `Buffer::version`, and the visible lines for a range-only server (else `0..0`).
-    key: Option<(BufferId, u64, Range<usize>)>,
-    /// When `key` last changed.
-    since: Option<Instant>,
-    /// How long `key` must have held since `since`: [`SEMANTIC_DELAY`], or
-    /// the back-off after a not-ready answer.
-    wait: Duration,
+    /// Buffer, `Buffer::version`, and the visible lines for a range-only
+    /// server (else `0..0`); wait is [`SEMANTIC_DELAY`] or the back-off.
+    tick: Debounce<LinesKey>,
     /// Not-ready answers for the current buffer version.
     retries: Retries,
-    /// The request for `key` was made (or found pointless).
-    done: bool,
     /// The request in flight, the legend it decodes with, and the lines it asks for (`None` = `/full`).
     req: Option<(Inflight, SemanticTokensLegend, Option<Range<usize>>)>,
 }
@@ -69,23 +62,17 @@ impl App {
         let on = self.config.lsp.semantic_tokens && self.config.lsp.enabled && !visible.is_empty();
         let Some(b) = self.editor.active_buffer().filter(|_| on) else {
             self.semantic_cancel();
-            self.lsp.semantic.key = None;
+            self.lsp.semantic.tick.forget();
             return;
         };
         let id = b.id;
         let range_only = self.lsp_caps(id).is_some_and(|c| !c.has(SEMANTIC_TOKENS_FULL) && c.has(SEMANTIC_TOKENS_RANGE));
         let key = (id, b.version(), if range_only { visible.clone() } else { 0..0 });
-        let state = &mut self.lsp.semantic;
-        if state.key.as_ref() != Some(&key) {
+        if self.lsp.semantic.tick.settle(key, now, SEMANTIC_DELAY) {
             self.semantic_cancel();
-            let state = &mut self.lsp.semantic;
-            state.key = Some(key);
-            state.since = Some(now);
-            state.wait = SEMANTIC_DELAY;
-            state.done = false;
             return;
         }
-        if state.done || state.since.is_none_or(|since| now < since + state.wait) {
+        if !self.lsp.semantic.tick.due(now) {
             return;
         }
         let covered = match b.semantic.fetched() {
@@ -94,25 +81,20 @@ impl App {
             None => false,
         };
         if covered {
-            state.done = true;
+            self.lsp.semantic.tick.finish();
             return;
         }
         // Not tracked yet, or the server is still starting: try again next tick.
         let Some(caps) = self.lsp_caps(id) else { return };
         let (full, range, legend) = (caps.has(SEMANTIC_TOKENS_FULL), caps.has(SEMANTIC_TOKENS_RANGE), caps.semantic_legend());
-        self.lsp.semantic.done = true;
+        self.lsp.semantic.tick.finish();
         let Some(legend) = legend.filter(|_| full || range) else { return };
         let sent = if full {
             self.lsp_send(id, Position::default(), SEMANTIC_TOKENS_FULL, json!({}), PendingTag::SemanticTokens, false).map(|r| (r, None))
         } else {
-            let rope = b.rope();
-            let h = visible.len();
-            let lo = visible.start.saturating_sub(h);
-            let hi = (visible.end + h).min(rope.len_lines());
-            let start = pos::position(rope, rope.line_to_char(lo));
-            let end = pos::position(rope, if hi < rope.len_lines() { rope.line_to_char(hi) } else { rope.len_chars() });
-            let params = json!({"range": {"start": start, "end": end}});
-            self.lsp_send(id, start, SEMANTIC_TOKENS_RANGE, params, PendingTag::SemanticTokens, false).map(|r| (r, Some(lo..hi)))
+            let (lines, range) = padded_lines(b.rope(), &visible);
+            let params = json!({"range": range});
+            self.lsp_send(id, range.start, SEMANTIC_TOKENS_RANGE, params, PendingTag::SemanticTokens, false).map(|r| (r, Some(lines)))
         };
         if let Ok((req, lines)) = sent {
             self.lsp.semantic.req = Some((req, legend, lines));
@@ -121,10 +103,8 @@ impl App {
 
     /// Cancel the request in flight, if any.
     fn semantic_cancel(&mut self) {
-        if let Some((req, ..)) = self.lsp.semantic.req.take()
-            && let Some(c) = self.lsp.clients.get(&req.server)
-        {
-            c.cancel(req.id);
+        if let Some((req, ..)) = self.lsp.semantic.req.take() {
+            self.cancel_inflight(req);
         }
     }
 
@@ -148,16 +128,8 @@ impl App {
                 // Still the current key and the server only was not ready (timeout,
                 // content modified): ask again after a growing wait, at most
                 // `MAX_RETRIES` times per version.
-                let state = &mut self.lsp.semantic;
-                let retry = [TIMED_OUT, ResponseError::CONTENT_MODIFIED].contains(&e.code);
-                if retry
-                    && state.key.as_ref().is_some_and(|(id, v, _)| *id == t.buffer && *v == t.version)
-                    && let Some(w) = state.retries.next(t.buffer, t.version, SEMANTIC_DELAY)
-                {
-                    state.done = false;
-                    state.since = Some(Instant::now());
-                    state.wait = w;
-                }
+                let s = &mut self.lsp.semantic;
+                s.tick.retry_not_ready(&mut s.retries, e.code, t.buffer, t.version, SEMANTIC_DELAY, Instant::now());
                 return;
             }
         };
@@ -175,7 +147,7 @@ impl App {
     /// Off: the request is cancelled and every buffer's tokens go; on: the
     /// next ticks ask.
     pub(super) fn set_semantic_tokens(&mut self, on: bool) {
-        self.lsp.semantic.key = None;
+        self.lsp.semantic.tick.forget();
         if !on {
             self.semantic_cancel();
             for b in &mut self.editor.buffers {
@@ -191,7 +163,7 @@ impl App {
         for b in &mut self.editor.buffers {
             b.semantic.forget_fetch();
         }
-        self.lsp.semantic.key = None;
+        self.lsp.semantic.tick.forget();
     }
 }
 
@@ -201,6 +173,7 @@ mod tests {
     use super::*;
     use crate::actions::{Action, EditorAction, LspAction, Motion};
     use crate::app::lsp::tests::{incremental, is_lsp, open_on_server, with_fake_servers};
+    use crate::app::lsp_tick::TIMED_OUT;
     use crate::app::tests::{handle_next, test_app};
     use crate::lsp::fake::FakeServer;
 
@@ -337,6 +310,24 @@ mod tests {
         draw(&mut app, 80, 24);
         settle(&mut app);
         server.recv(RANGE).await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn range_only_doc_end_asks_up_to_the_end_of_the_text() {
+        let (mut app, mut server, dir) = setup("sem-range-end", json!({"legend": legend(), "range": true})).await;
+        app.perform(Action::Editor(EditorAction::Move(Motion::DocEnd, false)));
+        draw(&mut app, 80, 24);
+        let v = app.editor.visible_lines();
+        let rows = v.len();
+        settle(&mut app);
+        let req = server.recv(RANGE).await;
+        let rope = app.editor.active_buffer().unwrap().rope();
+        assert_eq!(
+            req["params"]["range"]["start"],
+            json!(crate::lsp::pos::position(rope, rope.line_to_char(v.start.saturating_sub(rows))))
+        );
+        assert_eq!(req["params"]["range"]["end"], json!(crate::lsp::pos::position(rope, rope.len_chars())));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -490,7 +481,7 @@ mod tests {
     async fn dynamic_registration_asks_without_an_edit() {
         let (mut app, mut server, dir) = setup("sem-dynreg", Value::Null).await;
         settle(&mut app);
-        assert!(app.lsp.semantic.done, "the tick looked and found no capability");
+        assert!(app.lsp.semantic.tick.is_done(), "the tick looked and found no capability");
         assert_eq!(requests(&app, &mut server, FULL).await, 0);
         server.request(
             9,
