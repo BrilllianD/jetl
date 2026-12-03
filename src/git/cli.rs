@@ -163,6 +163,16 @@ pub(crate) fn test_git() -> std::process::Command {
     cmd
 }
 
+#[cfg(test)]
+pub(crate) mod testing {
+    /// Run git in `dir` under the test environment, asserting success; returns trimmed stdout.
+    pub(crate) fn git(dir: &std::path::Path, args: &[&str]) -> String {
+        let out = super::test_git().args(args).current_dir(dir).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+}
+
 /// Spawn a command made by [`prepare_command`], write `input`, wait with the timeout.
 pub(crate) async fn run_command(cmd: tokio::process::Command, args: &[String], input: Option<Vec<u8>>) -> Result<CliOutput> {
     run_command_within(cmd, args, input, TIMEOUT).await

@@ -362,6 +362,7 @@ impl YmanService {
 mod tests {
     use super::cli::{PROGRAM, list_args, show_args, tags_args, yman_available};
     use super::*;
+    use crate::git::cli::testing::git;
     use std::time::Duration;
     use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
@@ -484,11 +485,6 @@ mod tests {
     fn isolated(mut c: std::process::Command, dir: &Path) -> std::process::Command {
         c.current_dir(dir).env_remove("GIT_DIR").env_remove("GIT_WORK_TREE").env_remove("GIT_INDEX_FILE");
         c
-    }
-
-    fn git(dir: &Path, args: &[&str]) {
-        let ok = isolated(crate::git::cli::test_git(), dir).args(args).status().unwrap().success();
-        assert!(ok, "git {args:?}");
     }
 
     /// A temp directory removed on drop, also when the test fails.

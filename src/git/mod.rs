@@ -1014,16 +1014,10 @@ pub(crate) async fn blob_text_filtered(root: PathBuf, abs: PathBuf, which: BlobW
 mod tests {
     use super::*;
     use crate::git::cli::args;
+    use crate::git::cli::testing::git;
     use crate::git::model::{ProgressAction, ResetMode};
     use crate::git::repo::tests::TempRepo;
     use tokio::sync::mpsc::UnboundedReceiver;
-
-    /// Run git in `dir`, asserting success; returns trimmed stdout.
-    fn git(dir: &Path, args: &[&str]) -> String {
-        let out = crate::git::cli::test_git().args(args).current_dir(dir).output().unwrap();
-        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
-        String::from_utf8_lossy(&out.stdout).trim().to_string()
-    }
 
     /// A repository with one commit (its config is isolated by TempRepo::new).
     fn repo(name: &str) -> TempRepo {

@@ -5361,8 +5361,7 @@ pub(crate) mod tests {
     }
 
     fn git(app: &App, args: &[&str]) {
-        let out = crate::git::cli::test_git().args(args).current_dir(&app.workspace.root).output().unwrap();
-        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        crate::git::cli::testing::git(&app.workspace.root, args);
     }
 
     #[tokio::test]

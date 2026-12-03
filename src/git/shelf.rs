@@ -583,6 +583,7 @@ pub async fn unshelve(root: PathBuf, dir: PathBuf, id: u64, name: String, file: 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::git::cli::testing::git;
 
     /// A fresh directory under the system temp dir, removed on drop.
     struct Tmp(PathBuf);
@@ -828,25 +829,20 @@ mod tests {
         assert_eq!(read()["version"], 2);
     }
 
-    fn git_in(dir: &Path, args: &[&str]) {
-        let out = crate::git::cli::test_git().args(args).current_dir(dir).output().unwrap();
-        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
-    }
-
     /// A repo with a textconv driver (repo-local config) for `*.bin`, one commit of `t.bin` and `plain.txt`.
     fn textconv_repo(name: &str) -> (Tmp, PathBuf) {
         let t = Tmp::new(name);
         let repo = t.0.join("repo");
         std::fs::create_dir_all(&repo).unwrap();
-        git_in(&repo, &["init", "-q"]);
-        git_in(&repo, &["config", "user.name", "t"]);
-        git_in(&repo, &["config", "user.email", "t@example.com"]);
-        git_in(&repo, &["config", "diff.conv.textconv", "tr a-z A-Z <"]);
+        git(&repo, &["init", "-q"]);
+        git(&repo, &["config", "user.name", "t"]);
+        git(&repo, &["config", "user.email", "t@example.com"]);
+        git(&repo, &["config", "diff.conv.textconv", "tr a-z A-Z <"]);
         std::fs::write(repo.join(".gitattributes"), "*.bin diff=conv\n").unwrap();
         std::fs::write(repo.join("t.bin"), b"alpha\nbeta\n").unwrap();
         std::fs::write(repo.join("plain.txt"), b"one\n").unwrap();
-        git_in(&repo, &["add", "."]);
-        git_in(&repo, &["commit", "-qm", "init"]);
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-qm", "init"]);
         (t, repo)
     }
 
@@ -881,8 +877,8 @@ mod tests {
         let (t, repo) = textconv_repo("part-lines");
         let dir = t.0.join("shelf");
         std::fs::write(repo.join("p.txt"), b"a\n").unwrap();
-        git_in(&repo, &["add", "p.txt"]);
-        git_in(&repo, &["commit", "-qm", "p"]);
+        git(&repo, &["add", "p.txt"]);
+        git(&repo, &["commit", "-qm", "p"]);
         std::fs::write(repo.join("p.txt"), b"b\n").unwrap();
         // Only `+b` selected: the stored patch keeps the unselected `a` as context,
         // so it does not reverse-apply to the work tree; the revert does.
@@ -900,7 +896,7 @@ mod tests {
         let (t, repo) = textconv_repo("verify");
         let dir = t.0.join("shelf");
         std::fs::write(repo.join("plain.txt"), b"one\ntwo\n").unwrap();
-        git_in(&repo, &["add", "plain.txt"]);
+        git(&repo, &["add", "plain.txt"]);
         // The stored patch claims a line the work tree does not hold.
         let stored = "diff --git a/plain.txt b/plain.txt\n--- a/plain.txt\n+++ b/plain.txt\n@@ -1 +1,2 @@\n one\n+other\n".to_string();
         let revert = stored.clone();
@@ -919,14 +915,14 @@ mod tests {
         let dir = t.0.join("shelf");
         let original: String = (1..=10).map(|i| format!("line {i}\n")).collect();
         std::fs::write(repo.join("a.txt"), &original).unwrap();
-        git_in(&repo, &["add", "a.txt"]);
-        git_in(&repo, &["commit", "-qm", "a"]);
+        git(&repo, &["add", "a.txt"]);
+        git(&repo, &["commit", "-qm", "a"]);
         std::fs::rename(repo.join("a.txt"), repo.join("b.txt")).unwrap();
         if edit {
             std::fs::write(repo.join("b.txt"), original.replace("line 5\n", "line 5 edited\n")).unwrap();
         }
         if staged {
-            git_in(&repo, &["add", "-A", "a.txt", "b.txt"]);
+            git(&repo, &["add", "-A", "a.txt", "b.txt"]);
         }
         let expected = std::fs::read(repo.join("b.txt")).unwrap();
         let snap = crate::git::repo::status(&repo).unwrap();
@@ -1013,7 +1009,7 @@ mod tests {
     async fn staged_deletion_of_a_file_still_on_disk_changes_nothing() {
         let (t, repo) = textconv_repo("rm-cached");
         let dir = t.0.join("shelf");
-        git_in(&repo, &["rm", "-q", "--cached", "plain.txt"]);
+        git(&repo, &["rm", "-q", "--cached", "plain.txt"]);
         let snap = crate::git::repo::status(&repo).unwrap();
         let list = shelve_list(&snap);
         assert!(list.len() == 1 && list[0].rel == "plain.txt" && !list[0].untracked, "premise: {:?}", snap.entries);
@@ -1032,8 +1028,8 @@ mod tests {
         let sub = repo.join("dir \u{e9}t\u{e9}");
         std::fs::create_dir_all(&sub).unwrap();
         std::fs::write(sub.join("a b.txt"), "x\ny\nz\n").unwrap();
-        git_in(&repo, &["add", "."]);
-        git_in(&repo, &["commit", "-qm", "odd"]);
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-qm", "odd"]);
         std::fs::rename(sub.join("a b.txt"), sub.join("c \u{fc}.txt")).unwrap();
         let snap = crate::git::repo::status(&repo).unwrap();
         let list = shelve_list(&snap);

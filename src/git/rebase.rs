@@ -223,6 +223,7 @@ static RUN: AtomicU64 = AtomicU64::new(0);
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::git::cli::testing::git;
     use crate::git::repo::tests::TempRepo;
 
     fn entry(sha: &str, subject: &str, action: TodoAction) -> TodoEntry {
@@ -289,12 +290,6 @@ mod tests {
             rebase_args(&plan(None), Path::new("/x y/1-todo")),
             ["-c", "commit.cleanup=strip", "-c", "sequence.editor=cp '/x y/1-todo'", "rebase", "-i", "--root"]
         );
-    }
-
-    fn git(dir: &Path, a: &[&str]) -> String {
-        let out = cli::test_git().arg("-C").arg(dir).args(a).output().unwrap();
-        assert!(out.status.success(), "git {a:?}: {}", String::from_utf8_lossy(&out.stderr));
-        String::from_utf8_lossy(&out.stdout).trim().to_string()
     }
 
     /// `init` (base.txt) then `one`..`four`, each adding `<n>.txt`; shas oldest first.

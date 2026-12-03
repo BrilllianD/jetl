@@ -193,20 +193,10 @@ mod tests {
     use crate::app::App;
     use crate::app::tests::{feed_status, handle_next, init_repo, test_app, with_history};
     use crate::event::{AppMsg, Level};
+    use crate::git::cli::testing::git;
     use crate::git::model::{InProgress, InProgressKind};
     use crate::git::{GitMsg, GitRequest};
     use crate::ui::dialog::{DialogId, DialogKind, DialogResult};
-
-    fn git(root: &Path, args: &[&str]) {
-        let out = crate::git::cli::test_git().args(args).current_dir(root).output().unwrap();
-        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
-    }
-
-    fn git_out(root: &Path, args: &[&str]) -> String {
-        let out = crate::git::cli::test_git().args(args).current_dir(root).output().unwrap();
-        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
-        String::from_utf8_lossy(&out.stdout).trim().to_string()
-    }
 
     fn op_done(m: &AppMsg) -> bool {
         matches!(m, AppMsg::Git(GitMsg::OpDone { .. }))
@@ -269,8 +259,8 @@ mod tests {
         let st = crate::git::repo::status(&root).unwrap();
         assert_eq!(st.branch.as_deref(), Some("dev"));
         assert_eq!(st.in_progress, None);
-        assert_eq!(git_out(&root, &["log", "-1", "--format=%s"]), "dev change");
-        assert_eq!(git_out(&root, &["log", "-1", "--format=%s", "HEAD~1"]), "main change");
+        assert_eq!(git(&root, &["log", "-1", "--format=%s"]), "dev change");
+        assert_eq!(git(&root, &["log", "-1", "--format=%s", "HEAD~1"]), "main change");
         assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "both\n");
         let rows = crate::app::history::tests::snapshots(&app, &root.join("a.txt"));
         assert!(rows.iter().any(|(label, text)| label == "Before git add a.txt && git rebase --continue" && text == "both\n"), "{rows:?}");
@@ -319,7 +309,7 @@ mod tests {
         handle_next(&mut app, op_done).await;
         assert_eq!(last_note(&app), "Rebase finished");
         assert_eq!(crate::git::repo::status(&top).unwrap().in_progress, None);
-        assert_eq!(git_out(&top, &["log", "-1", "--format=%s"]), "dev change");
+        assert_eq!(git(&top, &["log", "-1", "--format=%s"]), "dev change");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -333,11 +323,11 @@ mod tests {
         std::fs::write(root.join("a.txt"), "hello\n").unwrap();
         app.git_request(GitRequest::Stage(vec!["a.txt".into()]));
         handle_next(&mut app, op_done).await;
-        assert_eq!(git_out(&root, &["show", ":a.txt"]), "HELLO");
+        assert_eq!(git(&root, &["show", ":a.txt"]), "HELLO");
         std::fs::write(root.join("b.txt"), "bee\n").unwrap();
         app.git_request(GitRequest::StageAll);
         handle_next(&mut app, op_done).await;
-        assert_eq!(git_out(&root, &["show", ":b.txt"]), "BEE");
+        assert_eq!(git(&root, &["show", ":b.txt"]), "BEE");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -355,7 +345,7 @@ mod tests {
         let n = app.notifications.last().unwrap();
         assert_eq!(n.level, Level::Error, "{}", n.text);
         assert!(n.text.contains("external filter 'false' failed"), "{}", n.text);
-        assert_eq!(git_out(&root, &["show", ":a.txt"]), "a");
+        assert_eq!(git(&root, &["show", ":a.txt"]), "a");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -376,14 +366,14 @@ mod tests {
         app.git.root = sub.clone();
         app.git_request(GitRequest::Stage(vec!["a.txt".into(), "sub/b.txt".into(), "-x.txt".into()]));
         handle_next(&mut app, op_done).await;
-        let staged = git_out(&top, &["diff", "--cached", "--name-status"]);
+        let staged = git(&top, &["diff", "--cached", "--name-status"]);
         let mut lines: Vec<&str> = staged.lines().collect();
         lines.sort();
         assert_eq!(lines, vec!["A\t-x.txt", "D\ta.txt", "M\tsub/b.txt"]);
         std::fs::write(top.join("c.txt"), "c\n").unwrap();
         app.git_request(GitRequest::StageAll);
         handle_next(&mut app, op_done).await;
-        assert!(git_out(&top, &["diff", "--cached", "--name-status"]).lines().any(|l| l == "A\tc.txt"));
+        assert!(git(&top, &["diff", "--cached", "--name-status"]).lines().any(|l| l == "A\tc.txt"));
         app.git_request(GitRequest::Stage(vec![]));
         assert!(app.git.busy.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
@@ -399,8 +389,8 @@ mod tests {
         std::fs::write(root.join("a.txt"), "both\n").unwrap();
         app.git_request(GitRequest::StageResolved("a.txt".into()));
         handle_next(&mut app, op_done).await;
-        assert_eq!(git_out(&root, &["ls-files", "-u"]), "");
-        assert_eq!(git_out(&root, &["show", ":a.txt"]), "both");
+        assert_eq!(git(&root, &["ls-files", "-u"]), "");
+        assert_eq!(git(&root, &["show", ":a.txt"]), "both");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -411,7 +401,7 @@ mod tests {
         let main = diverged(&app);
         let root = app.workspace.root.clone();
         git(&root, &["switch", "-q", "dev"]);
-        let before = git_out(&root, &["rev-parse", "dev"]);
+        let before = git(&root, &["rev-parse", "dev"]);
         app.git_request(GitRequest::Rebase(main));
         handle_next(&mut app, op_done).await;
         feed_status(&mut app, 1);
@@ -423,7 +413,7 @@ mod tests {
         app.finish_dialog(d.id, DialogResult::Button(0));
         handle_next(&mut app, op_done).await;
         assert_eq!(last_note(&app), "Rebase aborted");
-        assert_eq!(git_out(&root, &["rev-parse", "HEAD"]), before);
+        assert_eq!(git(&root, &["rev-parse", "HEAD"]), before);
         let st = crate::git::repo::status(&root).unwrap();
         assert_eq!(st.branch.as_deref(), Some("dev"));
         assert_eq!(st.in_progress, None);
@@ -438,7 +428,7 @@ mod tests {
         let (mut app, dir) = test_app("cherry-skip");
         diverged(&app);
         let root = app.workspace.root.clone();
-        let dev = git_out(&root, &["rev-parse", "dev"]);
+        let dev = git(&root, &["rev-parse", "dev"]);
         app.git_request(GitRequest::CherryPick(dev));
         handle_next(&mut app, op_done).await;
         feed_status(&mut app, 1);
@@ -452,7 +442,7 @@ mod tests {
         handle_next(&mut app, op_done).await;
         assert_eq!(last_note(&app), "Skipped the commit");
         assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "main\n");
-        assert_eq!(git_out(&root, &["log", "-1", "--format=%s"]), "main change");
+        assert_eq!(git(&root, &["log", "-1", "--format=%s"]), "main change");
         assert_eq!(crate::git::repo::status(&root).unwrap().in_progress, None);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -479,7 +469,7 @@ mod tests {
         let root = app.workspace.root.clone();
         std::fs::write(root.join("a.txt"), "b\n").unwrap();
         git(&root, &["commit", "-qam", "second"]);
-        git_out(&root, &["rev-parse", "HEAD~1"])
+        git(&root, &["rev-parse", "HEAD~1"])
     }
 
     #[tokio::test]
@@ -503,8 +493,8 @@ mod tests {
         app.finish_dialog(d.id, DialogResult::Choice(0));
         handle_next(&mut app, op_done).await;
         assert_eq!(last_note(&app), format!("Reset to {} (soft)", &first[..8]));
-        assert_eq!(git_out(&root, &["rev-parse", "HEAD"]), first);
-        assert_eq!(git_out(&root, &["diff", "--cached", "--name-only"]), "a.txt");
+        assert_eq!(git(&root, &["rev-parse", "HEAD"]), first);
+        assert_eq!(git(&root, &["diff", "--cached", "--name-only"]), "a.txt");
         assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "b\n");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -517,9 +507,9 @@ mod tests {
         app.finish_dialog(DialogId::ResetMode { sha: first.clone() }, DialogResult::Choice(1));
         handle_next(&mut app, op_done).await;
         assert_eq!(last_note(&app), format!("Reset to {} (mixed)", &first[..8]));
-        assert_eq!(git_out(&root, &["rev-parse", "HEAD"]), first);
-        assert_eq!(git_out(&root, &["diff", "--cached", "--name-only"]), "");
-        assert_eq!(git_out(&root, &["diff", "--name-only"]), "a.txt");
+        assert_eq!(git(&root, &["rev-parse", "HEAD"]), first);
+        assert_eq!(git(&root, &["diff", "--cached", "--name-only"]), "");
+        assert_eq!(git(&root, &["diff", "--name-only"]), "a.txt");
         assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "b\n");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -539,7 +529,7 @@ mod tests {
         assert!(d.message.contains("Local History"), "{}", d.message);
         app.finish_dialog(d.id, DialogResult::Button(0));
         handle_next(&mut app, op_done).await;
-        assert_eq!(git_out(&root, &["rev-parse", "HEAD"]), first);
+        assert_eq!(git(&root, &["rev-parse", "HEAD"]), first);
         assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "a\n");
         let rows = crate::app::history::tests::snapshots(&app, &root.join("a.txt"));
         assert!(rows.contains(&(format!("Before git reset --hard {first}"), "dirty\n".to_string())), "{rows:?}");
@@ -563,22 +553,22 @@ mod tests {
         app.git_request(GitRequest::PushWith { tags: true, force_lease: false });
         handle_next(&mut app, op_done).await;
         assert_eq!(last_note(&app), "Pushed");
-        assert!(git_out(&root, &["ls-remote", "--tags", "origin"]).contains("refs/tags/v1"));
+        assert!(git(&root, &["ls-remote", "--tags", "origin"]).contains("refs/tags/v1"));
 
         git(&root, &["commit", "-q", "--amend", "-m", "rewritten"]);
-        let before = git_out(&root, &["ls-remote", "origin", &head_ref]);
+        let before = git(&root, &["ls-remote", "origin", &head_ref]);
         app.git_request(GitRequest::PushWith { tags: false, force_lease: false });
         handle_next(&mut app, op_done).await;
         let n = app.notifications.last().unwrap();
         assert_eq!(n.level, Level::Error);
         assert!(n.text.contains("failed to push"), "{}", n.text);
-        assert_eq!(git_out(&root, &["ls-remote", "origin", &head_ref]), before);
+        assert_eq!(git(&root, &["ls-remote", "origin", &head_ref]), before);
 
         app.git_request(GitRequest::PushWith { tags: false, force_lease: true });
         handle_next(&mut app, op_done).await;
         assert_eq!(last_note(&app), "Pushed");
-        let head = git_out(&root, &["rev-parse", "HEAD"]);
-        assert_eq!(git_out(&root, &["ls-remote", "origin", &head_ref]).split_whitespace().next(), Some(head.as_str()));
+        let head = git(&root, &["rev-parse", "HEAD"]);
+        assert_eq!(git(&root, &["ls-remote", "origin", &head_ref]).split_whitespace().next(), Some(head.as_str()));
 
         let other = dir.join("other");
         git(&dir, &["clone", "-q", "-b", &main, remote.to_str().unwrap(), other.to_str().unwrap()]);
@@ -587,12 +577,12 @@ mod tests {
         git(&other, &["add", "b.txt"]);
         git(&other, &["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-qm", "other"]);
         git(&other, &["push", "-q"]);
-        let theirs = git_out(&other, &["rev-parse", "HEAD"]);
+        let theirs = git(&other, &["rev-parse", "HEAD"]);
         git(&root, &["commit", "-q", "--amend", "-m", "again"]);
         app.git_request(GitRequest::PushWith { tags: false, force_lease: true });
         handle_next(&mut app, op_done).await;
         assert_eq!(app.notifications.last().unwrap().level, Level::Error);
-        assert_eq!(git_out(&root, &["ls-remote", "origin", &head_ref]).split_whitespace().next(), Some(theirs.as_str()));
+        assert_eq!(git(&root, &["ls-remote", "origin", &head_ref]).split_whitespace().next(), Some(theirs.as_str()));
         std::fs::remove_dir_all(dir).ok();
     }
 
@@ -613,10 +603,10 @@ mod tests {
         handle_next(&mut app, op_done).await;
         assert!(!root.join("new.txt").exists());
         assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "a\n");
-        assert!(git_out(&root, &["stash", "list"]).contains("wip"));
-        assert_eq!(git_out(&root, &["show", "--name-only", "--format=", "stash@{0}^3"]), "new.txt");
+        assert!(git(&root, &["stash", "list"]).contains("wip"));
+        assert_eq!(git(&root, &["show", "--name-only", "--format=", "stash@{0}^3"]), "new.txt");
 
-        let oid = git_out(&root, &["rev-parse", "stash@{0}"]);
+        let oid = git(&root, &["rev-parse", "stash@{0}"]);
         app.git_request(GitRequest::Stash(crate::git::repo::StashOp::Pop { oid }));
         handle_next(&mut app, op_done).await;
         assert_eq!(std::fs::read_to_string(root.join("new.txt")).unwrap(), "new\n");
@@ -632,12 +622,12 @@ mod tests {
     fn four_commits(app: &App) -> Vec<String> {
         init_repo(app, &[("base.txt", "b\n")]);
         let root = app.workspace.root.clone();
-        let mut shas = vec![git_out(&root, &["rev-parse", "HEAD"])];
+        let mut shas = vec![git(&root, &["rev-parse", "HEAD"])];
         for n in ["one", "two", "three", "four"] {
             std::fs::write(root.join(format!("{n}.txt")), format!("body {n}\n")).unwrap();
             git(&root, &["add", "."]);
             git(&root, &["commit", "-q", "-m", n, "-m", &format!("body {n}")]);
-            shas.push(git_out(&root, &["rev-parse", "HEAD"]));
+            shas.push(git(&root, &["rev-parse", "HEAD"]));
         }
         shas
     }
@@ -656,7 +646,7 @@ mod tests {
         assert_eq!(app.notifications.last().unwrap().level, Level::Info);
         assert_eq!(last_note(&app), "Interactive rebase done");
         assert_eq!(crate::git::repo::status(&root).unwrap().in_progress, None);
-        let log = git_out(&root, &["log", "--format=%s%n%b"]);
+        let log = git(&root, &["log", "--format=%s%n%b"]);
         let _ = std::fs::remove_dir_all(&dir);
         log
     }
@@ -721,7 +711,7 @@ mod tests {
         for (n, text) in [("one", "1\n"), ("two", "2\n")] {
             std::fs::write(root.join("a.txt"), text).unwrap();
             git(&root, &["commit", "-qam", n]);
-            shas.push(git_out(&root, &["rev-parse", "HEAD"]));
+            shas.push(git(&root, &["rev-parse", "HEAD"]));
         }
         let mut plan = crate::git::rebase::load_plan(&root, &shas[0]).await.unwrap();
         plan.entries.reverse();
@@ -743,13 +733,13 @@ mod tests {
         std::fs::write(root.join("five.txt"), "5\n").unwrap();
         git(&root, &["add", "."]);
         git(&root, &["commit", "-q", "-m", "five"]);
-        let five = git_out(&root, &["rev-parse", "HEAD"]);
+        let five = git(&root, &["rev-parse", "HEAD"]);
         app.git_request(GitRequest::InteractiveRebase(plan));
         handle_next(&mut app, op_done).await;
         let note = app.notifications.last().unwrap();
         assert_eq!(note.level, Level::Error);
         assert!(note.text.ends_with("HEAD moved since the rebase was planned; start it again"), "{}", note.text);
-        assert_eq!(git_out(&root, &["rev-parse", "HEAD"]), five);
+        assert_eq!(git(&root, &["rev-parse", "HEAD"]), five);
         assert!(!root.join(".git/rebase-merge").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -773,7 +763,7 @@ mod tests {
         let (mut app, dir) = test_app("new-branch-mid-op");
         init_repo(&app, &[("a.txt", "a\n")]);
         let root = app.workspace.root.clone();
-        let head = git_out(&root, &["rev-parse", "HEAD"]);
+        let head = git(&root, &["rev-parse", "HEAD"]);
         feed_status(&mut app, 1);
         std::fs::write(root.join(".git/MERGE_HEAD"), format!("{head}\n")).unwrap();
         feed_status(&mut app, 2);
@@ -792,7 +782,7 @@ mod tests {
         feed_status(&mut app, 1);
         app.finish_dialog(DialogId::NewBranchName, DialogResult::Text(" feature ".into()));
         handle_next(&mut app, op_done).await;
-        assert_eq!(git_out(&root, &["branch", "--show-current"]), "feature");
+        assert_eq!(git(&root, &["branch", "--show-current"]), "feature");
         assert_eq!(last_note(&app), "Created and switched to feature");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -929,7 +919,7 @@ mod tests {
         press(KeyCode::Enter);
         handle_next(&mut app, op_done).await;
         assert_eq!(last_note(&app), "Interactive rebase done");
-        assert_eq!(git_out(&root, &["log", "--format=%s%n%b"]), "Two again\nthree\n\nbody three\n\none\nbody one\n\ninit");
+        assert_eq!(git(&root, &["log", "--format=%s%n%b"]), "Two again\nthree\n\nbody three\n\none\nbody one\n\ninit");
         assert!(!root.join("four.txt").exists());
         assert!(root.join("three.txt").exists());
         let _ = std::fs::remove_dir_all(&dir);
@@ -946,7 +936,7 @@ mod tests {
         for (n, text) in [("one", "1\n"), ("two", "2\n")] {
             std::fs::write(root.join("a.txt"), text).unwrap();
             git(&root, &["commit", "-qam", n]);
-            shas.push(git_out(&root, &["rev-parse", "HEAD"]));
+            shas.push(git(&root, &["rev-parse", "HEAD"]));
         }
         std::fs::write(root.join("three.txt"), "3\n").unwrap();
         git(&root, &["add", "."]);
@@ -967,7 +957,7 @@ mod tests {
         assert!(matches!(d.id, DialogId::ContinueWithConflicts { .. }), "{:?}", d.id);
         app.finish_dialog(d.id, DialogResult::Button(1));
         handle_next(&mut app, op_done).await;
-        let msg = git_out(&root, &["log", "-1", "--format=%B"]);
+        let msg = git(&root, &["log", "-1", "--format=%B"]);
         assert!(msg.starts_with("two") && msg.lines().all(|l| !l.starts_with('#')), "{msg}");
         assert!(root.join("three.txt").exists());
         let _ = std::fs::remove_dir_all(&dir);
@@ -1047,7 +1037,7 @@ mod tests {
         let root = app.workspace.root.clone();
         std::fs::write(root.join("a.txt"), "b\n").unwrap();
         git(&root, &["add", "a.txt"]);
-        git_out(&root, &["rev-parse", "HEAD"])
+        git(&root, &["rev-parse", "HEAD"])
     }
 
     #[cfg(unix)]
@@ -1061,11 +1051,11 @@ mod tests {
         assert!(!ok && output.contains("hook-said-no"), "{ok} {output}");
         assert!(last_note(&app).contains("hook-said-no"), "{}", last_note(&app));
         assert_eq!(app.notifications.last().unwrap().level, Level::Error);
-        assert_eq!(git_out(&root, &["rev-parse", "HEAD"]), head);
-        assert_eq!(git_out(&root, &["diff", "--cached", "--name-only"]), "a.txt");
+        assert_eq!(git(&root, &["rev-parse", "HEAD"]), head);
+        assert_eq!(git(&root, &["diff", "--cached", "--name-only"]), "a.txt");
         let (ok, output) = commit_done(&mut app, "m2", true).await;
         assert!(!ok && output.contains("hook-said-no"), "{ok} {output}");
-        assert_eq!(git_out(&root, &["log", "-1", "--format=%s"]), "init");
+        assert_eq!(git(&root, &["log", "-1", "--format=%s"]), "init");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1078,7 +1068,7 @@ mod tests {
         hook(&root, "commit-msg", "printf 'rewritten by hook\\n' > \"$1\"");
         let (ok, output) = commit_done(&mut app, "original", false).await;
         assert!(ok, "{output}");
-        assert_eq!(git_out(&root, &["log", "-1", "--format=%B"]), "rewritten by hook");
+        assert_eq!(git(&root, &["log", "-1", "--format=%B"]), "rewritten by hook");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1094,7 +1084,7 @@ mod tests {
         hook(&root, "pre-commit", "printf 'hooked\\n' > a.txt");
         let (ok, output) = commit_done(&mut app, "m", false).await;
         assert!(ok, "{output}");
-        assert_eq!(git_out(&root, &["show", "HEAD:a.txt"]), "b");
+        assert_eq!(git(&root, &["show", "HEAD:a.txt"]), "b");
         crate::app::tests::handle_next(&mut app, |m| matches!(m, AppMsg::CleanTexts { .. })).await;
         assert_eq!(std::fs::read_to_string(&a).unwrap(), "hooked\n");
         assert_eq!(app.editor.active_buffer().unwrap().text(), "hooked\n");
@@ -1116,7 +1106,7 @@ mod tests {
         let (ok, output) = commit_done(&mut app, "signed", false).await;
         assert!(!ok, "{output}");
         assert!(last_note(&app).contains("gpg failed to sign"), "{}", last_note(&app));
-        assert_eq!(git_out(&root, &["rev-parse", "HEAD"]), head);
+        assert_eq!(git(&root, &["rev-parse", "HEAD"]), head);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1125,14 +1115,14 @@ mod tests {
         let (mut app, dir) = test_app("commit-verbatim");
         let head = staged(&app);
         let root = app.workspace.root.clone();
-        let tree = git_out(&root, &["write-tree"]);
+        let tree = git(&root, &["write-tree"]);
         let sub = root.join("sub");
         std::fs::create_dir_all(&sub).unwrap();
         app.workspace.root = sub.clone();
         app.git.root = sub;
         let (ok, output) = commit_done(&mut app, "\nsubject  \n\n\n# kept\n-dash\nbody\t \n\n", false).await;
         assert!(ok, "{output}");
-        let new = git_out(&root, &["rev-parse", "HEAD"]);
+        let new = git(&root, &["rev-parse", "HEAD"]);
         assert_eq!(last_note(&app), format!("Committed {}", &new[..8]));
         let raw = crate::git::cli::test_git().args(["cat-file", "commit", "HEAD"]).current_dir(&root).output().unwrap();
         let raw = String::from_utf8(raw.stdout).unwrap();
@@ -1148,25 +1138,25 @@ mod tests {
         let (mut app, dir) = test_app("commit-amend-verbatim");
         let first = two_commits(&app);
         let root = app.workspace.root.clone();
-        let who = git_out(&root, &["log", "-1", "--format=%an %ae %at"]);
-        let tree = git_out(&root, &["log", "-1", "--format=%T"]);
+        let who = git(&root, &["log", "-1", "--format=%an %ae %at"]);
+        let tree = git(&root, &["log", "-1", "--format=%T"]);
         let (ok, output) = commit_done(&mut app, "second reworded", true).await;
         assert!(ok, "{output}");
-        let new = git_out(&root, &["rev-parse", "HEAD"]);
+        let new = git(&root, &["rev-parse", "HEAD"]);
         assert_eq!(last_note(&app), format!("Amended {}", &new[..8]));
-        assert_eq!(git_out(&root, &["rev-parse", "HEAD^"]), first);
-        assert_eq!(git_out(&root, &["log", "-1", "--format=%an %ae %at"]), who);
-        assert_eq!(git_out(&root, &["log", "-1", "--format=%T"]), tree);
-        assert_eq!(git_out(&root, &["log", "-1", "--format=%B"]), "second reworded");
+        assert_eq!(git(&root, &["rev-parse", "HEAD^"]), first);
+        assert_eq!(git(&root, &["log", "-1", "--format=%an %ae %at"]), who);
+        assert_eq!(git(&root, &["log", "-1", "--format=%T"]), tree);
+        assert_eq!(git(&root, &["log", "-1", "--format=%B"]), "second reworded");
         std::fs::write(root.join("c.txt"), "c\n").unwrap();
         git(&root, &["add", "c.txt"]);
         let (ok, output) = commit_done(&mut app, "with c", true).await;
         assert!(ok, "{output}");
-        assert!(git_out(&root, &["ls-tree", "--name-only", "HEAD"]).contains("c.txt"));
+        assert!(git(&root, &["ls-tree", "--name-only", "HEAD"]).contains("c.txt"));
         git(&root, &["commit", "--allow-empty", "-qm", "empty"]);
         let (ok, output) = commit_done(&mut app, "empty 2", true).await;
         assert!(ok, "{output}");
-        assert_eq!(git_out(&root, &["log", "-1", "--format=%s"]), "empty 2");
+        assert_eq!(git(&root, &["log", "-1", "--format=%s"]), "empty 2");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1187,7 +1177,7 @@ mod tests {
         git(&root, &["add", "a.txt"]);
         let (ok, output) = commit_done(&mut app, "root", false).await;
         assert!(ok, "{output}");
-        assert!(!git_out(&root, &["cat-file", "commit", "HEAD"]).contains("\nparent "));
+        assert!(!git(&root, &["cat-file", "commit", "HEAD"]).contains("\nparent "));
         // A stash pop that conflicts leaves conflicts in the index.
         std::fs::write(root.join("a.txt"), "stashed\n").unwrap();
         git(&root, &["stash", "-q"]);
@@ -1212,7 +1202,7 @@ mod tests {
         let (ok, output) = commit_done(&mut app, "m", false).await;
         assert!(!ok, "{output}");
         assert!(last_note(&app).starts_with("fatal:"), "{}", last_note(&app));
-        assert_eq!(git_out(&root, &["rev-parse", "HEAD"]), head);
+        assert_eq!(git(&root, &["rev-parse", "HEAD"]), head);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
