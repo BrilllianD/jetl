@@ -371,7 +371,6 @@ impl TestRun {
         };
         let parts: Vec<&str> = name.split(" > ").collect();
         let (suite, group, leaf, id) = match parts.as_slice() {
-            [only] => ("tests".to_string(), String::new(), only.to_string(), only.to_string()),
             [file, mid @ .., leaf] if tap_file(file) => (file.to_string(), mid.join(" > "), leaf.to_string(), parts[1..].join(" > ")),
             _ => ("tests".to_string(), String::new(), name.clone(), name.clone()),
         };

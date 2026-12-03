@@ -180,26 +180,27 @@ fn js_unescape(s: &str) -> String {
             'v' => out.push('\u{b}'),
             '0' if !it.peek().is_some_and(char::is_ascii_digit) => out.push('\0'),
             'x' | 'u' => {
-                let rest: String = it.clone().collect();
-                let (digits, used) = if e == 'u' && rest.starts_with('{') {
-                    match rest.find('}') {
-                        Some(end) => (&rest[1..end], end + 1),
-                        None => ("", 0),
+                let braced = e == 'u' && it.peek() == Some(&'{');
+                let (digits, used): (String, usize) = if braced {
+                    let digits: String = it.clone().skip(1).take_while(char::is_ascii_hexdigit).collect();
+                    if it.clone().nth(1 + digits.len()) == Some('}') {
+                        let used = digits.len() + 2;
+                        (digits, used)
+                    } else {
+                        (String::new(), 0)
                     }
                 } else {
                     let n = if e == 'x' { 2 } else { 4 };
-                    match rest.get(..n) {
-                        Some(d) => (d, n),
-                        None => ("", 0),
-                    }
+                    let digits: String = it.clone().take(n).collect();
+                    if digits.chars().count() == n { (digits, n) } else { (String::new(), 0) }
                 };
                 let ch = (!digits.is_empty() && digits.chars().all(|d| d.is_ascii_hexdigit()))
-                    .then(|| u32::from_str_radix(digits, 16).ok().and_then(char::from_u32))
+                    .then(|| u32::from_str_radix(&digits, 16).ok().and_then(char::from_u32))
                     .flatten();
                 match ch {
                     Some(ch) => {
                         out.push(ch);
-                        // `used` counts bytes of ASCII, so it equals the chars to skip.
+                        // The escape's own characters are all ASCII hex digits and braces, so `used` is a char count.
                         for _ in 0..used {
                             it.next();
                         }
@@ -534,6 +535,15 @@ mod tests {
     #[test]
     fn js_titles_unescape() {
         assert_eq!(js_unescape(r#"it\'s \"q\" a\\b \n \x41 B \u{43} \z"#), "it's \"q\" a\\b \n A B C z");
+        for kept in [r"\xZZ", r"\x4", r"\u{110000}", r"\u{4G}", r"\u{", r"\u004"] {
+            assert_eq!(js_unescape(kept), kept);
+        }
+        assert_eq!(js_unescape(r"\u{0041}"), "A");
+        assert_eq!(js_unescape(r"\01"), "01");
+        assert_eq!(js_unescape(r"\0"), "\0");
+        assert_eq!(js_unescape("a\\\nb"), "ab");
+        assert_eq!(js_unescape("a\\\r\nb"), "ab");
+        assert_eq!(js_unescape("a\\"), "a\\");
     }
 
     #[cfg(feature = "lang-js")]
