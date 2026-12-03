@@ -656,7 +656,9 @@ impl FindPanel {
         if self.searching {
             (format!("Searching… {found} ({} files)", self.files_searched), None)
         } else if n == 0 {
-            let msg = if let (true, Some(e)) = (self.structural, &self.pattern_error) {
+            let msg = if self.structural
+                && let Some(e) = &self.pattern_error
+            {
                 format!("No matches ({} files searched; the pattern {e})", self.files_searched)
             } else if self.structural {
                 format!("No matches ({} files searched; the pattern must parse as code in each file's language)", self.files_searched)

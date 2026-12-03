@@ -247,7 +247,7 @@ impl ProjectPanel {
                 queued = true;
             }
         }
-        if let (true, Some((m, _))) = (queued, &mut self.pending_expand) {
+        if queued && let Some((m, _)) = &mut self.pending_expand {
             *m = min.max(*m);
             // A waiting selection goes with the targets: an earlier walk must
             // not consume it while it skips them.
@@ -854,7 +854,9 @@ impl ProjectPanel {
             }
             if x < inner.right() {
                 let (nx, _) = screen.set_stringn(x, y, &r.name, (inner.right() - x) as usize, name_style);
-                if let (true, Some(e)) = (r.is_dir && r.expanded, self.unreadable.get(&r.path))
+                if r.is_dir
+                    && r.expanded
+                    && let Some(e) = self.unreadable.get(&r.path)
                     && nx < inner.right()
                 {
                     let text = format!(" (cannot read: {e})");
