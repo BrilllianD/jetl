@@ -513,6 +513,22 @@ impl Buffer {
         self.rope.len_chars()
     }
 
+    /// The buffer text, read-only.
+    pub fn rope(&self) -> &Rope {
+        &self.rope
+    }
+
+    /// The edit counter, bumped by every change to the text.
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+
+    /// Simulates an edit for staleness tests: bumps the version and nothing else.
+    #[cfg(test)]
+    pub(crate) fn bump_version_for_test(&mut self) {
+        self.version += 1;
+    }
+
     pub fn text(&self) -> String {
         self.rope.to_string()
     }

@@ -1943,11 +1943,10 @@ mod tests {
         goto(&mut app, 3, 12);
         assert!(app.scip_usages(id));
         let answer = crate::app::tests::take_fallback(&mut app).await;
-        app.editor.active_buffer_mut().unwrap().version += 1;
+        app.editor.active_buffer_mut().unwrap().bump_version_for_test();
         app.handle_msg(AppMsg::FallbackUsages(Box::new(answer)));
         assert!(app.palette.is_none(), "the buffer changed");
-        // The same answer, undisturbed, is shown.
-        app.editor.active_buffer_mut().unwrap().version -= 1;
+        // A fresh request at the new version is answered and shown.
         assert!(app.scip_usages(id));
         handle_next(&mut app, is_fallback).await;
         assert_eq!(app.palette.as_ref().expect("Locations").kind, PaletteKind::Locations);
