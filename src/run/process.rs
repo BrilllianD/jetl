@@ -309,7 +309,9 @@ fn exit_of(s: std::process::ExitStatus) -> RunEnd {
 
 /// Bytes to lines: `\n` ends a line, a trailing `\r` is dropped, and a `\r`
 /// inside a line (a progress bar redrawing itself) keeps only what follows
-/// it. ANSI escape sequences go; tabs become spaces.
+/// it. Escape sequences go: CSI, OSC, DCS/SOS/PM/APC strings, and two- or
+/// three-char ESC sequences. A line cut at `MAX_LINE` keeps characters whole.
+/// Tabs become spaces.
 #[derive(Debug, Default)]
 pub(crate) struct LineSplitter {
     partial: Vec<u8>,
@@ -324,7 +326,8 @@ impl LineSplitter {
             } else {
                 self.partial.push(b);
                 if self.partial.len() >= MAX_LINE {
-                    out.push(clean(&std::mem::take(&mut self.partial)));
+                    let rest = self.partial.split_off(char_cut(&self.partial));
+                    out.push(clean(&std::mem::replace(&mut self.partial, rest)));
                 }
             }
         }
@@ -336,12 +339,26 @@ impl LineSplitter {
     }
 }
 
+/// Length of `b` without a trailing incomplete UTF-8 character.
+fn char_cut(b: &[u8]) -> usize {
+    let from = b.len().saturating_sub(4);
+    let Some(i) = (from..b.len()).rev().find(|&i| b[i] & 0xC0 != 0x80) else { return b.len() };
+    let need = match b[i] {
+        0xC0..=0xDF => 2,
+        0xE0..=0xEF => 3,
+        0xF0..=0xF7 => 4,
+        _ => 1,
+    };
+    if b.len() - i < need && i != 0 { i } else { b.len() }
+}
+
 /// One raw output line as display text.
 pub(crate) fn clean(raw: &[u8]) -> String {
     let text = String::from_utf8_lossy(raw);
     let text = text.strip_suffix('\r').unwrap_or(&text);
     let text: &str = text.rsplit('\r').find(|s| !s.is_empty()).unwrap_or_default();
     let mut out = String::with_capacity(text.len());
+    let mut col = 0usize;
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
         match c {
@@ -355,21 +372,31 @@ pub(crate) fn clean(raw: &[u8]) -> String {
                     }
                 }
                 // OSC (hyperlinks, titles): up to BEL or ESC \.
-                Some(']') => {
+                // DCS, SOS, PM and APC strings end the same way.
+                Some(']' | 'P' | 'X' | '^' | '_') => {
                     while let Some(c) = chars.next() {
                         if c == '\x07' || (c == '\x1b' && chars.next_if_eq(&'\\').is_some()) {
                             break;
                         }
                     }
                 }
+                // Charset designation and the like: intermediates, then one final char.
+                Some(c) if ('\x20'..='\x2f').contains(&c) => {
+                    while chars.next_if(|c| ('\x20'..='\x2f').contains(c)).is_some() {}
+                    chars.next();
+                }
                 _ => {}
             },
             '\t' => {
-                let n = 4 - out.chars().count() % 4;
+                let n = 4 - col % 4;
                 out.extend(std::iter::repeat_n(' ', n));
+                col += n;
             }
             c if c.is_control() => {}
-            c => out.push(c),
+            c => {
+                out.push(c);
+                col += 1;
+            }
         }
     }
     out
@@ -495,6 +522,23 @@ mod tests {
         assert_eq!(s.finish(), None);
         // Bytes that are not UTF-8 do not stop the output.
         assert_eq!(s.push(b"caf\xc3\xa9 \xff\n"), ["café \u{fffd}"]);
+        // Tab stops count characters, not bytes.
+        assert_eq!(s.push(b"\xc3\xa9\tb\n"), ["é   b"]);
+    }
+
+    #[test]
+    fn other_escape_sequences_leave_nothing() {
+        let mut s = LineSplitter::default();
+        assert_eq!(s.push(b"\x1b(Bplain\x1b7x\x1bPq#0\x1b\\y\n"), ["plainxy"]);
+    }
+
+    #[test]
+    fn long_line_cut_keeps_utf8_whole() {
+        let mut s = LineSplitter::default();
+        let mut input = vec![b'a'; MAX_LINE - 1];
+        input.extend_from_slice("é\n".as_bytes());
+        let lines = s.push(&input);
+        assert_eq!(lines, ["a".repeat(MAX_LINE - 1), "é".to_string()]);
     }
 
     const NOTICE: &str = "bytes of output dropped: the program prints faster than the Run window can read";
