@@ -553,7 +553,7 @@ impl Buffer {
 
     /// Like [`Buffer::apply`], but the selections after the transaction are
     /// computed from the edited rope, so redo restores the same carets.
-    pub fn apply_then<S: Into<Selections>>(&mut self, changes: Vec<Change>, kind: TxKind, sel_after: impl FnOnce(&Rope) -> S) {
+    pub fn apply_then<S: Into<Selections>>(&mut self, mut changes: Vec<Change>, kind: TxKind, sel_after: impl FnOnce(&Rope) -> S) {
         self.view.expand_stack.clear();
         self.view.occ_stack.clear();
         self.view.occ_whole_word = false;
@@ -569,7 +569,8 @@ impl Buffer {
         let mut folds = Vec::new();
         let edits = change_edits(&changes, self.rope.len_chars());
         let batch = back_to_front(&edits);
-        for (i, c) in changes.iter().enumerate() {
+        for (i, c) in changes.iter_mut().enumerate() {
+            clamp_change(c, self.rope.len_chars());
             folds.extend(self.apply_change(c, !batch).into_iter().map(|f| (i, f)));
         }
         if batch {
@@ -2169,6 +2170,14 @@ fn change_edits(changes: &[Change], len: usize) -> Vec<(usize, usize, usize)> {
     changes.iter().map(|c| clamp_edit(c.at, c.old.chars().count(), c.new.chars().count(), len)).collect()
 }
 
+/// Clamp `c` to a rope of `len` chars, so the stored change is the one applied.
+fn clamp_change(c: &mut Change, len: usize) {
+    c.at = c.at.min(len);
+    if let Some((cut, _)) = c.old.char_indices().nth(len - c.at) {
+        c.old.truncate(cut);
+    }
+}
+
 fn clamp_edit(at: usize, old_len: usize, new_len: usize, len: usize) -> (usize, usize, usize) {
     let at = at.min(len);
     (at, (at + old_len).min(len) - at, new_len)
@@ -2207,6 +2216,22 @@ mod tests {
 
     fn b(text: &str) -> Buffer {
         Buffer::from_text(1, None, text, false)
+    }
+
+    #[test]
+    fn undo_reverts_a_change_past_the_end() {
+        let mut buf = b("ab");
+        buf.apply(vec![Change::insert(10, "x")], Selection::point(3), TxKind::Other);
+        assert_eq!(buf.text(), "abx");
+        assert!(buf.undo());
+        assert_eq!(buf.text(), "ab");
+        assert!(buf.redo());
+        assert_eq!(buf.text(), "abx");
+        let mut buf = b("ab");
+        buf.apply(vec![Change::delete(1, "bcd")], Selection::point(1), TxKind::Other);
+        assert_eq!(buf.text(), "a");
+        assert!(buf.undo());
+        assert_eq!(buf.text(), "ab");
     }
 
     #[test]

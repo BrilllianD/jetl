@@ -1303,11 +1303,8 @@ impl Editor {
             E::InsertChar(c) if overwrite => b.overwrite_char(*c, pairs()),
             E::InsertChar(c) => b.insert_char(*c, pairs()),
             E::InsertText(s) => {
-                let s = if b.line_ending == buffer::LineEnding::CrLf {
-                    s.replace("\r\n", "\n").replace('\n', "\r\n")
-                } else {
-                    s.replace("\r\n", "\n")
-                };
+                let lf = to_lf(s);
+                let s = if b.line_ending == buffer::LineEnding::CrLf { lf.replace('\n', "\r\n") } else { lf };
                 match paste_pieces(b, &s, self.multi_clip.as_ref()) {
                     Some(pieces) => b.insert_pieces(&pieces),
                     None => b.insert(&s, TxKind::Other),
@@ -2196,13 +2193,18 @@ fn join_pieces(pieces: &[String], eol: &str) -> String {
 /// pasted, or `None` for all of `s` at every caret: the pieces of a copy
 /// made at as many carets (`multi_clip`, its text and pieces), else one
 /// line of `s` per caret when it has exactly that many lines.
+/// `s` with `\r\n` and a lone `\r` turned into `\n`.
+fn to_lf(s: &str) -> String {
+    s.replace("\r\n", "\n").replace('\r', "\n")
+}
+
 fn paste_pieces(b: &Buffer, s: &str, multi_clip: Option<&(String, Vec<String>)>) -> Option<Vec<String>> {
     let n = b.view.sels.len();
     if n < 2 {
         return None;
     }
     let eol = b.line_ending.as_str();
-    let lf = |t: &str| t.replace("\r\n", "\n");
+    let lf = to_lf;
     if let Some((text, pieces)) = multi_clip
         && pieces.len() == n
         && lf(text) == lf(s)
@@ -2876,6 +2878,17 @@ mod tests {
     }
 
     #[test]
+    fn paste_turns_a_lone_cr_into_the_line_ending() {
+        let mut ed = editor_with("a.txt", "");
+        act(&mut ed, EditorAction::InsertText("a\rb\r\nc".into()));
+        assert_eq!(ed.active_buffer().unwrap().text(), "a\nb\nc");
+        let mut ed = editor_with("b.txt", "x\r\n");
+        ed.active_buffer_mut().unwrap().view.sels = selection::Selections::new(vec![Selection::point(0)], 0);
+        act(&mut ed, EditorAction::InsertText("a\rb".into()));
+        assert_eq!(ed.active_buffer().unwrap().text(), "a\r\nbx\r\n");
+    }
+
+    #[test]
     fn copy_and_paste_at_several_carets() {
         let mut ed = editor_with("a.txt", "a1\nb2\nc3\n");
         let sels = |v: Vec<Selection>| selection::Selections::new(v, 0);
@@ -3243,6 +3256,20 @@ mod tests {
         assert_eq!(head_virt(&ed), (18, None));
         act(&mut ed, EditorAction::Move(Motion::Up, false));
         assert_eq!(head_virt(&ed), (11, None));
+    }
+
+    #[test]
+    fn replace_all_at_the_match_cap_says_so() {
+        let mut ed = editor_with("a.txt", &"a".repeat(100_001));
+        let notes = with_cx(|cx| {
+            ed.handle_action(&EditorAction::Replace, cx);
+            let s = ed.active_buffer_mut().unwrap().view.search.as_mut().unwrap();
+            s.query.set_text("a");
+            s.replace.set_text("b");
+            ed.handle_action(&EditorAction::ReplaceAll, cx);
+        });
+        assert_eq!(ed.active_buffer().unwrap().text().matches('a').count(), 1);
+        assert!(notes.contains(&"Replaced the first 100000 occurrences; run Replace All again for the rest".to_string()), "{notes:?}");
     }
 
     #[test]

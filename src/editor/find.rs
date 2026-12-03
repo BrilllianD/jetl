@@ -191,6 +191,7 @@ impl Editor {
             cx.notify(Level::Info, "No matches to replace");
             return;
         }
+        let capped = s.capped;
         let text = s.regex.then(|| rope.to_string());
         let preserve = s.preserve_applies();
         // Last to first so earlier positions stay valid.
@@ -216,7 +217,11 @@ impl Editor {
             s.origin = caret;
             s.update(&rope, version);
         }
-        cx.notify(Level::Info, format!("Replaced {n} occurrence{}", if n == 1 { "" } else { "s" }));
+        if capped {
+            cx.notify(Level::Warn, format!("Replaced the first {n} occurrences; run Replace All again for the rest"));
+        } else {
+            cx.notify(Level::Info, format!("Replaced {n} occurrence{}", if n == 1 { "" } else { "s" }));
+        }
     }
 
     /// Keys while the find bar has focus. Returns false for keys the bar
