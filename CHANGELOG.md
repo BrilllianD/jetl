@@ -10,11 +10,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - `jetl --query` answers outline, body, defs, refs and grep requests headless for coding agents (docs/AGENT_QUERY.md) (yman 567).
+- `jetl --serve [ROOT]` runs a per-project daemon that keeps a live symbol index and answers `--query` requests over a socket under `$XDG_RUNTIME_DIR/jetl`; `--query` starts one when none runs and waits up to 3 s for it, and falls back to the headless answer, with identical output, when the daemon fails or `JETL_NO_DAEMON=1` is set. The daemon exits after 30 idle minutes and on SIGTERM, SIGINT or SIGHUP (yman 589, 590, 591, 593, 594).
+- `jetl --mcp` serves the query requests to coding agents over MCP on stdin and stdout, as a `query` tool and a `gates` tool (docs/AGENT_QUERY.md) (yman 595, 598).
+- `jetl --query gates` runs the repo's gate chain from `.jetl/gates.toml` (`[[gate]]` tables with `name` and `run`) in order, stops at the first failure and prints a verdict with the last 80 lines of each failed gate's output. The daemon runs one chain at a time, answers a repeat on an unchanged tree from a cache of passing verdicts, and kills a running gate's process group when it exits (yman 597, 598, 600, 604).
+- `jetl --query status` prints a compact git status (a branch row and changed files, at most 200 rows), and `jetl --query diff [PATH]` prints the changes against HEAD grouped by the definition they touch (yman 568, 601, 602, 603).
 
 ### Changed
 
 - The symbol index cache is written at most once a minute while jetl runs, and always on quit and when switching projects; before, every index run that changed a file rewrote the whole cache file (yman 567).
 - Help > Keymap Reference shows the effective key bindings, user overrides included, in a read-only tab instead of opening the project's `docs/KEYMAP.md` (yman 525).
+- The project tree reads folders on a background walk for expand, collapse, reload, the hidden and ignored toggles, session restore and Select in Project, and the file watcher drops ignored folders such as `target/` before sorting events, so a large folder or a `cargo build` in the project no longer stalls the editor (yman 520, 521).
+- Convert Line Endings and Replace All in a large file with semantic highlighting or inlay hints update them in one pass per edit instead of once per change, and clean tabs are read off the event loop after a git operation (yman 521).
+- At most 4 git processes prepare the gutter's diff bases at a time in a repository with `text=auto`, `eol`, `core.autocrlf` or filter attributes; before, every open tab started one at once (yman 566).
+- `jetl.log` is capped at 10 MiB: a larger log moves to `jetl.log.1`, which keeps one previous file (yman 525).
 
 ### Fixed
 
@@ -28,6 +36,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Unbinding the last chord under a prefix (`Ctrl+K ...`) frees the prefix key, and a keymap entry under an unknown context such as `[edtior]` is reported instead of ignored silently (yman 519).
 - The release tarball and the Arch package now ship the licenses of the bundled third-party highlight queries (yman 523).
 - `config.toml` unknown keys, unknown sections and out-of-range integer settings are named in the startup and reload messages, and integer settings are clamped to their catalog bounds (yman 519).
+- A git command that times out or is dropped ends its whole process group, so hooks, ssh and credential helpers no longer outlive it, and a Run task that finishes or is dropped ends its background children (yman 522).
+- Quitting waits at most 2 s for background jobs, and a failed start restores the terminal instead of leaving it raw (yman 522).
+- Local History from two jetl instances on one project no longer loses entries: an append waits up to 1 s for the other instance's prune (yman 522).
+- Inlay hints and semantic highlighting ask a server that keeps answering "not ready" at most three more times, with a growing pause, instead of forever; Quick Definition no longer cancels a running Go to Definition (yman 522, 524).
+- Branch, stash, worktree and last-commit-message loads drop an answer older than the one already shown, and a failed git or yman change that finishes after switching projects still reports its error (yman 524).
+- Unknown keys under `[format]`, `debug` tables placed in the wrong file (`config.toml` or `.jetl/run.toml`) and language names that are not language ids are warned about; a failing session save warns once per run of failures instead of only being logged (yman 525).
+- Tool window sizes are no longer shrunk for good by one small frame; the signature popup scrolls to the active signature; the multi-line text field (New Task body) scrolls sideways to the caret; a symlink to a folder lists as a folder and expands (yman 520).
+- A clean tab whose file appeared on disk after the tab was opened is reloaded after a git operation (yman 521).
+- Tabs restored from the session or on a branch switch keep the file time taken before their read, so a write that lands during the restore is reloaded instead of hidden (yman 552).
+- A tab opened through a symlink reloads, or asks before saving, when the link's target inside the project changes on disk (yman 553).
+- Context menus and the menu bar on a one-row terminal or in a very narrow area no longer draw outside their area (yman 554).
+- Editor: a paste turns a lone CR into the file's line ending; Replace All that stops at the match limit says so; a pipe command whose output has a different number of lines than the selection warns (yman 527).
+- Text fields and dialogs: the caret, Backspace and Delete step over whole grapheme clusters (a letter with its accents, an emoji); text is cut between clusters; double Shift works right after a timed-out chord; a dialog or completion popup larger than the screen no longer wraps its size; a toast on a screen of 3 rows or fewer no longer crashes jetl (yman 527).
+- Diff viewer: the line-number columns stay inside a narrow pane, and horizontal scrolling stops at the widest line (yman 527).
+- Project tree: a folder that cannot be read shows `(cannot read: <reason>)`; a renamed expanded folder stays expanded; copying a path that is not valid UTF-8 is refused instead of copying a damaged one (yman 527).
+- Language servers: a request that times out is cancelled on the server with `$/cancelRequest`; server output is logged in chunks of at most 16 KiB; Quick Definition refuses a huge file; the lightbulb is asked again once the server is ready; a file rename waiting on the server is dropped when the file is edited meanwhile; a completion's extra edit that overlaps another edit is left out (yman 527).
+- Debugger: an adapter that does not connect says why (`did not connect within ...` or `could not accept its connection: ...`); adapter error messages fill in their variables; ignored `cppdbg` keys are warned about; a relative launch `cwd` is taken from the project root; breakpoint lines drop control characters of file names; inline values are cut at the text limit; showing the same stop again no longer repeats its toast; debugging a Rust test lists the test binary's tests with the build task's environment (yman 527).
+- Git: an interactive rebase cleans up the files jetl wrote for it, while a stopped rebase keeps its messages; removing a locked worktree names the lock; a changed file that cannot be read shows an error instead of a deletion (yman 527).
+- Run window and HTTP requests: TAP test names with `>` but no file stay whole, JavaScript test titles are unescaped, every terminal escape sequence is dropped from output and long lines are cut on character boundaries; Send HTTP Request at Caret keeps body lines starting with `>` or `<>` when more body follows, and names the full path of a broken `http-client.env.json` (yman 527).
+- Find and files: a structural search that finds nothing says why the pattern failed; a failed Save As removes the folders it created; New from template no longer adds the template's extension to a name ending in `/`; formatter output over 16 MiB is refused with a message; atomic writes also flush the folder, so a power loss right after a save keeps the new file (yman 527).
+- Elsewhere: renaming a saved layout renames every entry of that name, and saving over an entry this version cannot read is refused; an out-of-range task priority no longer rejects the whole yman task list; the Focus Editor action shows its Esc shortcut; the Structure view no longer overflows its indent on deeply nested symbols; Recent Locations and Compare drop older replies without losing another tab's (yman 527).
 
 ## [0.15.0] - 2026-11-24
 
