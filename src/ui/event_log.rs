@@ -20,6 +20,7 @@ use crate::ui::dialog::Dialog;
 use crate::ui::menu::{ContextMenu, MenuItem};
 use crate::ui::tool_window_block;
 use crate::ui::widgets::list::ListState;
+use crate::util::time::hms;
 
 #[derive(Debug, Default)]
 pub struct EventLogPanel {
@@ -176,12 +177,6 @@ pub fn clock(t: SystemTime) -> String {
     hms(secs + local_offset(secs))
 }
 
-/// `HH:MM:SS` of Unix seconds (already shifted to local time).
-pub fn hms(secs: i64) -> String {
-    let s = secs.rem_euclid(86_400);
-    format!("{:02}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
-}
-
 /// Seconds east of UTC at `secs`, from the C library's time zone data.
 #[cfg(unix)]
 pub fn local_offset(secs: i64) -> i64 {
@@ -200,14 +195,6 @@ pub fn local_offset(_secs: i64) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn clock_format() {
-        assert_eq!(hms(0), "00:00:00");
-        assert_eq!(hms(1_700_000_000), "22:13:20");
-        assert_eq!(hms(1_700_000_000 + 3 * 3600), "01:13:20");
-        assert_eq!(hms(-1), "23:59:59");
-    }
 
     #[test]
     fn follows_only_from_the_last_visible_row() {

@@ -268,7 +268,7 @@ pub fn local_time(at_ms: u64, offset: impl Fn(i64) -> i64) -> String {
     let secs = i64::try_from(at_ms / 1000).unwrap_or(i64::MAX);
     let off = offset(secs);
     let date = crate::editor::blame::date(secs, i32::try_from(off / 60).unwrap_or(0));
-    format!("{date} {}", crate::ui::event_log::hms(secs + off))
+    format!("{date} {}", crate::util::time::hms(secs + off))
 }
 
 impl Handle {

@@ -6,6 +6,7 @@ pub mod hash;
 pub mod proc;
 pub mod seq;
 pub mod text;
+pub mod time;
 
 /// Whether process `pid` is gone, polling `/proc` for up to 10 s (tests):
 /// no longer listed, a zombie waiting for its new parent to reap it (`Z`),
