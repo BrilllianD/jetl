@@ -739,7 +739,7 @@ pub fn resolve_theme(value: &str, config_dir: &Path, omarchy: Option<&Path>) -> 
         return ThemeSource::Builtin(b);
     }
     if v.contains('/') || v.starts_with('~') || v.ends_with(".toml") {
-        let p = crate::worktree::expand_tilde(v);
+        let p = crate::util::fs::expand_tilde(v);
         return ThemeSource::File(if p.is_relative() { config_dir.join(p) } else { p });
     }
     ThemeSource::Unknown(v.to_string())

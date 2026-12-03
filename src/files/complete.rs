@@ -36,7 +36,7 @@ pub fn complete(typed: &str, base: &Path, home: Option<&Path>, folders_only: boo
     let dir = if dir_part.is_empty() {
         base.to_path_buf()
     } else {
-        crate::util::fs::normalize(&base.join(crate::worktree::expand_tilde_in(dir_part, home)))
+        crate::util::fs::normalize(&base.join(crate::util::fs::expand_tilde_in(dir_part, home)))
     };
     let entries = match std::fs::read_dir(&dir) {
         Ok(e) => e,

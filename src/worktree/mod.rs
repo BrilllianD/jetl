@@ -90,26 +90,6 @@ pub fn free_branches(branches: &[String], list: &[Worktree]) -> Vec<String> {
     branches.iter().filter(|b| !list.iter().any(|w| w.branch.as_deref() == Some(b.as_str()))).cloned().collect()
 }
 
-/// Expand a leading `~` to the home directory (`$HOME`).
-pub fn expand_tilde(p: &str) -> PathBuf {
-    expand_tilde_in(p, std::env::var_os("HOME").map(PathBuf::from).as_deref())
-}
-
-/// `p` with a leading `~` or `~/` replaced by `home` (unchanged without
-/// one; `~user` is not expanded).
-pub fn expand_tilde_in(p: &str, home: Option<&Path>) -> PathBuf {
-    if p == "~" {
-        if let Some(h) = home {
-            return h.to_path_buf();
-        }
-    } else if let Some(rest) = p.strip_prefix("~/")
-        && let Some(h) = home
-    {
-        return h.join(rest);
-    }
-    PathBuf::from(p)
-}
-
 /// Default directory for a new worktree from `config.worktree.default_dir`:
 /// `{parent}` is the directory holding the main worktree, `{repo}` its
 /// name, `{branch}` the branch with `/` turned into `-`.
@@ -117,7 +97,7 @@ pub fn default_path(template: &str, main_root: &Path, branch: &str) -> PathBuf {
     let parent = main_root.parent().unwrap_or(main_root).to_string_lossy();
     let repo = main_root.file_name().map(|n| n.to_string_lossy()).unwrap_or_default();
     let s = template.replace("{parent}", &parent).replace("{repo}", &repo).replace("{branch}", &branch.replace('/', "-"));
-    expand_tilde(&s)
+    crate::util::fs::expand_tilde(&s)
 }
 
 #[cfg(test)]

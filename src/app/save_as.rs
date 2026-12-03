@@ -76,7 +76,7 @@ impl App {
         if t.is_empty() {
             return Err("no path given".into());
         }
-        let path = crate::util::fs::normalize(&self.workspace.root.join(crate::worktree::expand_tilde(t)));
+        let path = crate::util::fs::normalize(&self.workspace.root.join(crate::util::fs::expand_tilde(t)));
         let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
             return Err(format!("{} is not a file path", path.display()));
         };

@@ -146,6 +146,26 @@ pub fn which(name: &str) -> Option<PathBuf> {
     std::env::split_paths(&path).map(|dir| dir.join(name)).find(|p| is_executable(p))
 }
 
+/// Expand a leading `~` to the home directory (`$HOME`).
+pub fn expand_tilde(p: &str) -> PathBuf {
+    expand_tilde_in(p, std::env::var_os("HOME").map(PathBuf::from).as_deref())
+}
+
+/// `p` with a leading `~` or `~/` replaced by `home` (unchanged without
+/// one; `~user` is not expanded).
+pub fn expand_tilde_in(p: &str, home: Option<&Path>) -> PathBuf {
+    if p == "~" {
+        if let Some(h) = home {
+            return h.to_path_buf();
+        }
+    } else if let Some(rest) = p.strip_prefix("~/")
+        && let Some(h) = home
+    {
+        return h.join(rest);
+    }
+    PathBuf::from(p)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

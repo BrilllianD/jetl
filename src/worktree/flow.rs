@@ -9,8 +9,9 @@ use crate::app::App;
 use crate::event::Level;
 use crate::git::GitOp;
 use crate::ui::dialog::{Dialog, DialogId, DialogResult};
+use crate::util::fs::expand_tilde;
 
-use super::{default_path, expand_tilde, free_branches};
+use super::{default_path, free_branches};
 
 /// git's complaint when `worktree remove` needs `--force`.
 pub(crate) const DIRTY_MARKER: &str = "contains modified or untracked files";
