@@ -1463,9 +1463,8 @@ async fn app_project_tree() {
     };
     app.handle_msg(AppMsg::Git(GitMsg::Status { generation: app.git.generation, seq: 1, result: Ok(status) }));
     app.focus.set(PanelId::Project);
-    // Known issue, kept as it draws today: the empty editor's hint is cut
-    // at the pane's edge ("…the Project view;" loses "Ctrl+Shift+N finds a
-    // file.") instead of wrapping (yman 153).
+    // The empty editor's hint wraps onto three centred lines (yman 153,
+    // fixed).
     let term = draw_app(app, 80, 24);
     let marks = tree_marks(&app.theme);
     let left = app.layout.rects.left;
@@ -1759,8 +1758,8 @@ async fn palette_files() {
 async fn palette_scratches() {
     let mut fx = stable_app("palette-scratches");
     let app = &mut fx.app;
-    // Noon UTC, so the local date is the same in nearly every time zone;
-    // no grammar-dependent extensions, so the languages are the same with
+    // Noon UTC, and the dates are taken in UTC below, so the snapshot is the
+    // same in every time zone; no grammar-dependent extensions, so the languages are the same with
     // any set of language features.
     let dir = app.paths.scratches_dir();
     std::fs::create_dir_all(&dir).unwrap();
@@ -1769,6 +1768,9 @@ async fn palette_scratches() {
         std::fs::File::create(dir.join(name)).unwrap().set_modified(at).unwrap();
     }
     app.open_palette(PaletteKind::Scratches);
+    let p = app.palette.as_mut().unwrap();
+    p.scratch_offset = |_| 0;
+    p.set_scratches(crate::scratch::list(&dir));
     let term = draw_app(app, 80, 24);
     let marks = palette_marks(&app.theme);
     assert_snapshot!("palette_scratches", snapshot(&term, &marks, None));

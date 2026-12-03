@@ -37,12 +37,14 @@ pub fn expand(argv: &[String], path: &str) -> Vec<String> {
 /// or the future is dropped (root switch, quit), its whole process group is
 /// killed, so helpers it started (`npx` starting `node`) do not linger.
 pub async fn run(argv: &[String], cwd: &Path, input: String, timeout: Duration) -> Result<String, Failure> {
-    run_with(argv, cwd, input, timeout, FORMAT).await
+    let limits = Limits { max_stdout: PIPE_MAX_BYTES.max(input.len().saturating_mul(2)), ..FORMAT };
+    run_with(argv, cwd, input, timeout, limits).await
 }
 
 /// Most bytes of input, and of each run's stdout, Pipe Through Command handles.
+/// A `[format]` run caps its stdout at this too, or twice its input if larger.
 pub const PIPE_MAX_BYTES: usize = 16 << 20;
-/// Most bytes of stderr a pipe run keeps (the rest is drained and dropped).
+/// Most bytes of stderr a pipe or `[format]` run keeps (the rest is drained and dropped).
 pub const PIPE_MAX_STDERR: usize = 64 << 10;
 /// Most ranges one Pipe Through Command replaces.
 pub const PIPE_MAX_RANGES: usize = 100;
@@ -62,7 +64,7 @@ struct Limits {
     max_stderr: usize,
 }
 
-const FORMAT: Limits = Limits { allow_empty: false, max_stdout: usize::MAX, max_stderr: usize::MAX };
+const FORMAT: Limits = Limits { allow_empty: false, max_stdout: PIPE_MAX_BYTES, max_stderr: PIPE_MAX_STDERR };
 const PIPE: Limits = Limits { allow_empty: true, max_stdout: PIPE_MAX_BYTES, max_stderr: PIPE_MAX_STDERR };
 
 async fn run_with(argv: &[String], cwd: &Path, input: String, timeout: Duration, limits: Limits) -> Result<String, Failure> {
@@ -166,6 +168,14 @@ mod tests {
         assert_eq!(f.summary, "sh printed more than 16 MiB");
         let f = pipe_sh("head -c 100000 /dev/zero | tr '\\0' e >&2; exit 1", "").await.unwrap_err();
         assert!(!f.stderr.is_empty() && f.stderr.len() <= PIPE_MAX_STDERR, "{}", f.stderr.len());
+    }
+
+    #[tokio::test]
+    async fn format_caps_stdout_and_stderr() {
+        let f = run_sh("head -c 17000000 /dev/zero | tr '\\0' a", "").await.unwrap_err();
+        assert_eq!(f.summary, "sh printed more than 16 MiB");
+        let f = run_sh("head -c 100000 /dev/zero | tr '\\0' e >&2; exit 1", "").await.unwrap_err();
+        assert!(f.stderr.len() <= PIPE_MAX_STDERR, "{}", f.stderr.len());
     }
 
     #[tokio::test]

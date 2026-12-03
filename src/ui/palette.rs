@@ -318,6 +318,9 @@ pub struct Palette {
     scratches: Vec<ScratchFile>,
     scratch_names: Vec<String>,
     scratch_dates: Vec<String>,
+    /// Seconds east of UTC for a scratch's date (its modification time in
+    /// seconds); tests set a fixed one.
+    pub(crate) scratch_offset: fn(i64) -> i64,
     /// View Breakpoints rows, paths then lines ascending.
     breakpoints: Vec<BreakpointItem>,
     /// View Breakpoints rows above the breakpoints: adapter name, then declared order.
@@ -401,6 +404,7 @@ impl Palette {
             scratches: Vec::new(),
             scratch_names: Vec::new(),
             scratch_dates: Vec::new(),
+            scratch_offset: crate::ui::event_log::local_offset,
             breakpoints: Vec::new(),
             exception_filters: Vec::new(),
             processes: Vec::new(),
@@ -547,7 +551,7 @@ impl Palette {
         self.scratch_dates = files
             .iter()
             .map(|f| {
-                let offset = crate::ui::event_log::local_offset(f.modified) / 60;
+                let offset = (self.scratch_offset)(f.modified) / 60;
                 crate::editor::blame::date(f.modified, i32::try_from(offset).unwrap_or(0))
             })
             .collect();
