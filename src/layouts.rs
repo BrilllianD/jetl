@@ -5,15 +5,11 @@
 //! JSON is never overwritten.
 
 use std::path::Path;
-use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 
 use crate::ui::focus::{Side, ToolWindowId};
-use crate::util::fs::write_atomic;
-
-/// Version written to a new file.
-pub const FORMAT: u64 = 1;
+use crate::util::named_store::{Named, NamedOp, NamedStore};
 
 /// The placement part of [`crate::workspace::SessionLayout`]: same field names
 /// and serde attributes (a parity test in `workspace.rs` keeps them equal).
@@ -71,104 +67,14 @@ pub struct NamedLayout {
     pub layout: LayoutPlacement,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum LayoutOp {
-    /// Replace the entry of that name in place, or append one.
-    Put(NamedLayout),
-    /// Append a new entry; refused when any entry, readable or not, has the name.
-    Create(NamedLayout),
-    Rename {
-        from: String,
-        to: String,
-    },
-    Delete(String),
-}
+pub type LayoutOp = NamedOp<NamedLayout>;
 
-/// Serializes read-modify-write of the file between background tasks. The
-/// value counts the file states handed out: each [`update`] bumps it while
-/// holding the guard, so a higher version saw a later state.
-static FILE_LOCK: Mutex<u64> = Mutex::new(0);
+static STORE: NamedStore = NamedStore::new("layouts", "layout");
 
-fn entry_name(v: &serde_json::Value) -> Option<&str> {
-    v.get("name")?.as_str()
-}
-
-/// The entries this build can read, in file order; of a repeated name the
-/// first wins, and empty names are skipped.
-pub fn parse(raw: &[serde_json::Value]) -> Vec<NamedLayout> {
-    let mut out: Vec<NamedLayout> = Vec::new();
-    for v in raw {
-        let Some(l) = serde_json::from_value::<NamedLayout>(v.clone()).ok() else { continue };
-        if l.name.trim().is_empty() || out.iter().any(|o| o.name == l.name) {
-            continue;
-        }
-        out.push(l);
+impl Named for NamedLayout {
+    fn name(&self) -> &str {
+        &self.name
     }
-    out
-}
-
-pub fn apply_op(raw: &mut Vec<serde_json::Value>, op: &LayoutOp) -> Result<(), String> {
-    match op {
-        LayoutOp::Put(l) => {
-            let v = serde_json::to_value(l).map_err(|e| e.to_string())?;
-            let readable =
-                raw.iter().position(|e| entry_name(e) == Some(&l.name) && serde_json::from_value::<NamedLayout>(e.clone()).is_ok());
-            match readable {
-                Some(i) => raw[i] = v,
-                None if raw.iter().any(|e| entry_name(e) == Some(&l.name)) => {
-                    return Err(format!("A layout named '{}' exists but this version cannot read it", l.name));
-                }
-                None => raw.push(v),
-            }
-            Ok(())
-        }
-        LayoutOp::Create(l) => {
-            if raw.iter().any(|e| entry_name(e) == Some(&l.name)) {
-                return Err(format!("A layout named '{}' already exists", l.name));
-            }
-            raw.push(serde_json::to_value(l).map_err(|e| e.to_string())?);
-            Ok(())
-        }
-        LayoutOp::Rename { from, to } => {
-            if from == to {
-                return Ok(());
-            }
-            if raw.iter().any(|e| entry_name(e) == Some(to)) {
-                return Err(format!("A layout named '{to}' already exists"));
-            }
-            if !raw.iter().any(|e| entry_name(e) == Some(from)) {
-                return Err(format!("No layout named '{from}'"));
-            }
-            for entry in raw.iter_mut().filter(|e| entry_name(e) == Some(from)) {
-                if let Some(o) = entry.as_object_mut() {
-                    o.insert("name".into(), serde_json::Value::String(to.clone()));
-                }
-            }
-            Ok(())
-        }
-        LayoutOp::Delete(name) => {
-            raw.retain(|v| entry_name(v) != Some(name));
-            Ok(())
-        }
-    }
-}
-
-fn read(file: &Path) -> Result<(u64, Vec<serde_json::Value>), String> {
-    let text = match std::fs::read_to_string(file) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((FORMAT, vec![])),
-        Err(e) => return Err(format!("layouts {}: {e}", file.display())),
-    };
-    let v: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("layouts {}: not valid JSON ({e})", file.display()))?;
-    if !v.is_object() {
-        return Err(format!("layouts {}: not valid JSON (not an object)", file.display()));
-    }
-    let version = v["version"].as_u64().unwrap_or(FORMAT);
-    let layouts = match v.get("layouts") {
-        None => vec![],
-        Some(l) => l.as_array().cloned().ok_or_else(|| format!("layouts {}: not valid JSON (layouts is not a list)", file.display()))?,
-    };
-    Ok((version, layouts))
 }
 
 /// Read the file, apply `op` (when given) and write it back, under the file
@@ -177,44 +83,22 @@ fn read(file: &Path) -> Result<(u64, Vec<serde_json::Value>), String> {
 /// read is listed as empty and not written; a failed op or write lists the
 /// file as it was.
 pub fn update(file: &Path, op: Option<&LayoutOp>) -> (u64, Vec<NamedLayout>, Option<String>) {
-    let mut guard = FILE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    *guard += 1;
-    let version = *guard;
-    let (file_version, raw) = match read(file) {
-        Ok(r) => r,
-        Err(e) => {
-            tracing::warn!("{e}");
-            return (version, vec![], Some(e));
-        }
-    };
-    let Some(op) = op else { return (version, parse(&raw), None) };
-    let mut new_raw = raw.clone();
-    if let Err(e) = apply_op(&mut new_raw, op) {
-        return (version, parse(&raw), Some(e));
-    }
-    if let Some(dir) = file.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    let doc = serde_json::json!({"version": file_version.max(FORMAT), "layouts": new_raw});
-    let text = match serde_json::to_string_pretty(&doc) {
-        Ok(t) => t,
-        Err(e) => return (version, parse(&raw), Some(format!("Saving layouts: {e}"))),
-    };
-    match write_atomic(file, &text) {
-        Err(e) => (version, parse(&raw), Some(format!("Saving layouts: {e}"))),
-        Ok(perm) => {
-            if let Some(p) = perm {
-                tracing::debug!("layouts: permissions not copied: {p}");
-            }
-            (version, parse(&new_raw), None)
-        }
-    }
+    STORE.update(file, op)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::util::named_store::entry_name;
     use serde_json::{Value, json};
+
+    fn parse(raw: &[Value]) -> Vec<NamedLayout> {
+        crate::util::named_store::parse(raw)
+    }
+
+    fn apply_op(raw: &mut Vec<Value>, op: &LayoutOp) -> Result<(), String> {
+        STORE.apply_op(raw, op)
+    }
 
     fn placement() -> LayoutPlacement {
         LayoutPlacement {

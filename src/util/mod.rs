@@ -3,6 +3,7 @@ pub mod coalesce;
 pub mod format;
 pub mod fs;
 pub mod hash;
+pub mod named_store;
 pub mod proc;
 pub mod seq;
 pub mod text;
