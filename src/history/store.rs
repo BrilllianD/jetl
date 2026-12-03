@@ -81,6 +81,8 @@ use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 
+use crate::util::hash::fnv1a64;
+
 /// An unreferenced blob younger than this is kept: another instance may
 /// have written it and not yet appended its index line.
 pub const BLOB_GRACE: Duration = Duration::from_secs(10 * 60);
@@ -291,16 +293,6 @@ fn zblobs_dir(dir: &Path) -> PathBuf {
 
 fn index_dir(dir: &Path) -> PathBuf {
     dir.join("index")
-}
-
-/// FNV-1a, 64 bits: stable across builds and platforms (unlike `DefaultHasher`).
-fn fnv1a64(bytes: &[u8]) -> u64 {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in bytes {
-        h ^= u64::from(*b);
-        h = h.wrapping_mul(0x0100_0000_01b3);
-    }
-    h
 }
 
 /// The index file of key `key` (see [`key`]).

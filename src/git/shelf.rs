@@ -82,7 +82,7 @@ fn lock() -> MutexGuard<'static, u64> {
 /// `base/<key>`, `<key>` being the 16 hex digits of the FNV-1a hash of the
 /// root's path, as the session store keys it.
 pub fn root_dir(base: &Path, root: &Path) -> PathBuf {
-    base.join(format!("{:016x}", crate::workspace::fnv1a64(root.as_os_str().as_encoded_bytes())))
+    base.join(format!("{:016x}", crate::util::hash::fnv1a64(root.as_os_str().as_encoded_bytes())))
 }
 
 fn index_path(dir: &Path) -> PathBuf {
@@ -758,7 +758,7 @@ mod tests {
     #[test]
     fn root_dir_is_keyed_like_sessions() {
         let root = Path::new("/home/me/proj");
-        let key = format!("{:016x}", crate::workspace::fnv1a64(b"/home/me/proj"));
+        let key = format!("{:016x}", crate::util::hash::fnv1a64(b"/home/me/proj"));
         assert_eq!(root_dir(Path::new("/state/shelf"), root), PathBuf::from("/state/shelf").join(&key));
         assert_eq!(key.len(), 16);
         assert_ne!(root_dir(Path::new("/s"), root), root_dir(Path::new("/s"), Path::new("/home/me/other")));

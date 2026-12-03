@@ -270,7 +270,7 @@ fn push_entries(dir: &Path, m: Manifest, entries: &mut Vec<FoundEntry>) {
 /// The name of `root`'s directory under the hot-exit dir (and of its
 /// session file): its path's FNV-1a hash in 16 hex digits.
 pub fn root_key(root: &Path) -> String {
-    format!("{:016x}", crate::workspace::fnv1a64(root.as_os_str().as_encoded_bytes()))
+    format!("{:016x}", crate::util::hash::fnv1a64(root.as_os_str().as_encoded_bytes()))
 }
 
 /// Keep `snap` for the next session of its root (hot exit): the dump goes

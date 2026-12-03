@@ -34,7 +34,7 @@ fn repo_key(root: &Path) -> Option<PathBuf> {
 }
 
 fn file_for(dir: &Path, key: &Path) -> PathBuf {
-    dir.join(format!("{:016x}.json", crate::workspace::fnv1a64(key.as_os_str().as_encoded_bytes())))
+    dir.join(format!("{:016x}.json", crate::util::hash::fnv1a64(key.as_os_str().as_encoded_bytes())))
 }
 
 fn read(file: &Path, key: &Path) -> std::result::Result<Vec<String>, String> {

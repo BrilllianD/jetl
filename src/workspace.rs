@@ -658,15 +658,7 @@ pub struct SessionFold {
     pub end_col: usize,
 }
 
-/// 64-bit FNV-1a; stable across runs and platforms, unlike `DefaultHasher`.
-pub fn fnv1a64(bytes: &[u8]) -> u64 {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in bytes {
-        h ^= u64::from(*b);
-        h = h.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    h
-}
+pub use crate::util::hash::fnv1a64;
 
 impl Session {
     /// The top-level editor fields as a set.
