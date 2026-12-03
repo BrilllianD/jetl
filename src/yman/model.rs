@@ -5,10 +5,19 @@
 
 use serde::Deserialize;
 
+/// A priority outside `0..=255` or not a number must not reject the whole snapshot.
+fn lenient_priority<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u8, D::Error> {
+    let v = serde_json::Value::deserialize(d)?;
+    Ok(match v {
+        serde_json::Value::Number(n) => n.as_f64().map_or(0, |f| f.clamp(0.0, 255.0) as u8),
+        _ => 0,
+    })
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct TaskRow {
     pub id: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient_priority")]
     pub priority: u8,
     pub status: String,
     pub title: String,
@@ -33,7 +42,7 @@ pub struct TaskRow {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct TaskDetails {
     pub id: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient_priority")]
     pub priority: u8,
     pub status: String,
     pub title: String,
@@ -182,6 +191,19 @@ impl Snapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn priority_out_of_range_does_not_reject_the_list() {
+        let rows: Vec<TaskRow> = serde_json::from_str(
+            r#"[{"id":"1","priority":300,"status":"todo","title":"a"},{"id":"2","priority":-1,"status":"todo","title":"b"}]"#,
+        )
+        .unwrap();
+        assert_eq!((rows[0].priority, rows[1].priority), (255, 0));
+        let d: TaskDetails = serde_json::from_str(r#"{"id":"1","priority":"high","status":"todo","title":"a"}"#).unwrap();
+        assert_eq!(d.priority, 0);
+        let d: TaskDetails = serde_json::from_str(r#"{"id":"1","priority":null,"status":"todo","title":"a"}"#).unwrap();
+        assert_eq!(d.priority, 0);
+    }
 
     const LS: &str = r#"[
 {"id":"1","priority":1,"status":"done","title":"First","tags":["phase0","ui"],"assignee":null,"links":[],"related":["2"],"created":"2026-10-01T14:28:03Z","updated":"2026-10-01T14:42:36Z","attachments":0,"comments":2,"dir":"1.1.first","future":1},

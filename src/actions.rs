@@ -1495,6 +1495,11 @@ impl Action {
             // Bound only in the windows that have inner tabs.
             Action::App(AppAction::NextToolWindowTab | AppAction::PrevToolWindowTab) => &["git", "run", "debug", "terminal"],
             Action::App(AppAction::NewTerminalTab | AppAction::CloseTerminalTab) => &["terminal"],
+            // Bound to Esc in each panel. `global` is first because the Keymap settings page
+            // binds an unbound action in `contexts()[0]`.
+            Action::App(AppAction::FocusEditor) => {
+                &["global", "tree", "worktrees", "structure", "event_log", "problems", "todo", "hierarchy", "run", "debug"]
+            }
             Action::App(_) => &["global"],
             Action::Editor(EditorAction::Merge(_)) => &["editor.merge"],
             Action::Editor(EditorAction::NextTabstop | EditorAction::PrevTabstop) => &["editor.snippet"],
@@ -1552,6 +1557,20 @@ mod tests {
 
     /// Action ids are persisted: user keymaps, saved macros, `[ui] toolbar_items`, menus.
     const PINNED: &str = include_str!("action_ids.txt");
+
+    #[test]
+    fn each_action_has_one_id() {
+        for info in REGISTRY.iter() {
+            assert_eq!(info.action.id(), Some(info.id), "registry id `{}` maps to an action with another id", info.id);
+        }
+    }
+
+    #[test]
+    fn focus_editor_shows_its_esc_shortcut() {
+        let a = Action::App(AppAction::FocusEditor);
+        let km = crate::config::keymap::default_keymap();
+        assert_eq!(km.shortcut_for(&a, a.contexts()).as_deref(), Some("Esc"));
+    }
 
     #[test]
     fn persisted_action_ids_still_resolve() {
