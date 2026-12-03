@@ -13,22 +13,22 @@ definitions:
         script:
           - rustup component add rustfmt clippy
           - cargo fmt --check
-          - cargo clippy --all-targets -- -D warnings
+          - cargo clippy --all-targets --locked -- -D warnings
     - step: &test-stable
         name: test (stable)
         image: rust:1
         caches:
           - cargo-registry
         script:
-          - cargo test
-          - cargo test --no-default-features --features lang-rust
+          - cargo test --locked
+          - cargo test --locked --no-default-features --features lang-rust
     - step: &test-msrv
         name: test (1.90)
         image: rust:1.90
         caches:
           - cargo-registry
         script:
-          - cargo test
+          - cargo test --locked
 
 pipelines:
   default:
