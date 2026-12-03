@@ -3,17 +3,6 @@
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
-/// Display width of a grapheme cluster in terminal cells.
-/// Tabs are handled by the caller because their width depends on the column.
-pub fn grapheme_width(g: &str) -> usize {
-    if let Some(c) = g.chars().next()
-        && shown_escaped(c)
-    {
-        return 2; // rendered as ^X
-    }
-    g.width()
-}
-
 /// Chars the editor and diff panes draw as an escape instead of the char
 /// itself: controls, and the line and paragraph separators, which are no
 /// line breaks in jetl and which terminals draw unpredictably.
@@ -129,15 +118,6 @@ mod tests {
         assert_eq!(fit("abcdef", 4), "abc…");
         assert_eq!(fit("中文字", 5), "中文…");
         assert_eq!(fit("中文字", 4), "中…");
-    }
-
-    #[test]
-    fn grapheme_width_counts_cells() {
-        assert_eq!(grapheme_width("a"), 1);
-        assert_eq!(grapheme_width("中"), 2);
-        assert_eq!(grapheme_width("e\u{301}"), 1);
-        assert_eq!(grapheme_width("\u{1}"), 2);
-        assert_eq!(grapheme_width("\u{2028}"), 2);
     }
 
     #[test]

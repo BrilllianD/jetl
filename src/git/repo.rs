@@ -264,6 +264,7 @@ fn read_blob(repo: &Repository, which: BlobWhich, rel: &str) -> Option<Vec<u8>> 
 /// not in that version, is binary, or the root is not a repository.
 /// When HEAD has no file at `abs` and `fallback` is given (a renamed file
 /// not yet committed), HEAD's version at `fallback` is read instead.
+#[cfg(test)]
 pub fn blob_text(root: &Path, abs: &Path, which: BlobWhich, fallback: Option<&Path>) -> Option<String> {
     blob_source(root, abs, which, fallback).map(|(b, _)| String::from_utf8_lossy(&b).into_owned())
 }

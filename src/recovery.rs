@@ -750,6 +750,7 @@ impl Recorder {
     }
 
     /// How many snapshots were stored (tests).
+    #[cfg(test)]
     pub fn stored(&self) -> u64 {
         self.stored
     }

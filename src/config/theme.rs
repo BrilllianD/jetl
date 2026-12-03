@@ -73,6 +73,7 @@ pub const GITHUB_DARK: BuiltinTheme = BuiltinTheme { name: "github-dark", toml: 
 pub const BUILTIN_THEMES: &[BuiltinTheme] = &[DARCULA, LIGHT, GITHUB_DARK];
 
 /// The `[syntax]` captures every built-in theme sets.
+#[cfg(test)]
 pub const BUILTIN_CAPTURES: &[&str] = &[
     "keyword",
     "keyword.directive",

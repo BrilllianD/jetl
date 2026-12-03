@@ -188,7 +188,7 @@ pub enum State {
     Running(Box<lsp_types::ServerCapabilities>),
     /// Failed to start, crashed or exited; not restarted until
     /// `lsp.restart`.
-    Failed(String),
+    Failed(#[allow(dead_code, reason = "why the server stopped; no view reads it yet")] String),
 }
 
 enum Command {

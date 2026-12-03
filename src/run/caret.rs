@@ -311,6 +311,7 @@ impl RustTest {
 }
 
 /// `cargo test` for `found`, run in the directory of the nearest `Cargo.toml` above `file`.
+#[cfg(test)]
 pub fn rust_command(file: &Path, root: &Path, found: &Found) -> (PathBuf, Vec<String>) {
     let t = rust_test(file, root, found);
     (t.dir.clone(), t.command())

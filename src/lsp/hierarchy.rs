@@ -148,7 +148,7 @@ pub struct Node {
 pub struct HierarchyTree {
     pub id: u64,
     /// The language server that answers for this tree; empty when the tree is
-    /// fed by jetl's symbol index (`from_index`).
+    /// fed by jetl's symbol index (`is_from_index`).
     pub server: String,
     pub direction: Direction,
     pub nodes: Vec<Node>,
@@ -171,7 +171,7 @@ impl HierarchyTree {
     }
 
     /// A tree computed from the symbol index (approximate), not asked of a server.
-    pub fn from_index(&self) -> bool {
+    pub fn is_from_index(&self) -> bool {
         self.server.is_empty()
     }
 
@@ -200,7 +200,7 @@ impl HierarchyTree {
             Direction::ImportedBy => "Imported by",
         };
         let root = self.roots.first().map(|&r| self.nodes[r].item.name.as_str()).unwrap_or_default();
-        format!("{what} {root}{}", if self.from_index() { " (approximate)" } else { "" })
+        format!("{what} {root}{}", if self.is_from_index() { " (approximate)" } else { "" })
     }
 
     /// Give `node` its children (replacing an earlier list) and expand it.
@@ -487,12 +487,12 @@ mod tests {
     fn index_trees_say_approximate() {
         let t = tree();
         let index = HierarchyTree::new(1, String::new(), Direction::Callers, vec![t.nodes[0].item.clone()]);
-        assert!(index.from_index());
+        assert!(index.is_from_index());
         assert_eq!(index.title(), format!("Callers of {} (approximate)", t.nodes[0].item.name));
         let flipped = index.restarted(2, Direction::Callees);
-        assert!(flipped.from_index());
+        assert!(flipped.is_from_index());
         assert_eq!(flipped.title(), format!("Callees of {} (approximate)", t.nodes[0].item.name));
-        assert!(!t.from_index());
+        assert!(!t.is_from_index());
     }
 
     #[test]

@@ -19,7 +19,7 @@ use crate::util::coalesce::Coalesce;
 use crate::util::seq::{Applied, is_newest};
 
 pub use cli::YmanError;
-pub use model::{Attachment, Comment, Snapshot, TagCount, TaskDetails, TaskRow, TrackerStatus};
+pub use model::{Snapshot, TagCount, TaskDetails, TaskRow, TrackerStatus};
 
 #[derive(Debug)]
 pub enum YmanMsg {

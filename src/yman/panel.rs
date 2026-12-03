@@ -1201,8 +1201,8 @@ pub(crate) mod tests {
             updated: "2026-10-25T16:06:18Z".into(),
             dir: String::new(),
             body: "body".into(),
-            attachments: vec![super::super::Attachment { name: "a.txt".into(), added: String::new(), by: None, missing: true }],
-            discussion: vec![super::super::Comment { ts: "2026-10-25T16:20:00Z".into(), author: None, text: "hi\n\nthere".into() }],
+            attachments: vec![super::super::model::Attachment { name: "a.txt".into(), added: String::new(), by: None, missing: true }],
+            discussion: vec![super::super::model::Comment { ts: "2026-10-25T16:20:00Z".into(), author: None, text: "hi\n\nthere".into() }],
             discussion_total: 4,
         };
         let text: Vec<String> = detail_lines(&t, 60, &theme).iter().map(|l| l.iter().map(|s| s.text.as_str()).collect()).collect();

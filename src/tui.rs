@@ -327,10 +327,6 @@ pub fn install_panic_hook() {
     }));
 }
 
-pub fn stdout_handle() -> io::Stdout {
-    stdout()
-}
-
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;

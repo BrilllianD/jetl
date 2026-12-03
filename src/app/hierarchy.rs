@@ -9,7 +9,7 @@
 //!
 //! Without a server for the buffer, the call hierarchy is computed from the
 //! symbol index (`symbols/graph.rs`): an index tree
-//! (`HierarchyTree::from_index`) whose Callers and Callees children are computed in `spawn_blocking` from a copy of
+//! (`HierarchyTree::is_from_index`) whose Callers and Callees children are computed in `spawn_blocking` from a copy of
 //! the index (`SymbolIndex::reader`) and arrive as `AppMsg::HierarchyIndexChildren`; the node shows `…` meanwhile.
 //! In files covered by a fresh SCIP index the edges follow SCIP symbols (`scip_callers` / `scip_callees`).
 
@@ -233,7 +233,7 @@ impl App {
     fn hierarchy_ask(&mut self, node: usize) {
         let Some(t) = &self.hierarchy else { return };
         let Some(n) = t.nodes.get(node) else { return };
-        if t.from_index() {
+        if t.is_from_index() {
             return self.hierarchy_index_children(node);
         }
         let Some(method) = t.direction.method() else { return };
@@ -250,7 +250,7 @@ impl App {
     /// Import edges are ready: the waiting (`loading`) nodes of a File Dependencies tree get their children.
     pub(super) fn hierarchy_edges_ready(&mut self) {
         let Some(t) = self.hierarchy.as_ref() else { return };
-        if !t.from_index() || !matches!(t.direction, Direction::Imports | Direction::ImportedBy) {
+        if !t.is_from_index() || !matches!(t.direction, Direction::Imports | Direction::ImportedBy) {
             return;
         }
         let waiting: Vec<usize> = t.nodes.iter().enumerate().filter(|(_, n)| n.loading).map(|(i, _)| i).collect();
@@ -1231,7 +1231,7 @@ mod tests {
         app.perform(Action::Lsp(LspAction::CallHierarchy));
         settle(&mut app).await;
         let t = app.hierarchy.as_ref().expect("an index tree");
-        assert!(t.from_index() && t.server.is_empty());
+        assert!(t.is_from_index() && t.server.is_empty());
         assert_eq!(t.title(), "Callers of helper (approximate)");
         let root = &t.nodes[0].item;
         assert_eq!(
@@ -1367,7 +1367,7 @@ mod tests {
         app.perform(Action::Lsp(LspAction::CallHierarchy));
         settle(&mut app).await;
         let t = app.hierarchy.as_mut().unwrap();
-        assert!(t.from_index() && t.direction == Direction::Callers);
+        assert!(t.is_from_index() && t.direction == Direction::Callers);
         t.nodes[0].loading = true;
         t.nodes[0].children = None;
         app.hierarchy_edges_ready();
@@ -1385,7 +1385,7 @@ mod tests {
         app.toasts = Default::default();
         app.perform(Action::Hierarchy(HierarchyAction::FileDependencies));
         let t = app.hierarchy.as_ref().expect("an index tree");
-        assert!(t.from_index());
+        assert!(t.is_from_index());
         assert_eq!((t.direction, t.title()), (Direction::Imports, "Imports of src/main.rs (approximate)".to_string()));
         let root = &t.nodes[0].item;
         assert_eq!(

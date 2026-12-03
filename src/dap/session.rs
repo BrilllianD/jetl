@@ -331,10 +331,12 @@ impl Session {
         }
     }
 
+    #[cfg(test)]
     pub fn phase(&self) -> Phase {
         self.phase
     }
 
+    #[cfg(test)]
     pub fn epoch(&self) -> u64 {
         self.epoch
     }

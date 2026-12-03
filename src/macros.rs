@@ -91,6 +91,7 @@ impl Recorder {
         self.last.as_deref()
     }
 
+    #[cfg(test)]
     pub fn set_last(&mut self, steps: Vec<Action>) {
         self.last = Some(steps);
     }

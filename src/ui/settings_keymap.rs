@@ -183,6 +183,7 @@ impl KeymapPage {
     }
 
     /// Show `km` with nothing staged, keeping the selected row when it still exists.
+    #[cfg(test)]
     pub fn set_keymap(&mut self, km: &Keymap) {
         self.set_staged(km, &[]);
     }
@@ -204,6 +205,7 @@ impl KeymapPage {
     }
 
     /// The keymap before the staged edits.
+    #[cfg(test)]
     pub fn base(&self) -> &Keymap {
         &self.base
     }
@@ -263,6 +265,7 @@ impl KeymapPage {
         &self.shown
     }
 
+    #[cfg(test)]
     pub fn rows(&self) -> &[KeymapRow] {
         &self.rows
     }
@@ -281,10 +284,12 @@ impl KeymapPage {
         }
     }
 
+    #[cfg(test)]
     pub fn query(&self) -> &str {
         &self.query.text
     }
 
+    #[cfg(test)]
     pub fn set_query(&mut self, q: &str) {
         self.query.set_text(q);
         self.rebuild(false);

@@ -624,10 +624,9 @@ fn split_moved<V>(map: &mut std::collections::BTreeMap<PathBuf, V>, from: &Path,
 
 #[cfg(test)]
 mod tests {
-    use crate::editor::DEFAULT_GROUP;
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-    use super::{Bookmark, Mnemonic, group_name};
+    use super::{Bookmark, DEFAULT_GROUP, Mnemonic, group_name};
     use crate::actions::{Action, EditorAction};
     use crate::app::App;
     use crate::app::tests::{handle_next, test_app};

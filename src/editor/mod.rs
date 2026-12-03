@@ -3,7 +3,7 @@
 pub mod blame;
 mod bookmarks;
 mod breakpoints;
-pub use bookmarks::{Bookmark, BookmarkTarget, DEFAULT_GROUP, Mnemonic, group_name};
+pub use bookmarks::{Bookmark, BookmarkTarget, Mnemonic, group_name};
 pub use breakpoints::{BreakpointEntry, ExecutionPoint, breakpoint_glyph};
 pub mod brackets;
 pub(crate) mod breadcrumbs;
@@ -20,7 +20,7 @@ pub mod gutter;
 pub mod indent;
 pub mod inlay;
 mod io;
-pub use io::{CleanRead, CleanText, DiskChange, read_clean};
+pub use io::{CleanText, DiskChange, read_clean};
 pub mod merge;
 pub mod nav;
 mod numbers;

@@ -81,6 +81,7 @@ impl NavRing {
         self.back.iter().rev().chain(self.forward.iter().rev())
     }
 
+    #[cfg(test)]
     pub fn sizes(&self) -> (usize, usize) {
         (self.back.len(), self.forward.len())
     }

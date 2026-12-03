@@ -4742,8 +4742,9 @@ async fn switcher_popup() {
 /// The four sample tasks, task 1 selected with details (related ids, an
 /// attachment, two of three comments) loaded; no yman process runs.
 fn tasks_setup(app: &mut App) {
+    use crate::yman::model::{Attachment, Comment};
     use crate::yman::panel::tests::{sample, set_snapshot};
-    use crate::yman::{Attachment, Comment, LoadedTask, TaskDetails};
+    use crate::yman::{LoadedTask, TaskDetails};
     app.yman.program = "jetl-no-such-yman-xyz".into();
     app.toggle_tool_window(ToolWindowId::Tasks);
     set_snapshot(&mut app.yman, sample());

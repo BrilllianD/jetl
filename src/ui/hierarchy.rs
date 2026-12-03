@@ -185,7 +185,7 @@ impl HierarchyPanel {
             (x, _) = buf.set_stringn(x, y, &n.item.name, room(x), base);
             let file = n.item.path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
             let loading = if n.loading { " …" } else { "" };
-            let place = if t.from_index() && n.item.kind == SymbolKind::FILE {
+            let place = if t.is_from_index() && n.item.kind == SymbolKind::FILE {
                 loading.to_string()
             } else {
                 format!("  {file}:{}{loading}", n.item.selection.start.line + 1)

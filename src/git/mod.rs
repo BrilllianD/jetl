@@ -24,9 +24,7 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use crate::event::AppMsg;
 use crate::util::seq::SeqSource;
-pub use model::{
-    Blame, BranchInfo, CommitDetails, DiffKey, InProgress, InProgressKind, LogFilter, LogRev, Section, StashEntry, StatusSnapshot,
-};
+pub use model::{Blame, BranchInfo, CommitDetails, DiffKey, LogFilter, LogRev, Section, StashEntry, StatusSnapshot};
 pub use panel::GitPanel;
 pub use repo::BlobWhich;
 
@@ -1020,7 +1018,7 @@ mod tests {
     use super::*;
     use crate::git::cli::args;
     use crate::git::cli::testing::git;
-    use crate::git::model::{ProgressAction, ResetMode};
+    use crate::git::model::{InProgressKind, ProgressAction, ResetMode};
     use crate::git::repo::tests::TempRepo;
     use tokio::sync::mpsc::UnboundedReceiver;
 

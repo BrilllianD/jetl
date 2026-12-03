@@ -172,6 +172,7 @@ impl Registry {
         self.regs.clear();
     }
 
+    #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.regs.is_empty()
     }
