@@ -49,6 +49,7 @@ use crate::ui::dialog::{BreakpointField, Dialog, DialogId};
 use crate::ui::focus::{PanelId, ToolWindowId};
 use crate::ui::menu::{ContextMenu, MenuItem};
 use crate::ui::palette::{BreakpointItem, ExceptionFilterItem, ProcessItem, Source, display_path};
+use crate::util::fs::expand_tilde;
 use crate::util::proc::kill_group;
 use crate::util::text::quote_word;
 use crate::workspace::SavedFilter;
@@ -372,7 +373,7 @@ enum Members {
 /// The text an answer shows: a value as is, `{…}` for a container with no text, nothing for a leaf with none.
 fn shown_value(value: &str, reference: i64) -> Option<String> {
     if !value.is_empty() {
-        Some(value.to_string())
+        Some(var_text(value))
     } else if reference > 0 {
         Some("{…}".to_string())
     } else {
@@ -863,10 +864,15 @@ fn early_gdb_line(output: &str, early: &mut BTreeMap<PathBuf, Vec<usize>>) -> bo
     true
 }
 
+/// The working directory of a launch: `cwd` from the configuration, taken from `root` when relative.
+fn launch_cwd(launch: &Value, root: &Path) -> PathBuf {
+    launch["cwd"].as_str().map_or_else(|| root.to_path_buf(), |c| root.join(expand_tilde(c)))
+}
+
 /// The Console line for a mark the adapter never placed: no event comes for it, so the first stop or the exit says it.
 fn not_placed_line(source: &Path, line: usize) -> Option<RunLine> {
-    let file = source.file_name()?.to_string_lossy();
-    let place = format!("{file}:{}", line + 1);
+    source.file_name()?;
+    let place = breakpoint_place(source, line);
     let link = Link { path: source.to_path_buf(), line, col: 0, span: 11..11 + place.len() };
     Some(RunLine {
         text: format!("Breakpoint {place} not placed: no code loaded for this line"),
@@ -878,8 +884,8 @@ fn not_placed_line(source: &Path, line: usize) -> Option<RunLine> {
 /// The Console line for a verdict the user should read: a failed breakpoint, or one the adapter put on another
 /// line. A verified breakpoint on its own line, or a pending one, says nothing. The location is the user's line.
 fn verdict_line(source: &Path, line: usize, mark: &BreakpointMark) -> Option<RunLine> {
-    let file = source.file_name()?.to_string_lossy();
-    let place = format!("{file}:{}", line + 1);
+    source.file_name()?;
+    let place = breakpoint_place(source, line);
     let (rest, severity, target) = if mark.state == BpState::Failed {
         let rest = match &mark.message {
             Some(m) => format!(" failed: {}", one_line(m)),
@@ -1522,7 +1528,7 @@ impl App {
             .map(|(p, v)| (p.clone(), SourceBreakpoints { breakpoints: v.clone(), modified: source_modified(&self.editor, p) }))
             .collect();
         let early = sent.iter().map(|(p, v)| (p.clone(), v.iter().map(|b| b.line).collect())).collect();
-        let cwd = p.launch["cwd"].as_str().map_or_else(|| root.clone(), PathBuf::from);
+        let cwd = launch_cwd(&p.launch, &root);
         let lost_cwd = p.launch["cwd"].as_str().filter(|c| gdb && gdb_cd_fails(c, &root)).map(one_line);
         let exception_filters = self.debug.exception_filters.get(&p.adapter.name).map(|v| filter_choices(v)).unwrap_or_default();
         let spec = SessionSpec {
@@ -1931,7 +1937,7 @@ impl App {
             DapBody::Error(e) => self.notify(Level::Error, e),
             DapBody::Info(e) => self.notify(Level::Info, e),
             DapBody::Warning(e) => self.notify(Level::Warn, e),
-            DapBody::Stopped { epoch, event } => self.debug_stopped(epoch, event),
+            DapBody::Stopped { epoch, event } => self.debug_stopped(epoch, event, true),
             DapBody::Running { epoch } => self.debug_running(epoch),
             DapBody::Response { tag, result } => self.debug_response(tag, result),
             DapBody::StartDebugging { request, configuration } => self.debug_start_child(m.session, request, configuration),
@@ -1963,7 +1969,7 @@ impl App {
         match body {
             DapBody::Stopped { epoch, event } => {
                 if self.debug_swap_in(id) {
-                    self.debug_stopped(epoch, event);
+                    self.debug_stopped(epoch, event, true);
                 }
             }
             DapBody::Phase(p) => {
@@ -2033,7 +2039,7 @@ impl App {
     /// The read's answer: dropped unless `generation` and `session` are the live ones; at most one Warn per session.
     pub(super) fn debug_adapter_memory_read(&mut self, generation: u64, session: SessionId, kb: Option<u64>) {
         let stale = generation != self.workspace.generation;
-        let Some(live) = self.debug.session.as_mut().filter(|l| l.id == session && !stale) else {
+        let Some(live) = self.debug.live_mut(session).filter(|_| !stale) else {
             tracing::debug!("dropping the memory reading of an old debug session");
             return;
         };
@@ -2077,8 +2083,9 @@ impl App {
         }
     }
 
-    /// A stop: asks for the stack of the stopped thread, or for the threads when the event names none.
-    fn debug_stopped(&mut self, epoch: u64, event: StoppedEvent) {
+    /// A stop: asks for the stack of the stopped thread, or for the threads when the event names none. `toast` is false
+    /// when a stop already told is shown again.
+    fn debug_stopped(&mut self, epoch: u64, event: StoppedEvent, toast: bool) {
         // The asked instruction step is over; a later `continued` (say, from the console) is not one.
         if let Some(live) = self.debug.session.as_mut() {
             live.instruction_wanted = false;
@@ -2090,7 +2097,7 @@ impl App {
         self.debug_panel.set_reason(Some(event.reason.clone()));
         // A shown window has the reason in its title; otherwise nothing says the program stopped. A stop does not move
         // focus, so a covering window stays.
-        if !self.debug_window_shown() {
+        if toast && !self.debug_window_shown() {
             self.notify(Level::Info, format!("Paused ({})", event.reason));
         }
         self.debug_panel.stop_began(event.thread_id);
@@ -2191,7 +2198,7 @@ impl App {
         let shown =
             self.debug.session.as_ref().filter(|l| l.phase == Phase::Suspended).and_then(|l| l.last_stop.clone().map(|e| (l.epoch, e)));
         if let Some((epoch, event)) = shown {
-            self.debug_stopped(epoch, event);
+            self.debug_stopped(epoch, event, false);
         }
     }
 
@@ -2256,7 +2263,7 @@ impl App {
             .map(|(p, v)| (p.clone(), SourceBreakpoints { breakpoints: v.clone(), modified: source_modified(&self.editor, p) }))
             .collect();
         let exception_filters = self.debug.exception_filters.get(&adapter).map(|v| filter_choices(v)).unwrap_or_default();
-        let name = configuration["name"].as_str().filter(|n| !n.is_empty()).map_or_else(|| format!("Session {}", id.0), String::from);
+        let name = configuration["name"].as_str().map(one_line).filter(|n| !n.is_empty()).unwrap_or_else(|| format!("Session {}", id.0));
         let spec =
             SessionSpec { id, generation, adapter_id: adapter.clone(), request, launch: configuration, breakpoints, exception_filters };
         let tx = self.bus_tx.clone();
@@ -6110,6 +6117,33 @@ pub(crate) mod tests {
         assert_eq!(line.severity, Some(Severity::Warning));
         let link = line.link.unwrap();
         assert_eq!((link.path.as_path(), link.line, &line.text[link.span]), (path, 1, "a.log:2"));
+    }
+
+    #[test]
+    fn a_breakpoint_line_for_a_hostile_file_name_has_no_control_characters() {
+        let path = Path::new("/p/a\nb\u{1b}[31m.rs");
+        let mark = BreakpointMark { state: BpState::Failed, ..Default::default() };
+        for line in [not_placed_line(path, 1).unwrap(), verdict_line(path, 1, &mark).unwrap()] {
+            assert!(!line.text.contains('\n') && !line.text.contains('\u{1b}'), "{:?}", line.text);
+            let link = line.link.unwrap();
+            let place = breakpoint_place(path, 1);
+            assert_eq!(&line.text[link.span], place);
+        }
+    }
+
+    #[test]
+    fn a_shown_value_is_cut_at_the_text_cap() {
+        let shown = shown_value(&"x".repeat(5000), 0).unwrap();
+        assert_eq!(shown.chars().count(), MAX_TEXT + 1);
+        assert!(shown.ends_with('…'));
+    }
+
+    #[test]
+    fn a_launch_cwd_is_taken_from_the_project_root() {
+        let root = Path::new("/r");
+        assert_eq!(launch_cwd(&json!({"cwd": "build"}), root), PathBuf::from("/r/build"));
+        assert_eq!(launch_cwd(&json!({"cwd": "/abs"}), root), PathBuf::from("/abs"));
+        assert_eq!(launch_cwd(&json!({}), root), PathBuf::from("/r"));
     }
 
     #[test]
@@ -12461,6 +12495,42 @@ pub(crate) mod tests {
         app.debug_select_session(id);
         assert_eq!(app.debug.session_line().as_deref(), Some(" Session: kid (2 of 2) ▾ "));
         drop(child);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_child_session_name_is_one_clean_line() {
+        let (mut app, dir, mut fakes, root, _child, _a) = stopped_root_with_a_child("child-name").await;
+        let _kid = child_of(&mut app, &mut fakes, &root, json!({"name": "k\u{1b}[31mi\nd"})).await;
+        let id = app.debug.tree()[2].id;
+        app.debug_select_session(id);
+        let line = app.debug.session_line().unwrap();
+        assert!(!line.contains('\u{1b}') && !line.contains('\n'), "{line:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_parked_session_memory_reading_clears_its_asking() {
+        let (mut app, dir, _fakes, _root, _child, _a) = stopped_root_with_a_child("parked-mem").await;
+        let (root_id, child_id) = (tree_rows(&app)[0].0, tree_rows(&app)[1].0);
+        app.debug.session.as_mut().unwrap().mem.asking = true;
+        app.debug_select_session(SessionId(child_id));
+        let generation = app.workspace.generation;
+        app.debug_adapter_memory_read(generation, SessionId(root_id), Some(1));
+        app.debug_select_session(SessionId(root_id));
+        assert!(!app.debug.session.as_ref().unwrap().mem.asking, "the parked session's read stayed pending");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn showing_a_stop_again_does_not_toast_it() {
+        let (mut app, dir, _fakes, mut root, _child, _a) = stopped_root_with_a_child("tree-select-quiet").await;
+        let (root_id, child_id) = (tree_rows(&app)[0].0, tree_rows(&app)[1].0);
+        app.layout.hide(ToolWindowId::Debug);
+        app.debug_select_session(SessionId(child_id));
+        app.debug_select_session(SessionId(root_id));
+        within("the stack of the stop again", root.recv("stackTrace")).await;
+        assert!(texts(&app).iter().all(|t| !t.starts_with("Paused (")), "{:?}", texts(&app));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
