@@ -1,6 +1,7 @@
 pub mod complete;
 pub mod find;
 pub mod find_panel;
+pub(crate) mod hit_rows;
 pub mod ops;
 pub mod rename_preview;
 #[cfg(feature = "structural")]

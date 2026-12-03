@@ -20,19 +20,13 @@ use crate::config::theme::Theme;
 use crate::ctx::Ctx;
 use crate::event::{AppMsg, Effect, Mouse};
 use crate::files::find::{Batch, Hit, Query, Search};
+use crate::files::hit_rows::{self, Row};
 use crate::ui::tool_window_block;
 use crate::ui::widgets::file_rows;
 use crate::ui::widgets::list::ListState;
 
 /// What the window lists: the whole words, in upper case.
 pub const PATTERN: &str = r"\b(TODO|FIXME)\b";
-
-/// A list row: a file header or one hit (index into `hits`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Row {
-    File { first: usize, count: usize },
-    Hit(usize),
-}
 
 #[derive(Default)]
 pub struct TodoPanel {
@@ -119,24 +113,9 @@ impl TodoPanel {
             if self.hits.last().is_some_and(|h| h.path == hit.path && h.line == hit.line) {
                 continue;
             }
-            let i = self.hits.len();
-            let same_file = self.hits.last().is_some_and(|h| h.path == hit.path);
-            self.hits.push(hit);
-            if same_file {
-                if let Some(Row::File { count, .. }) = self.rows.iter_mut().rev().find(|r| matches!(r, Row::File { .. })) {
-                    *count += 1;
-                }
-            } else {
-                self.rows.push(Row::File { first: i, count: 1 });
-            }
-            self.rows.push(Row::Hit(i));
+            hit_rows::push(&mut self.hits, &mut self.rows, hit);
         }
-        let first = self.list.len == 0;
-        self.list.set_len(self.rows.len());
-        // Start on the first hit, not its file header.
-        if first && self.rows.len() > 1 {
-            self.list.select(1);
-        }
+        hit_rows::sync_list(&mut self.list, self.rows.len());
     }
 
     /// Matching lines so far.
@@ -146,16 +125,11 @@ impl TodoPanel {
 
     /// Files with matches, in row order.
     pub fn files(&self) -> Vec<PathBuf> {
-        self.rows.iter().filter_map(|r| if let Row::File { first, .. } = r { Some(self.hits[*first].path.clone()) } else { None }).collect()
+        hit_rows::files(&self.hits, &self.rows)
     }
 
     fn open_selected(&self, cx: &mut Ctx) {
-        let hit = match self.rows.get(self.list.selected) {
-            Some(Row::Hit(i)) => self.hits.get(*i),
-            Some(Row::File { first, .. }) => self.hits.get(*first),
-            None => None,
-        };
-        if let Some(h) = hit {
+        if let Some(h) = hit_rows::hit_at(&self.hits, &self.rows, self.list.selected) {
             cx.effects.push(Effect::OpenFileAt { path: h.path.clone(), line: h.line, col: h.col });
         }
     }
@@ -322,6 +296,29 @@ mod tests {
         assert!(p.scanning());
         p.on_batch(batch(p.seq, Vec::new(), true));
         assert!(!p.scanning());
+    }
+
+    #[test]
+    fn open_on_a_file_row_opens_its_first_hit() {
+        use crate::config::Config;
+        use crate::workspace::Workspace;
+        let re = Regex::new(PATTERN).unwrap();
+        let mut p = TodoPanel::default();
+        p.search(Path::new("/r"), false, false);
+        p.on_batch(batch(p.seq, search_text(Path::new("/r/a.txt"), b"x\nTODO\nFIXME\n", &re, 100), true));
+        let (config, theme, workspace) = (Config::default(), Theme::default(), Workspace::new("/tmp".into()));
+        let (bus, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut cx = Ctx { effects: Vec::new(), config: &config, theme: &theme, workspace: &workspace, bus };
+        for (row, want) in [(0, 1), (2, 2)] {
+            cx.effects.clear();
+            p.list.select(row);
+            p.open_selected(&mut cx);
+            assert_eq!(cx.effects.len(), 1);
+            assert!(
+                matches!(&cx.effects[0], Effect::OpenFileAt { path, line, .. } if path == Path::new("/r/a.txt") && *line == want),
+                "row {row}"
+            );
+        }
     }
 
     #[test]
