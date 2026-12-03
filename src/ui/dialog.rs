@@ -889,7 +889,7 @@ impl Dialog {
                     // The cursor may have moved: the hint is about the old place.
                     self.clear_path_hint();
                 }
-                if !self.body_rect.contains(p) && !self.outer_rect().contains(p) {
+                if !self.body_rect.contains(p) {
                     return Some(DialogResult::Cancel);
                 }
                 None
@@ -953,7 +953,7 @@ impl Dialog {
         };
         // Wide enough for the title (" title " plus the corners).
         let w = w.max(self.title.width() + 4);
-        let w = (w as u16).min(area.width.saturating_sub(2)).max(10).min(area.width);
+        let w = u16::try_from(w).unwrap_or(u16::MAX).min(area.width.saturating_sub(2)).max(10).min(area.width);
         // Message lines wider than the text area wrap onto more rows.
         let msg_rows = message_rows(&self.message, (w as usize).saturating_sub(4));
         let check_h = usize::from(matches!(&self.kind, DialogKind::Input { check: Some(_), .. }));
@@ -974,7 +974,7 @@ impl Dialog {
             None => vec![],
         };
         h += hints.len() + check_h;
-        let h = (h as u16).min(area.height.saturating_sub(1)).max(5).min(area.height);
+        let h = u16::try_from(h).unwrap_or(u16::MAX).min(area.height.saturating_sub(1)).max(5).min(area.height);
         let x = area.x + (area.width.saturating_sub(w)) / 2;
         let y = area.y + (area.height.saturating_sub(h)) / 3;
         let rect = Rect::new(x, y, w, h);
@@ -1272,6 +1272,19 @@ mod tests {
     fn row_text(term: &ratatui::Terminal<ratatui::backend::TestBackend>, y: u16) -> String {
         let buf = term.backend().buffer();
         (0..buf.area.width).map(|x| buf[(x, y)].symbol().to_string()).collect::<String>()
+    }
+
+    #[test]
+    fn dialog_size_saturates_on_huge_messages() {
+        let theme = Theme::default();
+        let area = Rect::new(0, 0, 80, 24);
+        let mut d = Dialog::confirm(DialogId::Info, "T", &"x".repeat(65532), &["Ok"]);
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+        term.draw(|f| d.render(f, area, &theme)).unwrap();
+        assert_eq!(d.rect().width, 78);
+        let mut d = Dialog::confirm(DialogId::Info, "T", &"x\n".repeat(65532), &["Ok"]);
+        term.draw(|f| d.render(f, area, &theme)).unwrap();
+        assert_eq!(d.rect().height, 23);
     }
 
     #[test]

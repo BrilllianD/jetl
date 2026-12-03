@@ -1331,6 +1331,9 @@ impl Palette {
         let header = if self.tabs.len() > 1 { 2 } else { 1 };
         let h = area.height.saturating_sub(4).min(22).min(2 + header + (self.rows.len() as u16).max(6));
         if w < 20 || h < 5 {
+            self.outer = Rect::default();
+            self.list_rect = Rect::default();
+            self.tab_rects.clear();
             return;
         }
         let rect = Rect::new(area.x + (area.width - w) / 2, area.y + (area.height / 8).min(4) + 1, w, h);
@@ -3151,6 +3154,23 @@ mod tests {
         assert_eq!(file(&p), picked);
         let want = PaletteResult::Accept(Accept::OpenFile(PathBuf::from("/w").join(&picked)));
         assert_eq!(p.handle_action(&PaletteAction::Accept), Some(want));
+    }
+
+    #[test]
+    fn too_small_palette_has_no_hit_rects() {
+        let theme = Theme::default();
+        let mut p = Palette::new(PaletteKind::Files, PathBuf::from("/w"));
+        p.set_files(Arc::new(fixture()), false);
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+        term.draw(|f| p.render(f, Rect::new(0, 0, 80, 24), &theme)).unwrap();
+        let r = p.list_rect;
+        let sel = p.list.selected;
+        let mut small = ratatui::Terminal::new(ratatui::backend::TestBackend::new(10, 4)).unwrap();
+        small.draw(|f| p.render(f, Rect::new(0, 0, 10, 4), &theme)).unwrap();
+        let click = Mouse { x: r.x + 1, y: r.y, kind: MouseEventKind::Down(MouseButton::Left), mods: KeyModifiers::NONE, clicks: 1 };
+        assert_eq!(p.handle_mouse(&click), Some(PaletteResult::Cancel));
+        assert_eq!(p.list.selected, sel);
+        assert_eq!(p.rect(), Rect::default());
     }
 
     #[test]

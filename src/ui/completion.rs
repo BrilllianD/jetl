@@ -162,11 +162,11 @@ impl CompletionPopup {
             return;
         }
         let items: Vec<&CompletionItem> = self.state.order.iter().map(|&i| &self.state.items[i]).collect();
-        let label_w = items.iter().map(|it| it.label.width() + label_detail(it).width()).max().unwrap_or(0) as u16;
-        let detail_w = items.iter().map(|it| detail(it).width()).max().unwrap_or(0) as u16;
+        let label_w = items.iter().map(|it| it.label.width() + label_detail(it).width()).max().unwrap_or(0);
+        let detail_w = items.iter().map(|it| detail(it).width()).max().unwrap_or(0);
         // Border, glyph and a space, label, two spaces, detail, a space, border.
-        let natural = 1 + 2 + label_w + if detail_w > 0 { 2 + detail_w } else { 0 } + 1 + 1;
-        let w = natural.clamp(MIN_WIDTH.min(area.width), MAX_WIDTH.min(area.width));
+        let natural: usize = 1 + 2 + label_w + if detail_w > 0 { 2 + detail_w } else { 0 } + 1 + 1;
+        let w = u16::try_from(natural).unwrap_or(u16::MAX).clamp(MIN_WIDTH.min(area.width), MAX_WIDTH.min(area.width));
         let want = (n.min(MAX_ROWS) as u16) + 2;
         let below = area.bottom().saturating_sub(ay + 1);
         let above = ay - area.y;
@@ -356,4 +356,23 @@ fn kind_style(kind: Option<CompletionItemKind>, theme: &Theme) -> Style {
         _ => "",
     };
     theme.syntax.get(capture).copied().unwrap_or(theme.dim)
+}
+
+#[cfg(test)]
+mod tests {
+    use ropey::Rope;
+
+    use super::*;
+    use crate::lsp::completion::Origin;
+
+    #[test]
+    fn huge_detail_caps_the_width() {
+        let mut m = nucleo_matcher::Matcher::default();
+        let item = CompletionItem { label: "x".into(), detail: Some("d".repeat(65530)), ..Default::default() };
+        let state = CompletionState::new(Origin::new(1, &Rope::from_str("x"), 1), vec![item], false, "x", &mut m);
+        let mut p = CompletionPopup::new(state, 0);
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
+        term.draw(|f| p.render(f, Rect::new(0, 0, 100, 30), (10, 5), 1, &Theme::default())).unwrap();
+        assert_eq!(p.rect.width, MAX_WIDTH);
+    }
 }
