@@ -252,6 +252,28 @@ async fn base_of(root: PathBuf, track: bool) -> Option<repo::RenameBase> {
     tokio::task::spawn_blocking(move || repo::rename_base(&root).ok()).await.ok().flatten()
 }
 
+/// The `git` steps of one operation, in order, stopping at the first failure;
+/// `input` goes to the first step's stdin. The outputs are joined by newlines.
+async fn run_steps(root: PathBuf, steps: Vec<Vec<String>>, mut input: Option<Vec<u8>>) -> (bool, String) {
+    let mut ok = true;
+    let mut output = String::new();
+    for args in &steps {
+        let (step_ok, text) = match cli::git_with_input(&root, args, input.take()).await {
+            Ok(o) => (o.ok, o.combined()),
+            Err(e) => (false, format!("{e:#}")),
+        };
+        if !output.is_empty() && !text.is_empty() {
+            output.push('\n');
+        }
+        output.push_str(&text);
+        if !step_ok {
+            ok = false;
+            break;
+        }
+    }
+    (ok, output)
+}
+
 /// The files the operation renamed since `base`.
 async fn renames_after(root: PathBuf, base: Option<repo::RenameBase>) -> Vec<(PathBuf, PathBuf)> {
     let Some(base) = base else { return Vec::new() };
@@ -766,23 +788,15 @@ impl GitService {
     /// Run a git2 operation in `spawn_blocking`. `work` returns a line for
     /// the console on success.
     pub fn run_repo(&mut self, op: GitOp, label: String, work: impl FnOnce(&Path) -> Result<String> + Send + 'static) -> u64 {
-        let id = self.start(&label);
-        let pre = self.before(&op, &label);
-        let track = op.touches_worktree() && self.history.enabled();
-        let (root, generation, tx) = (self.root.clone(), self.generation, self.tx.clone());
-        tokio::task::spawn_blocking(move || {
-            if let Some(ack) = pre {
-                ack.wait();
-            }
-            let base = if track { repo::rename_base(&root).ok() } else { None };
-            let (ok, output) = match work(&root) {
-                Ok(s) => (true, s),
+        let root = self.root.clone();
+        let work = async move {
+            match tokio::task::spawn_blocking(move || work(&root)).await {
+                Ok(Ok(s)) => (true, s),
+                Ok(Err(e)) => (false, format!("{e:#}")),
                 Err(e) => (false, format!("{e:#}")),
-            };
-            let renames = base.map(|b| repo::renames_since(&root, &b)).unwrap_or_default();
-            let _ = tx.send(AppMsg::Git(GitMsg::OpDone { generation, id, op, label, ok, output, renames }));
-        });
-        id
+            }
+        };
+        self.spawn_op(op, label, work)
     }
 
     /// Run `git <args>` as an operation; output goes to the console.
@@ -810,36 +824,9 @@ impl GitService {
         self.spawn_cli(op, steps, None, label)
     }
 
-    fn spawn_cli(&mut self, op: GitOp, steps: Vec<Vec<String>>, mut input: Option<Vec<u8>>, label: String) -> u64 {
-        let id = self.start(&label);
-        let pre = self.before(&op, &label);
-        let track = op.touches_worktree() && self.history.enabled();
-        let (root, generation, tx) = (self.root.clone(), self.generation, self.tx.clone());
-        tokio::spawn(async move {
-            if let Some(ack) = pre {
-                let _ = tokio::task::spawn_blocking(move || ack.wait()).await;
-            }
-            let base = base_of(root.clone(), track).await;
-            let mut ok = true;
-            let mut output = String::new();
-            for args in &steps {
-                let (step_ok, text) = match cli::git_with_input(&root, args, input.take()).await {
-                    Ok(o) => (o.ok, o.combined()),
-                    Err(e) => (false, format!("{e:#}")),
-                };
-                if !output.is_empty() && !text.is_empty() {
-                    output.push('\n');
-                }
-                output.push_str(&text);
-                if !step_ok {
-                    ok = false;
-                    break;
-                }
-            }
-            let renames = renames_after(root, base).await;
-            let _ = tx.send(AppMsg::Git(GitMsg::OpDone { generation, id, op, label, ok, output, renames }));
-        });
-        id
+    fn spawn_cli(&mut self, op: GitOp, steps: Vec<Vec<String>>, input: Option<Vec<u8>>, label: String) -> u64 {
+        let work = run_steps(self.root.clone(), steps, input);
+        self.spawn_op(op, label, work)
     }
 
     /// Run `work` as the operation `op`: the Local History snapshot of an
@@ -954,35 +941,24 @@ impl GitService {
         let base = plan.base.as_deref().map(|b| b[..b.len().min(8)].to_string());
         let label = format!("git rebase -i {}", base.as_deref().unwrap_or("--root"));
         let op = GitOp::InteractiveRebase(base.unwrap_or_else(|| "root".into()));
-        let id = self.start(&label);
-        let pre = self.before(&op, &label);
-        let track = op.touches_worktree() && self.history.enabled();
-        let (root, generation, tx) = (self.root.clone(), self.generation, self.tx.clone());
-        tokio::spawn(async move {
-            if let Some(ack) = pre {
-                let _ = tokio::task::spawn_blocking(move || ack.wait()).await;
-            }
-            let base = base_of(root.clone(), track).await;
-            let (ok, output) = match rebase::prepare(&root, &plan).await {
+        let root = self.root.clone();
+        let work = async move {
+            match rebase::prepare(&root, &plan).await {
                 Ok(args) => match cli::git(&root, &args).await {
                     Ok(o) => (o.ok, o.combined()),
                     Err(e) => (false, format!("{e:#}")),
                 },
                 Err(e) => (false, e),
-            };
-            let renames = renames_after(root, base).await;
-            let _ = tx.send(AppMsg::Git(GitMsg::OpDone { generation, id, op, label, ok, output, renames }));
-        });
-        id
+            }
+        };
+        self.spawn_op(op, label, work)
     }
 
     /// `git fetch --prune`, failing early when no remote is configured
     /// (plain `git fetch` silently succeeds then).
     pub fn fetch(&mut self) -> u64 {
-        let label = "git fetch --prune".to_string();
-        let id = self.start(&label);
-        let (root, generation, tx) = (self.root.clone(), self.generation, self.tx.clone());
-        tokio::spawn(async move {
+        let root = self.root.clone();
+        let work = async move {
             let res = async {
                 let remotes = cli::git_ok(&root, &cli::args(&["remote"])).await?;
                 if remotes.stdout_text().trim().is_empty() {
@@ -992,10 +968,9 @@ impl GitService {
                 Ok((o.ok, o.combined()))
             }
             .await;
-            let (ok, output) = res.unwrap_or_else(|e| (false, format!("{e:#}")));
-            let _ = tx.send(AppMsg::Git(GitMsg::OpDone { generation, id, op: GitOp::Fetch, label, ok, output, renames: Vec::new() }));
-        });
-        id
+            res.unwrap_or_else(|e| (false, format!("{e:#}")))
+        };
+        self.spawn_op(GitOp::Fetch, "git fetch --prune".to_string(), work)
     }
 }
 

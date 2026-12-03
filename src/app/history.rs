@@ -1275,6 +1275,39 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn git2_operation_rename_carries_history() {
+        let (mut app, dir) = test_app("history-git2-rename");
+        with_history(&mut app);
+        init_repo(&app, &[("a.txt", "one\ntwo\nthree\nfour\n")]);
+        let root = app.workspace.root.clone();
+        let (a, b) = (root.join("a.txt"), root.join("b.txt"));
+        record(&app, &a, "one\ntwo\nthree\nfour\n");
+        let git = |args: &[&str]| {
+            let out = crate::git::cli::test_git().args(args).current_dir(&root).output().unwrap();
+            assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        };
+        let main = crate::git::repo::status(&root).unwrap().branch.unwrap();
+        git(&["switch", "-qc", "dev"]);
+        git(&["mv", "a.txt", "b.txt"]);
+        git(&["commit", "-qm", "rename"]);
+        git(&["switch", "-q", &main]);
+        app.git.run_repo(GitOp::Switch("dev".into()), "switch dev".into(), |root| {
+            let out = crate::git::cli::test_git().args(["switch", "-q", "dev"]).current_dir(root).output()?;
+            anyhow::ensure!(out.status.success(), "switch failed");
+            Ok(String::new())
+        });
+        let op_done = |m: &AppMsg| matches!(m, AppMsg::Git(GitMsg::OpDone { .. }));
+        handle_next(&mut app, op_done).await;
+        assert!(b.exists() && !a.exists());
+        app.show_local_history(a.clone());
+        handle_next(&mut app, |m| matches!(m, AppMsg::LocalHistory(HistoryMsg::Moved { .. }))).await;
+        assert_eq!(app.history_panel.target(), Some(b.as_path()));
+        let renamed = format!("Renamed from {}", a.display());
+        assert_eq!(snapshots(&app, &b), pairs(&[(&renamed, "one\ntwo\nthree\nfour\n"), ("Saved", "one\ntwo\nthree\nfour\n")]));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
     async fn watcher_rename_carries_history() {
         use crate::files::watch::Changes;
         let (mut app, dir) = test_app("history-watcher-rename");
