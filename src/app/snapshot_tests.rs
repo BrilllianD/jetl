@@ -3085,27 +3085,23 @@ fn commit(c: char, parents: &[char], author: &str, date: &str, refs: &str, subje
     }
 }
 
-#[tokio::test]
-async fn git_log_tab() {
-    use crate::git::model::{CommitDetails, CommitFile};
-    let mut fx = stable_app("git-log");
-    let app = &mut fx.app;
-    app.toggle_tool_window(ToolWindowId::Git);
-    app.perform(Action::Git(crate::actions::GitAction::TabLog));
-    // The first page, with dates as `git log` formats them (relative to
-    // when it ran), so the frame does not depend on the clock: a merge of
-    // a two-commit branch.
-    let commits = vec![
+/// The first page of a Log with dates as `git log` formats them (relative to
+/// when it ran), so a frame does not depend on the clock: a merge of a
+/// two-commit branch.
+fn merge_history() -> Vec<crate::git::model::LogCommit> {
+    vec![
         commit('a', &['b', 'd'], "Ann", "2 hours ago", "HEAD -> main", "Merge branch 'parser'"),
         commit('d', &['e'], "Bob", "3 days ago", "parser", "Parse nested lists"),
         commit('b', &['c'], "Ann", "4 days ago", "", "Fix the status bar width"),
         commit('e', &['c'], "Bob", "5 days ago", "", "Add a parser"),
         commit('c', &[], "Ann", "2 weeks ago", "tag: v0.1.0", "Initial commit"),
-    ];
-    let g = app.git.generation;
-    let filter = app.git_panel.log_filter().clone();
-    app.handle_msg(AppMsg::Git(GitMsg::Log { generation: g, skip: 0, filter, result: Ok(commits) }));
-    let details = CommitDetails {
+    ]
+}
+
+/// The details of the merge commit of `merge_history`.
+fn merge_details() -> crate::git::model::CommitDetails {
+    use crate::git::model::{CommitDetails, CommitFile};
+    CommitDetails {
         sha: sha('a'),
         body: "Merge branch 'parser'\n\nBrings in nested list parsing.".into(),
         files: vec![
@@ -3113,7 +3109,27 @@ async fn git_log_tab() {
             CommitFile { status: 'M', path: "src/main.rs".into(), old: None },
             CommitFile { status: 'R', path: "docs/syntax.md".into(), old: Some("docs/grammar.md".into()) },
         ],
-    };
+    }
+}
+
+/// Opens the Git window on the Log tab and delivers `commits` as its first
+/// page; returns the generation they were delivered for.
+fn open_log(app: &mut App, commits: Vec<crate::git::model::LogCommit>) -> u64 {
+    app.toggle_tool_window(ToolWindowId::Git);
+    app.perform(Action::Git(crate::actions::GitAction::TabLog));
+    let g = app.git.generation;
+    let filter = app.git_panel.log_filter().clone();
+    app.handle_msg(AppMsg::Git(GitMsg::Log { generation: g, skip: 0, filter, result: Ok(commits) }));
+    g
+}
+
+#[tokio::test]
+async fn git_log_tab() {
+    let mut fx = stable_app("git-log");
+    let app = &mut fx.app;
+    let commits = merge_history();
+    let g = open_log(app, commits);
+    let details = merge_details();
     app.handle_msg(AppMsg::Git(GitMsg::CommitDetails { generation: g, sha: sha('a'), result: Ok(details) }));
     let term = draw_app(app, 120, 30);
     let marks = [Mark::bg('L', "selected", app.theme.list_selected.bg.unwrap())];
@@ -3125,12 +3141,8 @@ fn log_files_fixture(name: &str) -> Fixture {
     use crate::git::model::{CommitDetails, CommitFile};
     let mut fx = stable_app(name);
     let app = &mut fx.app;
-    app.toggle_tool_window(ToolWindowId::Git);
-    app.perform(Action::Git(crate::actions::GitAction::TabLog));
     let commits = vec![commit('a', &[], "Ann", "2 hours ago", "HEAD -> main", "Move the panel code")];
-    let g = app.git.generation;
-    let filter = app.git_panel.log_filter().clone();
-    app.handle_msg(AppMsg::Git(GitMsg::Log { generation: g, skip: 0, filter, result: Ok(commits) }));
+    let g = open_log(app, commits);
     let file = |status, path: &str, old: Option<&str>| CommitFile { status, path: path.into(), old: old.map(Into::into) };
     let details = CommitDetails {
         sha: sha('a'),
@@ -3219,18 +3231,8 @@ fn branches_pane_fixture(name: &str, width: u16) -> (Fixture, ratatui::Terminal<
     use crate::git::model::{CommitDetails, CommitFile};
     let mut fx = stable_app(name);
     let app = &mut fx.app;
-    app.toggle_tool_window(ToolWindowId::Git);
-    app.perform(Action::Git(crate::actions::GitAction::TabLog));
-    let commits = vec![
-        commit('a', &['b', 'd'], "Ann", "2 hours ago", "HEAD -> main", "Merge branch 'parser'"),
-        commit('d', &['e'], "Bob", "3 days ago", "parser", "Parse nested lists"),
-        commit('b', &['c'], "Ann", "4 days ago", "", "Fix the status bar width"),
-        commit('e', &['c'], "Bob", "5 days ago", "", "Add a parser"),
-        commit('c', &[], "Ann", "2 weeks ago", "tag: v0.1.0", "Initial commit"),
-    ];
-    let g = app.git.generation;
-    let filter = app.git_panel.log_filter().clone();
-    app.handle_msg(AppMsg::Git(GitMsg::Log { generation: g, skip: 0, filter, result: Ok(commits) }));
+    let commits = merge_history();
+    let g = open_log(app, commits);
     let details = CommitDetails {
         sha: sha('a'),
         body: "Merge branch 'parser'\n\nBrings in nested list parsing.".into(),
@@ -3317,12 +3319,8 @@ async fn git_lists_draw_file_icons() {
     let app = &mut fx.app;
     app.config.ui.file_icons = crate::config::FileIcons::Ascii;
     app.sync_file_icons();
-    app.toggle_tool_window(ToolWindowId::Git);
-    app.perform(Action::Git(crate::actions::GitAction::TabLog));
-    let g = app.git.generation;
-    let filter = app.git_panel.log_filter().clone();
     let commits = vec![commit('a', &[], "Ann", "2 hours ago", "HEAD -> main", "Add the parser")];
-    app.handle_msg(AppMsg::Git(GitMsg::Log { generation: g, skip: 0, filter, result: Ok(commits) }));
+    let g = open_log(app, commits);
     let details = CommitDetails {
         sha: sha('a'),
         body: "Add the parser".into(),
@@ -3340,34 +3338,13 @@ async fn git_lists_draw_file_icons() {
 
 #[tokio::test]
 async fn git_log_multi_select() {
-    use crate::git::model::{CommitDetails, CommitFile};
+    use crate::git::model::CommitFile;
     let mut fx = stable_app("git-log-multi");
     let app = &mut fx.app;
-    app.toggle_tool_window(ToolWindowId::Git);
-    app.perform(Action::Git(crate::actions::GitAction::TabLog));
-    // The first page, with dates as `git log` formats them (relative to
-    // when it ran), so the frame does not depend on the clock: a merge of
-    // a two-commit branch.
-    let commits = vec![
-        commit('a', &['b', 'd'], "Ann", "2 hours ago", "HEAD -> main", "Merge branch 'parser'"),
-        commit('d', &['e'], "Bob", "3 days ago", "parser", "Parse nested lists"),
-        commit('b', &['c'], "Ann", "4 days ago", "", "Fix the status bar width"),
-        commit('e', &['c'], "Bob", "5 days ago", "", "Add a parser"),
-        commit('c', &[], "Ann", "2 weeks ago", "tag: v0.1.0", "Initial commit"),
-    ];
-    let g = app.git.generation;
-    let filter = app.git_panel.log_filter().clone();
+    let commits = merge_history();
     let (merge, parse) = (commits[0].clone(), commits[1].clone());
-    app.handle_msg(AppMsg::Git(GitMsg::Log { generation: g, skip: 0, filter, result: Ok(commits) }));
-    let details = CommitDetails {
-        sha: sha('a'),
-        body: "Merge branch 'parser'\n\nBrings in nested list parsing.".into(),
-        files: vec![
-            CommitFile { status: 'A', path: "src/parser.rs".into(), old: None },
-            CommitFile { status: 'M', path: "src/main.rs".into(), old: None },
-            CommitFile { status: 'R', path: "docs/syntax.md".into(), old: Some("docs/grammar.md".into()) },
-        ],
-    };
+    let g = open_log(app, commits);
+    let details = merge_details();
     app.handle_msg(AppMsg::Git(GitMsg::CommitDetails { generation: g, sha: sha('a'), result: Ok(details) }));
     // The cursor moves from the merge to the next row; both are selected.
     app.perform(Action::Git(crate::actions::GitAction::ExtendDown));
@@ -3408,18 +3385,8 @@ async fn git_log_context_menu() {
     use crate::git::BranchInfo;
     let mut fx = stable_app("git-log-menu");
     let app = &mut fx.app;
-    app.toggle_tool_window(ToolWindowId::Git);
-    app.perform(Action::Git(crate::actions::GitAction::TabLog));
-    let commits = vec![
-        commit('a', &['b', 'd'], "Ann", "2 hours ago", "HEAD -> main", "Merge branch 'parser'"),
-        commit('d', &['e'], "Bob", "3 days ago", "parser", "Parse nested lists"),
-        commit('b', &['c'], "Ann", "4 days ago", "", "Fix the status bar width"),
-        commit('e', &['c'], "Bob", "5 days ago", "", "Add a parser"),
-        commit('c', &[], "Ann", "2 weeks ago", "tag: v0.1.0", "Initial commit"),
-    ];
-    let g = app.git.generation;
-    let filter = app.git_panel.log_filter().clone();
-    app.handle_msg(AppMsg::Git(GitMsg::Log { generation: g, skip: 0, filter, result: Ok(commits) }));
+    let commits = merge_history();
+    open_log(app, commits);
     let b = |name: &str, current| BranchInfo { name: name.into(), upstream: None, ahead: 0, behind: 0, current, remote: false };
     app.git_panel.branches = vec![b("main", true), b("parser", false)];
     app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
@@ -3435,18 +3402,8 @@ async fn git_log_branch_submenu() {
     use crate::git::BranchInfo;
     let mut fx = stable_app("git-log-branch-submenu");
     let app = &mut fx.app;
-    app.toggle_tool_window(ToolWindowId::Git);
-    app.perform(Action::Git(crate::actions::GitAction::TabLog));
-    let commits = vec![
-        commit('a', &['b', 'd'], "Ann", "2 hours ago", "HEAD -> main", "Merge branch 'parser'"),
-        commit('d', &['e'], "Bob", "3 days ago", "parser", "Parse nested lists"),
-        commit('b', &['c'], "Ann", "4 days ago", "", "Fix the status bar width"),
-        commit('e', &['c'], "Bob", "5 days ago", "", "Add a parser"),
-        commit('c', &[], "Ann", "2 weeks ago", "tag: v0.1.0", "Initial commit"),
-    ];
-    let g = app.git.generation;
-    let filter = app.git_panel.log_filter().clone();
-    app.handle_msg(AppMsg::Git(GitMsg::Log { generation: g, skip: 0, filter, result: Ok(commits) }));
+    let commits = merge_history();
+    open_log(app, commits);
     let b = |name: &str, current| BranchInfo { name: name.into(), upstream: None, ahead: 0, behind: 0, current, remote: false };
     app.git_panel.branches = vec![b("main", true), b("parser", false)];
     app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
@@ -3464,8 +3421,6 @@ async fn git_log_checkout_choice() {
     use crate::git::BranchInfo;
     let mut fx = stable_app("git-log-checkout-choice");
     let app = &mut fx.app;
-    app.toggle_tool_window(ToolWindowId::Git);
-    app.perform(Action::Git(crate::actions::GitAction::TabLog));
     let commits = vec![
         commit('a', &['b', 'd'], "Ann", "2 hours ago", "HEAD -> main", "Merge branch 'parser'"),
         commit('d', &['e'], "Bob", "3 days ago", "right, left", "Parse nested lists"),
@@ -3473,9 +3428,7 @@ async fn git_log_checkout_choice() {
         commit('e', &['c'], "Bob", "5 days ago", "", "Add a parser"),
         commit('c', &[], "Ann", "2 weeks ago", "tag: v0.1.0", "Initial commit"),
     ];
-    let g = app.git.generation;
-    let filter = app.git_panel.log_filter().clone();
-    app.handle_msg(AppMsg::Git(GitMsg::Log { generation: g, skip: 0, filter, result: Ok(commits) }));
+    open_log(app, commits);
     let b = |name: &str, current| BranchInfo { name: name.into(), upstream: None, ahead: 0, behind: 0, current, remote: false };
     app.git_panel.branches = vec![b("main", true), b("left", false), b("right", false)];
     draw_app(app, 120, 30);
@@ -3496,8 +3449,6 @@ async fn git_log_checkout_choice_80() {
     use crate::git::BranchInfo;
     let mut fx = stable_app("git-log-checkout-choice-80");
     let app = &mut fx.app;
-    app.toggle_tool_window(ToolWindowId::Git);
-    app.perform(Action::Git(crate::actions::GitAction::TabLog));
     let commits = vec![
         commit('a', &['b', 'd'], "Ann", "2 hours ago", "HEAD -> main", "Merge branch 'parser'"),
         commit('d', &['e'], "Bob", "3 days ago", "right, left", "Parse nested lists"),
@@ -3505,9 +3456,7 @@ async fn git_log_checkout_choice_80() {
         commit('e', &['c'], "Bob", "5 days ago", "", "Add a parser"),
         commit('c', &[], "Ann", "2 weeks ago", "tag: v0.1.0", "Initial commit"),
     ];
-    let g = app.git.generation;
-    let filter = app.git_panel.log_filter().clone();
-    app.handle_msg(AppMsg::Git(GitMsg::Log { generation: g, skip: 0, filter, result: Ok(commits) }));
+    open_log(app, commits);
     let b = |name: &str, current| BranchInfo { name: name.into(), upstream: None, ahead: 0, behind: 0, current, remote: false };
     app.git_panel.branches = vec![b("main", true), b("left", false), b("right", false)];
     draw_app(app, 80, 24);
@@ -3528,18 +3477,8 @@ async fn git_reset_dialog() {
     use crate::git::model::StatusSnapshot;
     let mut fx = stable_app("git-reset");
     let app = &mut fx.app;
-    app.toggle_tool_window(ToolWindowId::Git);
-    app.perform(Action::Git(crate::actions::GitAction::TabLog));
-    let commits = vec![
-        commit('a', &['b', 'd'], "Ann", "2 hours ago", "HEAD -> main", "Merge branch 'parser'"),
-        commit('d', &['e'], "Bob", "3 days ago", "parser", "Parse nested lists"),
-        commit('b', &['c'], "Ann", "4 days ago", "", "Fix the status bar width"),
-        commit('e', &['c'], "Bob", "5 days ago", "", "Add a parser"),
-        commit('c', &[], "Ann", "2 weeks ago", "tag: v0.1.0", "Initial commit"),
-    ];
-    let g = app.git.generation;
-    let filter = app.git_panel.log_filter().clone();
-    app.handle_msg(AppMsg::Git(GitMsg::Log { generation: g, skip: 0, filter, result: Ok(commits) }));
+    let commits = merge_history();
+    let g = open_log(app, commits);
     let snap = StatusSnapshot { branch: Some("main".into()), head: Some(sha('a')), ..Default::default() };
     app.handle_msg(AppMsg::Git(GitMsg::Status { generation: g, seq: 1, result: Ok(snap) }));
     app.perform(Action::Git(crate::actions::GitAction::Down));
@@ -3553,18 +3492,8 @@ async fn interactive_rebase_snapshot(keys: &[KeyCode]) -> String {
     use crate::git::rebase::{RebasePlan, TodoAction, TodoEntry};
     let mut fx = stable_app("git-irb");
     let app = &mut fx.app;
-    app.toggle_tool_window(ToolWindowId::Git);
-    app.perform(Action::Git(crate::actions::GitAction::TabLog));
-    let commits = vec![
-        commit('a', &['b', 'd'], "Ann", "2 hours ago", "HEAD -> main", "Merge branch 'parser'"),
-        commit('d', &['e'], "Bob", "3 days ago", "parser", "Parse nested lists"),
-        commit('b', &['c'], "Ann", "4 days ago", "", "Fix the status bar width"),
-        commit('e', &['c'], "Bob", "5 days ago", "", "Add a parser"),
-        commit('c', &[], "Ann", "2 weeks ago", "tag: v0.1.0", "Initial commit"),
-    ];
-    let g = app.git.generation;
-    let filter = app.git_panel.log_filter().clone();
-    app.handle_msg(AppMsg::Git(GitMsg::Log { generation: g, skip: 0, filter, result: Ok(commits) }));
+    let commits = merge_history();
+    let g = open_log(app, commits);
     let entry = |c: char, subject: &str, message: &str| TodoEntry {
         sha: sha(c),
         subject: subject.into(),
@@ -5850,8 +5779,6 @@ fn ref_column_fixture(name: &str, width: u16, height: u16) -> (Fixture, Terminal
     use crate::git::BranchInfo;
     let mut fx = stable_app(name);
     let app = &mut fx.app;
-    app.toggle_tool_window(ToolWindowId::Git);
-    app.perform(Action::Git(crate::actions::GitAction::TabLog));
     let commits = vec![
         commit('a', &['d'], "Ann", "2 hours ago", "HEAD -> main, origin/main, origin/HEAD", "Merge branch 'parser'"),
         commit('d', &['b'], "Bob", "3 days ago", "parser, origin/parser", "Parse nested lists"),
@@ -5859,9 +5786,7 @@ fn ref_column_fixture(name: &str, width: u16, height: u16) -> (Fixture, Terminal
         commit('e', &['c'], "Bob", "5 days ago", "", "Add a parser with a subject long enough to be cut at every list width"),
         commit('c', &[], "Ann", "2 weeks ago", "tag: v0.1.0, feature/a-rather-long-branch-name", "Initial commit"),
     ];
-    let g = app.git.generation;
-    let filter = app.git_panel.log_filter().clone();
-    app.handle_msg(AppMsg::Git(GitMsg::Log { generation: g, skip: 0, filter, result: Ok(commits) }));
+    open_log(app, commits);
     let b = |name: &str, current, remote| BranchInfo { name: name.into(), upstream: None, ahead: 0, behind: 0, current, remote };
     app.git_panel.branches = vec![
         b("main", true, false),
