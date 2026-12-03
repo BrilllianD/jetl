@@ -67,6 +67,7 @@ pub fn class_of(key: &str) -> Option<ReloadClass> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Key(&'static str);
 
+#[cfg(test)]
 impl Key {
     /// The dotted key, e.g. `ui.toolbar_items`.
     pub const fn name(self) -> &'static str {
@@ -78,6 +79,7 @@ impl Key {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Section(&'static str);
 
+#[cfg(test)]
 impl Section {
     /// The section name, e.g. `clipboard`.
     pub const fn name(self) -> &'static str {
@@ -98,15 +100,8 @@ impl ConfigDiff {
 
     /// Whether the dotted key (`git.log_all`) changed.
     ///
-    /// ```compile_fail
-    /// let d = jetl::config::reload::ConfigDiff::default();
-    /// d.has("ui.toolbar_itemz");
-    /// ```
-    ///
-    /// ```compile_fail
-    /// let d = jetl::config::reload::ConfigDiff::default();
-    /// d.has(jetl::config::reload::keys::ui::toolbar_itemz);
-    /// ```
+    /// `Key` has a private field, so only the generated `keys` consts make one: a string or a
+    /// misspelt key does not compile.
     pub fn has(&self, key: Key) -> bool {
         self.changed.iter().any(|(k, _)| *k == key.0)
     }
@@ -131,6 +126,7 @@ macro_rules! sections {
 
         /// One const per key, `keys::<section>::<field>`, plus `keys::<section>::SECTION`.
         #[allow(non_upper_case_globals)]
+        #[allow(dead_code, reason = "one const per config key by design; only the keys some code reacts to are read")]
         pub mod keys {
             $(
                 pub mod $sec {

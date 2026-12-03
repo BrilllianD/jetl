@@ -3,7 +3,10 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::Result;
-use jetl::{app::App, config, tui};
+use jetl::{
+    App, AppMsg, Config, Level, Paths, TermCaps, abandon_terminal, default_keymap, init_logging, init_terminal, install_panic_hook,
+    print_dump_note, probe, restore_terminal,
+};
 
 /// How long quit waits for `spawn_blocking` jobs still running after the loop ends.
 const QUIT_GRACE: Duration = Duration::from_secs(2);
@@ -74,12 +77,12 @@ async fn app_main() -> Result<()> {
         return Ok(());
     }
     if flag(&args, &["--dump-keymap"]) {
-        print!("{}", config::keymap::default_keymap().markdown());
+        print!("{}", default_keymap().markdown());
         return Ok(());
     }
     if flag(&args, &["--doctor"]) {
-        let paths = config::Paths::new()?;
-        let (cfg, cfg_error) = config::Config::load(&paths);
+        let paths = Paths::new()?;
+        let (cfg, cfg_error) = Config::load(&paths);
         if let Some(e) = cfg_error {
             eprintln!("config: {e}");
         }
@@ -87,7 +90,7 @@ async fn app_main() -> Result<()> {
             Some(p) => resolve_target(p)?.0,
             None => std::env::current_dir()?,
         };
-        let report = jetl::doctor::probe(&cfg, &root, &jetl::doctor::TermCaps::query());
+        let report = probe(&cfg, &root, &TermCaps::query());
         print!("{}", report.table());
         if report.missing() > 0 {
             // `process::exit` skips the buffered stdout.
@@ -109,12 +112,12 @@ async fn app_main() -> Result<()> {
         anyhow::bail!("stdout is not a terminal (see jetl --help)");
     }
 
-    let paths = config::Paths::new()?;
-    let _log_guard = config::init_logging(&paths)?;
-    let (cfg, cfg_error) = config::Config::load(&paths);
+    let paths = Paths::new()?;
+    let _log_guard = init_logging(&paths)?;
+    let (cfg, cfg_error) = Config::load(&paths);
 
-    tui::install_panic_hook();
-    let mut terminal = tui::init(&root)?;
+    install_panic_hook();
+    let mut terminal = init_terminal(&root)?;
     let mut app = App::new(root, cfg, paths, open);
     app.arm_recovery();
     app.prune_recovery_dumps();
@@ -136,7 +139,7 @@ async fn app_main() -> Result<()> {
         app.pick_project_at_startup();
     }
     if let Some(e) = cfg_error {
-        app.notify(jetl::event::Level::Error, e);
+        app.notify(Level::Error, e);
     }
     #[cfg(unix)]
     listen_exit_signals(app.bus_tx.clone());
@@ -148,12 +151,12 @@ async fn app_main() -> Result<()> {
     // terminal. A SIGHUP alone restores with errors ignored.
     let saved = if result.is_err() { app.finish_after_error().await } else { None };
     if app.terminal_gone() {
-        tui::abandon();
+        abandon_terminal();
     } else {
-        tui::restore();
+        restore_terminal();
     }
     if let Some((dir, n)) = saved {
-        jetl::recovery::print_dump_note(&dir, n);
+        print_dump_note(&dir, n);
     }
     result
 }
@@ -162,7 +165,7 @@ async fn app_main() -> Result<()> {
 /// installed before this returns; the task keeps looping after a send, so a
 /// later signal is absorbed instead of killing jetl mid-shutdown.
 #[cfg(unix)]
-fn listen_exit_signals(bus: tokio::sync::mpsc::UnboundedSender<jetl::event::AppMsg>) {
+fn listen_exit_signals(bus: tokio::sync::mpsc::UnboundedSender<AppMsg>) {
     use tokio::signal::unix::{SignalKind, signal};
     let (mut hup, mut term) = match (signal(SignalKind::hangup()), signal(SignalKind::terminate())) {
         (Ok(h), Ok(t)) => (h, t),
@@ -179,7 +182,7 @@ fn listen_exit_signals(bus: tokio::sync::mpsc::UnboundedSender<jetl::event::AppM
                 Some(()) = term.recv() => false,
                 else => break,
             };
-            if bus.send(jetl::event::AppMsg::ExitSignal { hangup }).is_err() {
+            if bus.send(AppMsg::ExitSignal { hangup }).is_err() {
                 break;
             }
         }
