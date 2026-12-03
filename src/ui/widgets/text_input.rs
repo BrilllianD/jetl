@@ -4,6 +4,7 @@
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
+use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthChar;
 
 #[derive(Debug, Clone, Default)]
@@ -95,9 +96,10 @@ impl TextInput {
         if self.cursor == 0 {
             return;
         }
-        let b = self.byte_at(self.cursor - 1);
-        self.text.remove(b);
-        self.cursor -= 1;
+        let prev = self.prev_boundary(self.cursor);
+        let (start, end) = (self.byte_at(prev), self.byte_at(self.cursor));
+        self.text.replace_range(start..end, "");
+        self.cursor = prev;
     }
     pub fn delete(&mut self) {
         if self.all_selected {
@@ -107,8 +109,33 @@ impl TextInput {
         if self.cursor >= self.text.chars().count() {
             return;
         }
-        let b = self.byte_at(self.cursor);
-        self.text.remove(b);
+        let next = self.next_boundary(self.cursor);
+        let (start, end) = (self.byte_at(self.cursor), self.byte_at(next));
+        self.text.replace_range(start..end, "");
+    }
+    /// Char index of the grapheme cluster boundary at or before `ci`.
+    fn prev_boundary(&self, ci: usize) -> usize {
+        let mut at = 0;
+        let mut prev = 0;
+        for (_, g) in self.text.grapheme_indices(true) {
+            if at >= ci {
+                break;
+            }
+            prev = at;
+            at += g.chars().count();
+        }
+        if at >= ci { prev } else { at }
+    }
+    /// Char index of the grapheme cluster boundary after `ci`.
+    fn next_boundary(&self, ci: usize) -> usize {
+        let mut at = 0;
+        for (_, g) in self.text.grapheme_indices(true) {
+            at += g.chars().count();
+            if at > ci {
+                return at;
+            }
+        }
+        at
     }
     pub fn delete_word_back(&mut self) {
         if self.all_selected {
@@ -133,11 +160,11 @@ impl TextInput {
             self.cursor = 0;
             return;
         }
-        self.cursor = self.cursor.saturating_sub(1);
+        self.cursor = self.prev_boundary(self.cursor);
     }
     pub fn right(&mut self) {
         self.all_selected = false;
-        self.cursor = (self.cursor + 1).min(self.text.chars().count());
+        self.cursor = self.next_boundary(self.cursor);
     }
     pub fn home(&mut self) {
         self.all_selected = false;
@@ -320,6 +347,24 @@ impl TextInput {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn caret_steps_over_grapheme_clusters() {
+        let mut i = TextInput::new(false).with_text("ae\u{301}b");
+        i.left();
+        assert_eq!(i.cursor, 3);
+        i.left();
+        assert_eq!(i.cursor, 1);
+        i.right();
+        assert_eq!(i.cursor, 3);
+        i.backspace();
+        assert_eq!(i.text, "ab");
+        assert_eq!(i.cursor, 1);
+        let mut i = TextInput::new(false).with_text("\u{1F468}\u{200D}\u{1F469}x");
+        i.cursor = 0;
+        i.delete();
+        assert_eq!(i.text, "x");
+    }
+
     use super::*;
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;

@@ -118,13 +118,23 @@ impl SignaturePopup {
     }
 }
 
-/// The char range of parameter `p` in `label`: a `Simple` label is its first
-/// occurrence (`None` when absent), `LabelOffsets` are UTF-16 offsets
+/// The char range of parameter `p` in `label`: a `Simple` label is searched after the first `(`
+/// and is the first whole-word occurrence there, else the first occurrence there, else the first
+/// anywhere (`None` when absent); `LabelOffsets` are UTF-16 offsets
 /// (`None` when out of range).
 pub fn param_range(label: &str, p: &ParameterLabel) -> Option<Range<usize>> {
     match p {
         ParameterLabel::Simple(s) => {
-            let at = label.find(s.as_str())?;
+            let from = label.find('(').map_or(0, |i| i + 1);
+            let word = |c: char| c.is_alphanumeric() || c == '_';
+            let whole =
+                |at: usize| !label[..at].chars().next_back().is_some_and(word) && !label[at + s.len()..].chars().next().is_some_and(word);
+            let at = label[from..]
+                .match_indices(s.as_str())
+                .map(|(i, _)| from + i)
+                .find(|&at| whole(at))
+                .or_else(|| label[from..].find(s.as_str()).map(|i| from + i))
+                .or_else(|| label.find(s.as_str()))?;
             let start = label[..at].chars().count();
             Some(start..start + s.chars().count())
         }
@@ -169,6 +179,9 @@ mod tests {
         assert_eq!(param_range(l, &ParameterLabel::Simple("b: &str".into())), Some(13..20));
         // The middle of a surrogate pair is no boundary.
         assert_eq!(param_range(l, &ParameterLabel::LabelOffsets([6, 12])), None);
+        // A whole-word match inside the parameter list wins over the function name and other params.
+        assert_eq!(param_range("fn fa(a: u32)", &ParameterLabel::Simple("a".into())), Some(6..7));
+        assert_eq!(param_range("fn f(ab: u32, b: u8)", &ParameterLabel::Simple("b".into())), Some(14..15));
     }
 
     fn popup(n: usize, active: u32) -> SignaturePopup {

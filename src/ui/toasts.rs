@@ -178,21 +178,29 @@ pub(crate) fn fits(text: &str, area_width: u16) -> bool {
 /// Greedy wrap at spaces (or anywhere for long words) into at most
 /// `max_lines` lines of `width` cells; a cut last line ends with `…`.
 pub(crate) fn wrap(text: &str, width: usize, max_lines: usize) -> Vec<String> {
+    if max_lines == 0 {
+        return Vec::new();
+    }
     let width = width.max(1);
     let mut lines: Vec<String> = Vec::new();
     for para in text.lines() {
-        let mut cur = String::new();
-        for word in para.split(' ') {
-            let sep = usize::from(!cur.is_empty());
+        let lead = para.len() - para.trim_start_matches(' ').len();
+        let mut cur = " ".repeat(lead.min(width - 1));
+        // `cur` holds nothing but the paragraph's indent (or is empty).
+        let mut bare = true;
+        for word in para[lead..].split(' ') {
+            let sep = usize::from(!bare);
             if cur.width() + sep + word.width() <= width {
                 if sep == 1 {
                     cur.push(' ');
                 }
                 cur.push_str(word);
+                bare = false;
                 continue;
             }
-            if !cur.is_empty() {
+            if !bare {
                 lines.push(std::mem::take(&mut cur));
+                bare = true;
             }
             // A word longer than the line is split by cells.
             for c in word.chars() {
@@ -200,6 +208,7 @@ pub(crate) fn wrap(text: &str, width: usize, max_lines: usize) -> Vec<String> {
                     lines.push(std::mem::take(&mut cur));
                 }
                 cur.push(c);
+                bare = false;
             }
         }
         lines.push(cur);
@@ -482,5 +491,7 @@ mod tests {
         assert_eq!(w.len(), 2);
         assert!(w[1].ends_with('…'));
         assert_eq!(wrap("abcdefgh", 3, 5), vec!["abc", "def", "gh"]);
+        assert!(wrap("hello", 10, 0).is_empty());
+        assert_eq!(wrap("  indented", 20, 3), vec!["  indented"]);
     }
 }
