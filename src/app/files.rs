@@ -235,9 +235,10 @@ impl App {
             FsOp::Rename { from, to, .. } => {
                 // Before the tabs follow: snapshots of the old path queued until now are carried.
                 self.history_renamed(from, to);
+                let carried = self.project.follow_rename(from, to);
                 let listed = self.reload_dirs(from) | self.reload_dirs(to);
                 let waits = self.project.select_when_listed(to);
-                if listed || waits {
+                if listed || waits || carried {
                     self.refresh_tree();
                 }
                 self.editor.retarget(from, to, &self.theme);

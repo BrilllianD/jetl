@@ -38,7 +38,12 @@ pub struct Row {
 }
 
 /// Children of each directory a refresh re-read, sorted for display.
-pub type DirListing = HashMap<PathBuf, Vec<Node>>;
+#[derive(Debug, Default)]
+pub struct DirListing {
+    dirs: HashMap<PathBuf, Vec<Node>>,
+    /// Re-read directories whose listing failed, with the io error text.
+    unreadable: HashMap<PathBuf, String>,
+}
 
 /// The directories a refresh re-reads (the root and every expanded one),
 /// detached from the panel so the walk can run off the main thread.
@@ -52,7 +57,15 @@ pub struct TreeRefresh {
 
 impl TreeRefresh {
     pub fn run(&self) -> DirListing {
-        self.dirs.iter().map(|d| (d.clone(), read_children(d, self.show_hidden, self.show_ignored))).collect()
+        let mut out = DirListing::default();
+        for d in &self.dirs {
+            let (nodes, err) = read_children(d, self.show_hidden, self.show_ignored);
+            out.dirs.insert(d.clone(), nodes);
+            if let Some(e) = err {
+                out.unreadable.insert(d.clone(), e);
+            }
+        }
+        out
     }
 }
 
@@ -65,6 +78,8 @@ pub struct ProjectPanel {
     show_hidden: bool,
     show_ignored: bool,
     status: HashMap<PathBuf, FileStatus>,
+    /// Expanded directories whose last read failed, with the io error text.
+    unreadable: HashMap<PathBuf, String>,
     /// Speed search: typed text narrows the rows to matching names (and
     /// their folders) among the loaded entries.
     filter: String,
@@ -84,9 +99,21 @@ pub struct ProjectPanel {
     pub file_icons: FileIcons,
 }
 
-fn read_children(dir: &Path, show_hidden: bool, show_ignored: bool) -> Vec<Node> {
+/// The sorted children of `dir`, and the io error text when `dir` itself
+/// cannot be read (it is probed only after the walk met an error, so a bad
+/// `.gitignore` or one bad entry never marks a readable folder).
+fn read_children(dir: &Path, show_hidden: bool, show_ignored: bool) -> (Vec<Node>, Option<String>) {
     let mut out = Vec::new();
-    for entry in crate::files::walk::builder(dir, show_hidden, show_ignored).max_depth(Some(1)).build().flatten() {
+    let mut failed = false;
+    for entry in crate::files::walk::builder(dir, show_hidden, show_ignored).max_depth(Some(1)).build() {
+        let entry = match entry {
+            Ok(e) => e,
+            Err(e) => {
+                tracing::debug!("tree: reading {}: {e}", dir.display());
+                failed = true;
+                continue;
+            }
+        };
         if entry.depth() == 0 {
             continue;
         }
@@ -96,7 +123,8 @@ fn read_children(dir: &Path, show_hidden: bool, show_ignored: bool) -> Vec<Node>
         out.push(Node { path, name, is_dir, expanded: false, children: None });
     }
     out.sort_by_cached_key(|n| (!n.is_dir, n.name.to_lowercase()));
-    out
+    let err = if failed { std::fs::read_dir(dir).err().map(|e| e.to_string()) } else { None };
+    (out, err)
 }
 
 impl ProjectPanel {
@@ -110,6 +138,7 @@ impl ProjectPanel {
             show_hidden,
             show_ignored,
             status: HashMap::new(),
+            unreadable: HashMap::new(),
             filter: String::new(),
             refresh: Default::default(),
             refresh_seq: 0,
@@ -127,7 +156,12 @@ impl ProjectPanel {
         self.refresh.reset();
         self.pending_select = None;
         self.pending_expand = None;
-        self.nodes = read_children(&self.root, self.show_hidden, self.show_ignored);
+        let (nodes, err) = read_children(&self.root, self.show_hidden, self.show_ignored);
+        self.nodes = nodes;
+        self.unreadable.clear();
+        if let Some(e) = err {
+            self.unreadable.insert(self.root.clone(), e);
+        }
         self.list = ListState::default();
         self.reflatten();
     }
@@ -179,6 +213,15 @@ impl ProjectPanel {
         let mut out = Vec::new();
         walk(&self.nodes, &mut out);
         out
+    }
+
+    /// Carry expansion across a rename: every expanded directory at or below `from`
+    /// is queued to expand at the same place below `to`. True when one was queued
+    /// (the caller asks for a refresh).
+    pub fn follow_rename(&mut self, from: &Path, to: &Path) -> bool {
+        let moved: Vec<PathBuf> =
+            self.expanded_dirs().into_iter().filter_map(|d| d.strip_prefix(from).ok().map(|rest| to.join(rest))).collect();
+        self.queue_expand(moved)
     }
 
     /// Expand each directory in `dirs` (absolute) and its ancestors when the
@@ -241,12 +284,16 @@ impl ProjectPanel {
         self.refresh.done().then(|| self.refresh_request())
     }
 
-    fn merge_refresh(&mut self, seq: u64, listing: DirListing) -> bool {
+    fn merge_refresh(&mut self, seq: u64, mut listing: DirListing) -> bool {
         if seq < self.applied_seq {
             return false;
         }
         self.applied_seq = seq;
         let targets = self.pending_expand.take_if(|(min, _)| seq >= *min).map(|(_, t)| t).unwrap_or_default();
+        for dir in listing.dirs.keys() {
+            self.unreadable.remove(dir);
+        }
+        self.unreadable.extend(std::mem::take(&mut listing.unreadable));
         self.merge_listing(listing, &targets);
         if let Some((_, p)) = self.pending_select.take_if(|(min, _)| seq >= *min) {
             self.select_path(&p);
@@ -283,16 +330,16 @@ impl ProjectPanel {
         true
     }
 
-    fn merge_listing(&mut self, mut listing: DirListing, targets: &[PathBuf]) {
+    fn merge_listing(&mut self, listing: DirListing, targets: &[PathBuf]) {
         /// Children of an expanded node: its old ones merged, or, when it has
         /// none yet, its listing if the walk read it.
-        fn children(old: Option<Vec<Node>>, dir: &Path, listing: &mut DirListing) -> Option<Vec<Node>> {
+        fn children(old: Option<Vec<Node>>, dir: &Path, listing: &mut HashMap<PathBuf, Vec<Node>>) -> Option<Vec<Node>> {
             match old {
                 Some(c) => Some(merge(c, dir, listing)),
                 None => listing.contains_key(dir).then(|| merge(Vec::new(), dir, listing)),
             }
         }
-        fn merge(old: Vec<Node>, dir: &Path, listing: &mut DirListing) -> Vec<Node> {
+        fn merge(old: Vec<Node>, dir: &Path, listing: &mut HashMap<PathBuf, Vec<Node>>) -> Vec<Node> {
             let Some(mut fresh) = listing.remove(dir) else {
                 // Not re-read: keep as is, but descend for deeper listings.
                 return old
@@ -322,6 +369,7 @@ impl ProjectPanel {
             }
             fresh
         }
+        let mut listing = listing.dirs;
         let selected = self.selected_row().map(|r| r.path.clone());
         let nodes = std::mem::take(&mut self.nodes);
         self.nodes = merge(nodes, &self.root.clone(), &mut listing);
@@ -533,7 +581,18 @@ impl ProjectPanel {
             }
             TreeAction::CopyPath | TreeAction::CopyRelPath => {
                 let Some(r) = row else { return };
-                let text = if *a == TreeAction::CopyPath { r.path.display().to_string() } else { self.rel(&r.path) };
+                let text = if *a == TreeAction::CopyPath {
+                    r.path.to_str().map(str::to_string)
+                } else {
+                    r.path.strip_prefix(&self.root).unwrap_or(&r.path).to_str().map(|s| {
+                        let s = s.replace('\\', "/");
+                        if s.is_empty() { ".".into() } else { s }
+                    })
+                };
+                let Some(text) = text else {
+                    cx.notify(Level::Warn, "Cannot copy the path: it is not valid UTF-8");
+                    return;
+                };
                 cx.notify(Level::Info, format!("Copied {text}"));
                 cx.effects.push(Effect::Clipboard(text));
             }
@@ -794,7 +853,13 @@ impl ProjectPanel {
                 name_style = name_style.add_modifier(Modifier::BOLD);
             }
             if x < inner.right() {
-                screen.set_stringn(x, y, &r.name, (inner.right() - x) as usize, name_style);
+                let (nx, _) = screen.set_stringn(x, y, &r.name, (inner.right() - x) as usize, name_style);
+                if let (true, Some(e)) = (r.is_dir && r.expanded, self.unreadable.get(&r.path))
+                    && nx < inner.right()
+                {
+                    let text = format!(" (cannot read: {e})");
+                    screen.set_stringn(nx, y, &text, (inner.right() - nx) as usize, name_style.add_modifier(Modifier::DIM));
+                }
             }
         }
     }
@@ -931,7 +996,7 @@ mod tests {
         for _ in 0..5 {
             // `before`: the read that expand and session restore did on the loop.
             let t = Instant::now();
-            assert_eq!(read_children(&big, false, false).len(), 20_200);
+            assert_eq!(read_children(&big, false, false).0.len(), 20_200);
             before.push(ms(t));
             p.set_expanded(&big, false);
             p.node_mut(&big).unwrap().children = None;
@@ -1017,6 +1082,72 @@ mod tests {
         let n = names(&p);
         let i = n.iter().position(|s| s == "link").unwrap();
         assert_eq!(n[i + 1], "  two.txt");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unreadable_folder_says_so() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tmp_tree("locked");
+        let locked = root.join("locked");
+        std::fs::create_dir(&locked).unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::read_dir(&locked).is_ok() {
+            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let _ = std::fs::remove_dir_all(&root);
+            return;
+        }
+        let mut p = ProjectPanel::new(root.clone(), false, false);
+        p.expand_paths(std::slice::from_ref(&locked));
+        p.refresh();
+        let err = p.unreadable.get(&locked).expect("unreadable recorded");
+        assert!(err.contains("Permission denied"), "{err}");
+        let theme = Theme::default();
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 10)).unwrap();
+        let buf = term.draw(|f| p.render(f, Rect::new(0, 0, 60, 10), true, &theme)).unwrap().buffer.clone();
+        let y = 1 + p.rows.iter().position(|r| r.path == locked).unwrap() as u16;
+        let line: String = (1..59).map(|x| buf[(x, y)].symbol()).collect();
+        assert!(line.contains("(cannot read: "), "{line}");
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+        p.refresh();
+        assert!(p.unreadable.is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn renaming_an_expanded_folder_keeps_it_open() {
+        let root = tmp_tree("rename-open");
+        let mut p = ProjectPanel::new(root.clone(), false, false);
+        p.expand_paths(&[root.join("a/deep")]);
+        p.refresh();
+        std::fs::rename(root.join("a"), root.join("r")).unwrap();
+        assert!(p.follow_rename(&root.join("a"), &root.join("r")));
+        p.refresh();
+        assert_eq!(p.expanded_dirs(), [root.join("r"), root.join("r/deep")]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn copy_paths_refuse_non_utf8_names() {
+        use std::os::unix::ffi::OsStrExt;
+        let root = tmp_tree("copy-bad");
+        let bad = root.join(std::ffi::OsStr::from_bytes(b"bad\xff.txt"));
+        std::fs::write(&bad, "").unwrap();
+        let mut p = ProjectPanel::new(root.clone(), false, false);
+        p.refresh();
+        assert!(p.select_path(&bad));
+        for a in [TreeAction::CopyPath, TreeAction::CopyRelPath] {
+            let effects = crate::ctx::with_cx(|cx| {
+                p.handle_action(&a, cx);
+            });
+            assert!(!effects.iter().any(|e| matches!(e, Effect::Clipboard(_))), "{a:?}");
+            assert!(
+                effects.iter().any(|e| matches!(e, Effect::Notify(Level::Warn, m) if m == "Cannot copy the path: it is not valid UTF-8")),
+                "{a:?}: {effects:?}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -1173,7 +1304,7 @@ mod tests {
         assert!(p.finish_refresh(second.seq, second.run()).is_none());
         assert_eq!(names(&p), ["a", "b", "  new.txt", "  two.txt", "c", "z.txt"]);
         // An older listing arriving late (its request was presumed lost) is ignored.
-        assert!(!p.merge_refresh(first.seq, HashMap::new()));
+        assert!(!p.merge_refresh(first.seq, DirListing::default()));
         assert_eq!(names(&p), ["a", "b", "  new.txt", "  two.txt", "c", "z.txt"]);
         // A listing without `c` (requested before it was expanded) leaves it.
         let req = p.begin_refresh().unwrap();
