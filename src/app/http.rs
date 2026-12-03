@@ -396,7 +396,11 @@ mod tests {
         assert_eq!(infos(&app).last().map(String::as_str), Some("Unknown variable {{nope}}"));
         std::fs::write(root.join("http-client.env.json"), "{bad").unwrap();
         send(&mut app);
-        assert!(infos(&app).last().unwrap().starts_with("http-client.env.json: "), "{:?}", infos(&app));
+        assert!(
+            infos(&app).last().unwrap().starts_with(&format!("{}: ", root.join("http-client.env.json").display())),
+            "{:?}",
+            infos(&app)
+        );
         std::fs::remove_file(root.join("http-client.env.json")).unwrap();
         load(&mut app, "c.http", "POST http://example.invalid/\n\nbody\n");
         goto_line(&mut app, 0);

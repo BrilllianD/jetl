@@ -150,16 +150,25 @@ fn parse_block(lines: &[&str], range: std::ops::Range<usize>) -> Option<HttpRequ
         }
         i += 1;
     }
+    // A line is a handler line (`> {% ... %}`, `> path`, `<> path`) or body. Handlers belong
+    // after the body, so only those after the last body line are dropped.
     let mut body: Vec<&str> = Vec::new();
+    let mut keep = 0;
     let mut in_script = false;
     for line in &lines[(i + 1).min(range.end)..range.end] {
         let t = line.trim_start();
-        if in_script || t.starts_with("> {%") {
+        let handler = if in_script || t.starts_with("> {%") {
             in_script = !line.trim_end().ends_with("%}");
-        } else if !(t.starts_with("> ") || t.starts_with("<> ")) {
-            body.push(line);
+            true
+        } else {
+            t.starts_with("> ") || t.starts_with("<> ")
+        };
+        body.push(line);
+        if !handler && !line.trim().is_empty() {
+            keep = body.len();
         }
     }
+    body.truncate(keep);
     while body.first().is_some_and(|l| l.trim().is_empty()) {
         body.remove(0);
     }
@@ -197,10 +206,10 @@ pub fn load_env(dirs: &[&Path]) -> Result<BTreeMap<String, String>, String> {
     let Some(file) = dirs.iter().map(|d| d.join("http-client.env.json")).find(|f| f.is_file()) else {
         return Ok(BTreeMap::new());
     };
-    let text = std::fs::read_to_string(&file).map_err(|e| format!("http-client.env.json: {e}"))?;
-    let root: Value = serde_json::from_str(&text).map_err(|e| format!("http-client.env.json: {e}"))?;
+    let text = std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let root: Value = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", file.display()))?;
     let Value::Object(root) = root else {
-        return Err("http-client.env.json: not a JSON object".into());
+        return Err(format!("{}: not a JSON object", file.display()));
     };
     let mut vars = BTreeMap::new();
     match root.get("dev") {
@@ -214,7 +223,7 @@ pub fn load_env(dirs: &[&Path]) -> Result<BTreeMap<String, String>, String> {
                 };
             }
         }
-        Some(_) => return Err("http-client.env.json: \"dev\" is not an object".into()),
+        Some(_) => return Err(format!("{}: \"dev\" is not an object", file.display())),
     }
     Ok(vars)
 }
@@ -384,6 +393,13 @@ mod tests {
     }
 
     #[test]
+    fn body_lines_like_handlers_kept_inside_body() {
+        let text = "POST http://x\n\n> quoted\nplain\n<> not a ref\nend\n> ./handler.js\n<> ./prev.json\n";
+        let got = parse(text);
+        assert_eq!(got[0].body.as_deref(), Some("> quoted\nplain\n<> not a ref\nend"));
+    }
+
+    #[test]
     fn comments_skipped_before_request_and_in_headers() {
         let text = "# note\n// note\nGET http://x\n# c\nA: 1\n// c\nB: 2\n";
         let got = parse(text);
@@ -458,9 +474,9 @@ mod tests {
         let f = d.join("http-client.env.json");
         std::fs::write(&f, "{\"dev\": ").unwrap();
         let err = load_env(&[d.as_path()]).unwrap_err();
-        assert!(err.starts_with("http-client.env.json: "), "{err}");
+        assert!(err.starts_with(&format!("{}: ", f.display())), "{err}");
         std::fs::write(&f, "[1]").unwrap();
-        assert_eq!(load_env(&[d.as_path()]), Err("http-client.env.json: not a JSON object".to_string()));
+        assert_eq!(load_env(&[d.as_path()]), Err(format!("{}: not a JSON object", f.display())));
         std::fs::write(&f, r#"{"prod": {"a": "b"}}"#).unwrap();
         assert_eq!(load_env(&[d.as_path()]), Ok(BTreeMap::new()));
         std::fs::remove_dir_all(&d).unwrap();
@@ -538,8 +554,9 @@ mod tests {
     #[test]
     fn env_dev_not_an_object_is_error() {
         let d = tmp("dev-array");
-        std::fs::write(d.join("http-client.env.json"), r#"{"dev": [1]}"#).unwrap();
-        assert_eq!(load_env(&[d.as_path()]), Err("http-client.env.json: \"dev\" is not an object".to_string()));
+        let f = d.join("http-client.env.json");
+        std::fs::write(&f, r#"{"dev": [1]}"#).unwrap();
+        assert_eq!(load_env(&[d.as_path()]), Err(format!("{}: \"dev\" is not an object", f.display())));
         std::fs::remove_dir_all(&d).unwrap();
     }
 
