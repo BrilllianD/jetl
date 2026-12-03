@@ -13,6 +13,9 @@ use crate::util::fs::expand_tilde;
 
 use super::{default_path, free_branches};
 
+/// git's complaint when `worktree remove` meets a locked worktree (with or without a lock reason).
+pub(crate) const LOCKED_MARKER: &str = "cannot remove a locked working tree";
+
 /// git's complaint when `worktree remove` needs `--force`.
 pub(crate) const DIRTY_MARKER: &str = "contains modified or untracked files";
 
@@ -137,6 +140,10 @@ impl App {
                 self.dialog =
                     Some(Dialog::confirm(DialogId::WorktreeSwitchAfterCreate(path.clone()), "Worktree created", &msg, &["Switch", "Stay"]));
             }
+            GitOp::WorktreeRemove { path, .. } if !ok && output.contains(LOCKED_MARKER) => {
+                let p = path.display();
+                self.notify(Level::Warn, format!("Worktree {p} is locked; unlock it with git worktree unlock {p}, then remove it again"));
+            }
             GitOp::WorktreeRemove { path, force: false } if !ok && output.contains(DIRTY_MARKER) => {
                 let msg = format!("{} contains modified or untracked files.\nForce removal? Those changes will be lost.", path.display());
                 self.dialog = Some(Dialog::confirm(
@@ -186,6 +193,22 @@ mod tests {
         let pc = d.paths.as_ref().expect("completion on");
         assert!(pc.folders_only);
         assert_eq!(pc.base, root);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn a_locked_worktree_says_how_to_remove_it() {
+        use crate::event::Level;
+        use crate::git::GitOp;
+        let (mut app, dir) = test_app("worktree-locked");
+        let out = "fatal: cannot remove a locked working tree, lock reason: backup\nuse 'remove -f -f' to override or unlock first";
+        for force in [false, true] {
+            let op = GitOp::WorktreeRemove { path: "/w/x".into(), force };
+            assert!(app.worktree_op_done(&op, false, out));
+            let n = app.notifications.last().unwrap();
+            assert_eq!(n.level, Level::Warn);
+            assert_eq!(n.text, "Worktree /w/x is locked; unlock it with git worktree unlock /w/x, then remove it again");
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 }

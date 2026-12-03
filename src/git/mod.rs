@@ -937,10 +937,15 @@ impl GitService {
         let root = self.root.clone();
         let work = async move {
             match rebase::prepare(&root, &plan).await {
-                Ok(args) => match cli::git(&root, &args).await {
-                    Ok(o) => (o.ok, o.combined()),
-                    Err(e) => (false, format!("{e:#}")),
-                },
+                Ok(p) => {
+                    let out = match cli::git(&root, &p.args).await {
+                        Ok(o) => (o.ok, o.combined()),
+                        Err(e) => (false, format!("{e:#}")),
+                    };
+                    let (root2, files) = (root.clone(), p.files);
+                    let _ = tokio::task::spawn_blocking(move || rebase::cleanup(&root2, &files)).await;
+                    out
+                }
                 Err(e) => (false, e),
             }
         };

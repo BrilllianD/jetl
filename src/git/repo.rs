@@ -307,19 +307,34 @@ fn needs_smudge(repo: &Repository, rel: &str) -> bool {
         || repo.config().and_then(|c| c.get_bool("core.autocrlf")).unwrap_or(false)
 }
 
+/// The bytes of a work file. A missing file or a directory (an untracked
+/// folder entry) is empty; any other failure is an error, so an unreadable
+/// file never shows as deleted.
+fn read_work(wd: &Path, rel: &str) -> Result<Vec<u8>> {
+    let path = wd.join(rel);
+    if path.is_dir() {
+        return Ok(Vec::new());
+    }
+    match std::fs::read(&path) {
+        Ok(bytes) => Ok(bytes),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(anyhow!("Cannot read {rel}: {e}")),
+    }
+}
+
 /// Old and new contents for a working tree change; `old` is the path
 /// before a rename, read on the old side. The Unstaged new side is the raw
 /// file; the diff view loads it through `git::unstaged_texts` (D10).
 pub fn change_texts(root: &Path, section: Section, rel: &str, old: Option<&str>) -> Result<(Vec<u8>, Vec<u8>)> {
     let (repo, wd) = open(root)?;
-    let workfile = || std::fs::read(wd.join(rel)).unwrap_or_default();
+    let workfile = || read_work(&wd, rel);
     let old_rel = old.unwrap_or(rel);
     Ok(match section {
         Section::Staged => {
             (read_blob(&repo, BlobWhich::Head, old_rel).unwrap_or_default(), read_blob(&repo, BlobWhich::Index, rel).unwrap_or_default())
         }
-        Section::Unstaged => (read_blob(&repo, BlobWhich::Index, old_rel).unwrap_or_default(), workfile()),
-        Section::Untracked => (Vec::new(), workfile()),
+        Section::Unstaged => (read_blob(&repo, BlobWhich::Index, old_rel).unwrap_or_default(), workfile()?),
+        Section::Untracked => (Vec::new(), workfile()?),
     })
 }
 
@@ -566,7 +581,7 @@ pub fn conflict_sides(root: &Path, abs: &Path) -> Result<ConflictSides> {
         };
     }
     if sides.special.is_none() {
-        sides.work = std::fs::read(wd.join(&rel)).unwrap_or_default();
+        sides.work = read_work(&wd, &rel)?;
     }
     (sides.ours_label, sides.theirs_label) = conflict_labels(&repo, &rel, their_id, &sides.work);
     Ok(sides)
@@ -1388,6 +1403,36 @@ pub(crate) mod tests {
         git_cli(&r.dir, &["stash", "drop", "-q"], true);
         let s = conflict_sides(&r.dir, &r.dir.join("a.txt")).unwrap();
         assert_eq!(s.theirs_label, "stash");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_work_file_is_an_error_not_a_deletion() {
+        use std::os::unix::fs::PermissionsExt;
+        let chmod = |p: &Path, mode| std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode)).unwrap();
+        let r = TempRepo::new("unreadable-untracked");
+        r.write("a.txt", "a\n");
+        stage_all(&r.dir).unwrap();
+        commit(&r.dir, "init").unwrap();
+        r.write("u.txt", "text\n");
+        let u = r.dir.join("u.txt");
+        chmod(&u, 0o000);
+        if std::fs::read(&u).is_ok() {
+            chmod(&u, 0o644);
+            return;
+        }
+        let err = change_texts(&r.dir, Section::Untracked, "u.txt", None);
+        let missing = change_texts(&r.dir, Section::Untracked, "gone.txt", None);
+        chmod(&u, 0o644);
+        assert!(err.is_err());
+        assert_eq!(missing.unwrap(), (vec![], vec![]));
+
+        let c = conflicted_merge("unreadable-conflict");
+        let a = c.dir.join("a.txt");
+        chmod(&a, 0o000);
+        let sides = conflict_sides(&c.dir, &a);
+        chmod(&a, 0o644);
+        assert!(sides.is_err());
     }
 
     #[test]

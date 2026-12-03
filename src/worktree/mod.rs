@@ -212,4 +212,23 @@ mod tests {
         assert!(!path.exists());
         assert_eq!(list(r.dir.clone()).await.len(), 1);
     }
+
+    #[tokio::test]
+    async fn removing_a_locked_worktree_names_the_lock() {
+        use crate::git::{cli, repo};
+        let r = repo::tests::TempRepo::new("worktree-locked");
+        r.write("a.txt", "one\n");
+        repo::stage_all(&r.dir).unwrap();
+        repo::commit(&r.dir, "init").unwrap();
+        let path = default_path("{parent}/{repo}.{branch}", &r.dir, "locked/x");
+        let _ = std::fs::remove_dir_all(&path);
+        let p = path.to_string_lossy().into_owned();
+        cli::git_ok(&r.dir, &cli::args(&["worktree", "add", "-b", "locked/x", &p])).await.unwrap();
+        cli::git_ok(&r.dir, &cli::args(&["worktree", "lock", "--reason", "backup", &p])).await.unwrap();
+        let out = cli::git(&r.dir, &cli::args(&["worktree", "remove", "--force", &p])).await.unwrap();
+        assert!(!out.ok && out.stderr.contains(flow::LOCKED_MARKER), "{}", out.stderr);
+        cli::git_ok(&r.dir, &cli::args(&["worktree", "unlock", &p])).await.unwrap();
+        cli::git_ok(&r.dir, &cli::args(&["worktree", "remove", "--force", &p])).await.unwrap();
+        assert!(!path.exists());
+    }
 }

@@ -170,24 +170,56 @@ pub fn rebase_args(plan: &RebasePlan, todo: &Path) -> Vec<String> {
     v
 }
 
+/// The git arguments of a run and the files written for it.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Prepared {
+    pub args: Vec<String>,
+    /// The todo first, then the message files.
+    pub files: Vec<PathBuf>,
+}
+
+/// Remove a finished run's files: the todo always, the message files unless a
+/// rebase is still in progress (`--continue` runs their `exec` lines). Blocking.
+pub fn cleanup(root: &Path, files: &[PathBuf]) {
+    let Some(todo) = files.first() else { return };
+    let _ = std::fs::remove_file(todo).map_err(|e| tracing::debug!("rebase cleanup {}: {e}", todo.display()));
+    let stopped = super::repo::open(root).map(|(r, _)| r.state() != git2::RepositoryState::Clean).unwrap_or(true);
+    if !stopped {
+        for f in &files[1..] {
+            let _ = std::fs::remove_file(f).map_err(|e| tracing::debug!("rebase cleanup {}: {e}", f.display()));
+        }
+    }
+    if let Some(dir) = todo.parent() {
+        let _ = std::fs::remove_dir(dir);
+    }
+}
+
 /// Check the plan and HEAD, write the todo and message files, and return the git arguments.
-pub async fn prepare(root: &Path, plan: &RebasePlan) -> Result<Vec<String>, String> {
+pub async fn prepare(root: &Path, plan: &RebasePlan) -> Result<Prepared, String> {
     check_plan(&plan.entries)?;
     let head = cli::git_ok(root, &cli::args(&["rev-parse", "HEAD"])).await.map_err(|e| format!("{e:#}"))?;
     if head.stdout_text().trim() != plan.head {
         return Err(HEAD_MOVED.into());
     }
+    // A run finishing in this process may remove the directory (see `cleanup`) between its creation and the writes: try twice.
+    write_files(plan).or_else(|_| write_files(plan))
+}
+
+fn write_files(plan: &RebasePlan) -> Result<Prepared, String> {
     let dir = work_dir()?;
     let n = RUN.fetch_add(1, Ordering::SeqCst);
     let write = |path: &Path, text: &str| std::fs::write(path, text).map_err(|e| format!("{}: {e}", path.display()));
+    let todo = dir.join(format!("{n}-todo"));
+    let mut files = vec![todo.clone()];
     for (i, e) in plan.entries.iter().enumerate() {
         if let (TodoAction::Reword, Some(m)) = (e.action, &e.new_message) {
-            write(&dir.join(format!("{n}-msg-{i}")), m)?;
+            let file = dir.join(format!("{n}-msg-{i}"));
+            write(&file, m)?;
+            files.push(file);
         }
     }
-    let todo = dir.join(format!("{n}-todo"));
     write(&todo, &todo_text(&plan.entries, |i| dir.join(format!("{n}-msg-{i}"))))?;
-    Ok(rebase_args(plan, &todo))
+    Ok(Prepared { args: rebase_args(plan, &todo), files })
 }
 
 /// The private directory of the todo and message files. Its name is
@@ -393,7 +425,7 @@ mod tests {
         let mut plan = load_plan(&r.dir, &shas[1]).await.unwrap();
         plan.entries[1].action = TodoAction::Reword;
         plan.entries[1].new_message = Some("New\n\nbody".into());
-        let args = prepare(&r.dir, &plan).await.unwrap();
+        let args = prepare(&r.dir, &plan).await.unwrap().args;
         assert_eq!(args[args.len() - 3..], ["rebase", "-i", shas[0].as_str()]);
         let todo = todo_path(&args);
         let text = std::fs::read_to_string(&todo).unwrap();
@@ -406,6 +438,23 @@ mod tests {
             let mode = std::fs::metadata(todo.parent().unwrap()).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o700);
         }
+    }
+
+    #[tokio::test]
+    async fn cleanup_keeps_the_messages_of_a_stopped_rebase() {
+        let (r, shas) = four("rb-cleanup");
+        let mut plan = load_plan(&r.dir, &shas[1]).await.unwrap();
+        plan.entries[1].action = TodoAction::Reword;
+        plan.entries[1].new_message = Some("New".into());
+        let p = prepare(&r.dir, &plan).await.unwrap();
+        assert_eq!(p.files.len(), 2);
+        r.write(".git/rebase-merge/interactive", "");
+        cleanup(&r.dir, &p.files);
+        assert!(!p.files[0].exists());
+        assert!(p.files[1].exists());
+        std::fs::remove_dir_all(r.dir.join(".git/rebase-merge")).unwrap();
+        cleanup(&r.dir, &p.files);
+        assert!(!p.files[1].exists());
     }
 
     #[tokio::test]
@@ -422,7 +471,7 @@ mod tests {
         plan.entries[2].action = Reword;
         plan.entries[2].new_message = Some("Two again\n\n#7 stays\n".into());
         plan.entries[3].action = Drop;
-        let args = prepare(&r.dir, &plan).await.unwrap();
+        let args = prepare(&r.dir, &plan).await.unwrap().args;
         let mut cmd = tokio::process::Command::from(cli::test_git());
         cmd.env("GIT_SEQUENCE_EDITOR", "sed -i s/^pick/drop/");
         cli::prepare_command(&mut cmd, &r.dir, &args, false);
