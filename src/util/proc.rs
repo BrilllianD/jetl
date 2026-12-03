@@ -37,7 +37,8 @@ where
     let _ = extra;
 }
 
-/// SIGKILL to the process group `pid` leads (0 is no process).
+/// Send SIGKILL to the process group that `pid` leads. A `pid` of 0, or one that does not fit `pid_t`, is no
+/// process: nothing is sent. Does nothing off unix.
 pub fn kill_group(pid: u32) {
     #[cfg(unix)]
     if let Ok(pid) = libc::pid_t::try_from(pid)

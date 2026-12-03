@@ -63,26 +63,26 @@ Effort: S = hours to a day, M = 1-3 days, L = about a week, XL = multiple weeks.
 
 | Feature | Effort | Notes |
 |---|---|---|
-| Bracket matching highlight + jump (Ctrl+Shift+M) | S | Walk `Syntax::tree()` node at caret; char scan fallback without a grammar |
-| Auto-close brackets/quotes, skip-over on closing char, delete pair on Backspace | S | Pure `Buffer` transaction, config `editor.auto_close` |
-| Language-aware indent on Enter (after `{`, `:`, `(`; dedent on `}`) | M | tree-sitter node kinds per `LanguageDef`; copy-indent stays as fallback |
-| Tab / Shift+Tab indent and dedent a multi-line selection | S | Today Tab replaces the selection |
+| Bracket matching highlight + jump (Ctrl+Shift+M) | S | Done. Walk `Syntax::tree()` node at caret; char scan fallback without a grammar |
+| Auto-close brackets/quotes, skip-over on closing char, delete pair on Backspace | S | Done. Pure `Buffer` transaction, config `editor.auto_close` |
+| Language-aware indent on Enter (after `{`, `:`, `(`; dedent on `}`) | M | Done. tree-sitter node kinds per `LanguageDef`; copy-indent stays as fallback |
+| Tab / Shift+Tab indent and dedent a multi-line selection | S | Done. |
 | Move line/selection up/down, join lines, toggle case, delete word forward | S | One transaction each; Sort Lines, Reverse Lines, To Upper/Lower Case (Edit menu, unbound) done |
-| Expand/shrink selection by syntax node (Ctrl+Alt+W / Ctrl+Alt+Shift+W) | S | tree-sitter node ancestors; Ctrl+W is close tab here |
-| Highlight other occurrences of the word under the caret | S | Reuse `search.rs` matcher on the visible range only |
+| Expand/shrink selection by syntax node (Ctrl+Alt+W / Ctrl+Alt+Shift+W) | S | Done. tree-sitter node ancestors; Ctrl+W is close tab here |
+| Highlight other occurrences of the word under the caret | S | Done. Reuse `search.rs` matcher on the visible range only |
 | Indent guides | S-M | Done: │ at indent stops in leading whitespace (editor/view.rs render callback), continued through blank lines (min of the neighbours' indent, 100-line scan), theme style indent_guide, editor.indent_guides (Live) |
-| Block comment toggle (Ctrl+Shift+/) | S | `block_comment` on `LanguageDef` |
-| Strip trailing whitespace and ensure final newline on save | S | In `save()`, as an undoable transaction |
-| Hard tabs, indent auto-detection, `.editorconfig` | M | Per-buffer indent settings |
+| Block comment toggle (Ctrl+Shift+/) | S | Done. `block_comment` on `LanguageDef` |
+| Strip trailing whitespace and ensure final newline on save | S | Done. In `save()`, as an undoable transaction |
+| Hard tabs, indent auto-detection, `.editorconfig` | M | Done. Per-buffer indent settings |
 | Word wrap | M | Done: `editor/wrap.rs` on the shared `layout_line()` walk, segments in `Rows`; extra continuation indent done (`editor.soft_wrap_extra_indent`); per-file toggle persists in the session (`SessionView::wrap`) |
 | Column (block) selection | M | Done: `view::block_selections`, `DragMode::Column`; wrap must go through `Buffer::blocks_supported` |
 | Multiple carets | L | Done: `Selections`, `Buffer::edit_carets` |
 | Code folding by tree-sitter node | M | Done: `editor/fold.rs` (`Folds` per view), visible rows through `editor/rows.rs`; wrap extends `Rows` with segments |
-| Back/forward caret navigation, bookmarks | S-M | Position ring in `Editor`; bookmarks persisted in session |
+| Back/forward caret navigation, bookmarks | S-M | Done. Position ring in `Editor`; bookmarks persisted in session |
 | Numbered bookmarks (Ctrl+F11, Ctrl+0..9) | S | Done: `editor/bookmarks.rs`, a digit per `Buffer::bookmarks` entry, unique per session; closed files keep theirs; legacy fallback Alt+B then the digit |
-| Line-ending conversion, BOM preservation, language override from the status bar | S | Status bar gains language/indent/encoding segments |
+| Line-ending conversion, BOM preservation, language override from the status bar | S | Done. Status bar gains language/indent/encoding segments |
 | Redo caret mismatch after delete_line/duplicate_line/toggle_comment | S | Done: fixed in yman 54 |
-| Autosave on focus loss / idle | S | `editor.autosave = "off" \| "focus" \| "idle"` |
+| Autosave on focus loss / idle | S | Done. `editor.autosave = "off" \| "focus" \| "idle"` |
 | Live templates (snippets) | M | Done: `config/snippets.rs` (built-ins in `assets/snippets/`, user `snippets/<language>.toml` and `all.toml`), completion rows after the server's, Tab after an exact prefix (`editor.snippet_prefix`), not in strings or comments, through the LSP snippet path; hot reload of the folder, `editor.snippets` (Live), Settings row with the folder, snippet variables (`TM_*`, `CURRENT_*`, `UUID`, ...); Surround With (Ctrl+Alt+T) |
 
 ### B. Languages
@@ -99,14 +99,14 @@ All of section C shipped in Phase 7.
 
 | Feature | Effort | Notes |
 |---|---|---|
-| Find in files (Ctrl+Shift+F), replace in files | M | `grep-searcher` + `grep-regex` over the `ignore` walk; new bottom tool window |
-| Symbol search and Structure tool window | M | Grammar crates ship `TAGS_QUERY` |
-| Filesystem watcher: auto-refresh tree and git, external edit reload, save conflict check | M | `notify` 9 + `notify-debouncer-full`; replaces focus-gain polling |
-| File tree operations: new/rename/delete/copy path/filter/hidden toggle | M | Dialogs exist |
-| Right-click context menus | M | New overlay widget reusing `ListState` |
-| `jetl file.rs:12`, open a file and root at its repository | S | `main.rs` argument parsing |
-| Recent projects palette | S | Reuse `switch_root` |
-| Persist layout in session | S | `Session` fields with `#[serde(default)]` |
+| Find in files (Ctrl+Shift+F), replace in files | M | Done (Phase 7). `grep-searcher` + `grep-regex` over the `ignore` walk; new bottom tool window |
+| Symbol search and Structure tool window | M | Done (Phase 7). Grammar crates ship `TAGS_QUERY` |
+| Filesystem watcher: auto-refresh tree and git, external edit reload, save conflict check | M | Done (Phase 7). `notify` 9 + `notify-debouncer-full`; replaces focus-gain polling |
+| File tree operations: new/rename/delete/copy path/filter/hidden toggle | M | Done (Phase 7). |
+| Right-click context menus | M | Done (Phase 7). New overlay widget reusing `ListState` |
+| `jetl file.rs:12`, open a file and root at its repository | S | Done (Phase 7). `main.rs` argument parsing |
+| Recent projects palette | S | Done (Phase 7). Reuse `switch_root` |
+| Persist layout in session | S | Done (Phase 7). `Session` fields with `#[serde(default)]` |
 
 ### D. Git depth
 
@@ -114,14 +114,14 @@ All of section D shipped in Phase 8; the conflict resolver came after split pane
 
 | Feature | Effort | Notes |
 |---|---|---|
-| Discard changes for a file / selection | S | git2 `checkout_head` with path |
-| Amend and commit message history | S | git2 amend |
-| Hunk stage/unstage, gutter revert, next/prev change | M | Patch from `DiffDoc` rows through `git apply --cached`; single lines too (`lines_patch`, run 13) |
-| Intra-line diff, syntax in diff, layout toggle, collapse unchanged | M | Second imara-diff pass on chars |
-| Stash list/push/pop/apply/drop | M | git2 stash API |
-| Blame gutter | M | git2 blame in `spawn_blocking` |
-| Log filters, file history, commit actions | M | Extend `cli::log`; actions through `GitOp` |
-| Branch delete/rename/remote/merge/rebase, tags | M | CLI for merge/rebase |
+| Discard changes for a file / selection | S | Done (Phase 8). git2 `checkout_head` with path |
+| Amend and commit message history | S | Done (Phase 8). git2 amend |
+| Hunk stage/unstage, gutter revert, next/prev change | M | Done (Phase 8). Patch from `DiffDoc` rows through `git apply --cached`; single lines too (`lines_patch`, run 13) |
+| Intra-line diff, syntax in diff, layout toggle, collapse unchanged | M | Done (Phase 8). Second imara-diff pass on chars |
+| Stash list/push/pop/apply/drop | M | Done (Phase 8). git2 stash API |
+| Blame gutter | M | Done (Phase 8). git2 blame in `spawn_blocking` |
+| Log filters, file history, commit actions | M | Done (Phase 8). Extend `cli::log`; actions through `GitOp` |
+| Branch delete/rename/remote/merge/rebase, tags | M | Done (Phase 8). CLI for merge/rebase |
 | Conflict resolver (3-pane merge) | L | Done: a temporary layout of split panes over scratch buffers (`editor/merge.rs`) |
 | Operation in progress (header, status bar, refused actions) | S-M | `repo.state()` in `StatusSnapshot`; done (yman 247) |
 | Continue / Skip / Abort a rebase, merge, cherry-pick or revert | M | git CLI with GIT_EDITOR=true; done (yman 248) |
@@ -135,17 +135,17 @@ All of section E shipped in Phase 9 except split editor panes, which shipped in 
 
 | Feature | Effort | Notes |
 |---|---|---|
-| Built-in terminal tool window | L | `portable-pty` + `vt100` (or `tui-term`) |
-| Run/task window with problem matchers | M | tokio process + line parser |
+| Built-in terminal tool window | L | Done (Phase 9). `portable-pty` + `vt100` |
+| Run/task window with problem matchers | M | Done (Phase 9). tokio process + line parser |
 | Run configurations | M | Done: [[run.configs]] / .jetl/run.toml with args, cwd, env, matcher; toolbar picker, Shift+F10 runs the selected one (kept in the session), Edit Configurations window writing .jetl/run.toml through toml_edit |
 | Test runner tree | M | Done: tests matcher for libtest, pytest -v, flat TAP (vitest) and jest --verbose, Tests view with counts, failed tests expanded and linked, Rerun Failed per runner, Ctrl+Shift+F10 runs the test at the caret (Rust, Python, JS/TS) |
-| Format on save via external formatter | S-M | `[format]` config per language |
+| Format on save via external formatter | S-M | Done (Phase 9). `[format]` config per language |
 | Split editor panes | L | Done (Phase 11): tab groups with independent views over shared buffers |
-| Zen / maximize editor | S | |
-| Event Log tool window | S | `App.notifications` already holds 200 entries |
-| Tab reorder, pin, limit | S | |
-| Keyboard resize of tool windows | S | `LayoutState` setters exist |
-| Wayland clipboard paste fallback | S | `wl-paste` / `xclip` |
+| Zen / maximize editor | S | Done (Phase 9) |
+| Event Log tool window | S | Done (Phase 9). Keeps the last 200 entries of `App.notifications` |
+| Tab reorder, pin, limit | S | Done (Phase 9) |
+| Keyboard resize of tool windows | S | Done (Phase 9) |
+| Wayland clipboard paste fallback | S | Done (Phase 9). `wl-paste` / `xclip` / `xsel` |
 
 ### F. Language intelligence (LSP)
 

@@ -60,7 +60,7 @@ pub struct Conn {
 }
 
 /// Start `argv` in `cwd` as a server: a new session (no controlling
-/// terminal; [`kill_group`] stops it with everything it started), stdin and
+/// terminal; [`kill_group`](crate::util::proc::kill_group) stops it with everything it started), stdin and
 /// stdout for the protocol, stderr to the log.
 pub fn spawn_process(name: &str, argv: &[String], cwd: &Path) -> std::io::Result<Conn> {
     spawn_server(name, argv, cwd, false)

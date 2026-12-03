@@ -23,7 +23,7 @@ pub enum PanelId {
     Debug,
 }
 
-/// Saved in sessions: new variants go last.
+/// Stored in sessions and saved layouts by variant name: never rename one (an older file loses it); the order does not matter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ToolWindowId {
     Project,
@@ -42,7 +42,8 @@ pub enum ToolWindowId {
     Debug,
 }
 
-/// Saved in sessions: new variants go last.
+/// Stored in sessions and saved layouts by variant name: never rename one (an older file loses the pair that names it;
+/// `known_sides` skips it); the order does not matter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Side {
     Left,

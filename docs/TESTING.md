@@ -238,6 +238,12 @@ Behavior that needs a real terminal (rendering, mouse, focus, timing) is
 checked by running jetl inside a detached tmux session and reading the
 screen back. Do not close a task on "it compiles".
 
+Some scenarios below name "Captures", a "Last run" or the "script of the last
+run" under `~/.claude/plans/` or `/tmp/`. Those paths are local evidence of
+past runs and are not in the repository; the written steps are the
+reproducible spec. `/tmp/tm<N>.sh` (for example `/tmp/tm24.sh`) is the
+one-line `tmux -L <socket>` wrapper shown below, with its own socket.
+
 If `tmux` is shadowed by a shell alias or plugin, call the binary through a
 wrapper with its own server socket:
 
@@ -2938,7 +2944,7 @@ on lines 5 to 8 that shadows `sum` with `int sum = 7;` and has `printf("%d\n", s
 then `main` on lines 11 to 18 with `struct point p`, `int arr[3]`, `char *name = "hello"` and `int total = add(p.x, p.y);`
 on line 15), `q.cpp` (`struct Acc` with `int total` and `Point origin{3, 4}`; `Acc::add(int n)` on lines 6 to 11, its `return` on line 10 reading `before + p.x + origin.y + this->total`; `main` on lines 13 to 20 with `Acc acc;`, `Acc *pa = &acc;`, `acc.add(1);` on 16 and `pa->add(2);` on 17; built `g++ -g -O0 -o q q.cpp`), and
 `r.rs` (`add(a, b)` with `sum`, a `Vec`, a `String` and a `Point`; `rustc -g`). The script of the last run is
-`/tmp/s8-live/scn.sh`; captures are in `~/.claude/plans/backlog-run-27-S8-evidence/457/`.
+`/tmp/s8-live/scn.sh` (not in the repository; the fixture is the one described above); captures are in `~/.claude/plans/backlog-run-27-S8-evidence/457/`.
 
 1. `p`, breakpoint on line 7, Shift+F9, the debug window shown: line 3 ends `a = 1, b = 2`, line 4 `a = 1, b = 2`, line 7
    (the frame line) `sum = 7`; line 6 and line 5 show nothing (`sum` is shadowed, so it shows on the frame line only).
@@ -3618,7 +3624,7 @@ press 0 42 2; release 0 42 2
 # private socket via /tmp/tm25.sh, config.toml with [lsp] enabled = false). Log rows top down: top (main, origin/main),
 # long name, no branch, clash remote (origin/clash; local clash is at init), two locals (left, right), only remote
 # (origin/remote-only), one local (solo, origin/solo, upstream/solo), init (tag: v0.1.0, clash)
-sh /tmp/jt25-s1/make-repo.sh
+sh /tmp/jt25-s1/make-repo.sh   # not in the repository: the fixture is the one the comments above describe
 # the menu below is: S-F10, Down Down Down, Enter (Checkout Revision); after a step that switched branch, reset from
 # outside with `git -C $T switch -q main` and F5
 # top, the menu: toast "Already on main", no second menu

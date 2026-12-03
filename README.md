@@ -2,7 +2,7 @@
 
 jetl is a terminal IDE written in Rust with ratatui and crossterm. It brings the JetBrains way of
 working to the terminal: a Project tree on the left, a tabbed editor with tree-sitter syntax
-highlighting, a Git tool window with diff, log and stash, a Worktrees panel, find in files, a
+highlighting, a Git tool window with diff, log and stash, a Worktrees tool window, find in files, a
 built-in terminal and a Run window, all driven by JetBrains-style key bindings and the mouse.
 
 ## Features
@@ -26,6 +26,11 @@ built-in terminal and a Run window, all driven by JetBrains-style key bindings a
   disk.
 - Find and replace in the file, go to line, paste from the system clipboard (`wl-paste`, `xclip`
   or `xsel`) and copy over OSC 52.
+- Split panes, multiple carets and column selection, code folding and soft wrap.
+- Live templates (snippets) and file templates, keyboard macros, scratch files.
+- Local History of files and folders, crash recovery of unsaved buffers, and hot exit that keeps
+  unsaved changes across a quit.
+- A three-pane resolver for merge conflicts.
 
 **Project and navigation**
 
@@ -40,6 +45,12 @@ built-in terminal and a Run window, all driven by JetBrains-style key bindings a
 - Sessions per project root: open and pinned tabs, carets, bookmarks, tool window layout and
   expanded tree folders.
 
+**Language servers**
+
+- LSP clients per language: diagnostics and a Problems tool window, completion, go to definition
+  and usages, hover documentation, rename, context actions, inlay hints, and a Hierarchy tool
+  window (call and type hierarchy).
+
 **Git**
 
 - Stage, unstage and discard whole files or single changes; renames shown as `R old -> new`.
@@ -53,18 +64,24 @@ built-in terminal and a Run window, all driven by JetBrains-style key bindings a
   actions: checkout, new branch, cherry-pick, revert and tags.
 - Stash tab; new branches; a branches popup to check out, merge, rebase, rename and delete
   branches.
-- Worktrees panel to create, switch, remove and prune git worktrees.
+- Worktrees tool window to create, switch, remove and prune git worktrees.
+- Shelf: shelve selected changes as a patch and unshelve them later.
 
 **Terminal and Run**
 
 - Terminal tool window: a PTY shell with vt100 emulation and scrollback.
 - Run tool window: tasks from the config file or detected from project files, with problem
   matchers whose results jump to the source on click.
+- Debug tool window over the Debug Adapter Protocol: breakpoints, stepping, Variables with
+  watched expressions, and a Console. Line coverage marks from an lcov report.
+- Tasks tool window for the project's yman tracker, and a TODO tool window.
 
 **UI and configuration**
 
 - Follows the Omarchy desktop theme live; otherwise GitHub Dark, Darcula and light themes (or your own theme file) with color overrides, rebindable keymap, and a TOML config file.
-- Zen mode, keyboard resize of tool windows, an Event Log tool window, toasts and dialogs.
+- Zen mode, keyboard resize of tool windows, saved tool window layouts, an Event Log tool window,
+  toasts and dialogs.
+- A Settings window (Ctrl+Alt+S) that edits `config.toml`.
 - Mouse support for clicks, selection and wheel scrolling.
 
 ## Install
@@ -157,16 +174,20 @@ fallbacks. The full list is in [docs/KEYMAP.md](docs/KEYMAP.md).
 
 ## Configuration
 
-jetl reads three optional files from `$XDG_CONFIG_HOME/jetl/` (usually `~/.config/jetl/`):
+jetl reads three optional files and two directories from `$XDG_CONFIG_HOME/jetl/` (usually
+`~/.config/jetl/`):
 
-- `config.toml`: editor, UI, git, worktree, files, clipboard, format, run and terminal settings.
+- `config.toml`: editor, ui, git, worktree, keymap, files, clipboard, format, run, terminal, lsp,
+  debug, local_history, index and coverage settings.
 - `keymap.toml`: key bindings merged on top of the built-in keymap.
 - `theme.toml`: color overrides on top of the theme chosen by `ui.theme`.
+- `snippets/` and `templates/`: your live templates and file templates.
 
-Changes to these files apply while jetl runs.
+Most changes apply at once while jetl runs; docs/CONFIG.md says which need a restart.
 
-The log, sessions and the recent projects list live in `$XDG_STATE_HOME/jetl/` (usually
-`~/.local/state/jetl/`). Set `RUST_LOG=jetl=debug` for verbose logging.
+The log, sessions, the recent projects list and the other state (layouts, macros, local history,
+scratch files, shelf) live in `$XDG_STATE_HOME/jetl/` (usually `~/.local/state/jetl/`);
+docs/CONFIG.md has the full list. Set `RUST_LOG=jetl=debug` for verbose logging.
 
 See [docs/CONFIG.md](docs/CONFIG.md) for every setting and [docs/KEYMAP.md](docs/KEYMAP.md) for
 the default key bindings.

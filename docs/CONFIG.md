@@ -1,15 +1,17 @@
 # Configuration
 
-jetl reads three optional files from its config directory,
-`$XDG_CONFIG_HOME/jetl/` (usually `~/.config/jetl/`):
+jetl reads three optional files and two optional directories from its config
+directory, `$XDG_CONFIG_HOME/jetl/` (usually `~/.config/jetl/`):
 
 | File | Purpose |
 |---|---|
-| `config.toml` | Editor, UI, git, worktree, keymap mode and file tree settings |
+| `config.toml` | Editor, UI, git, worktree, keymap mode, file tree, run, terminal, language server and other settings |
 | `keymap.toml` | Key bindings merged on top of the built-in keymap |
 | `theme.toml` | Color overrides on top of the theme chosen by `ui.theme` |
+| `snippets/` | Your live templates (see [Live templates](#live-templates-snippets)) |
+| `templates/` | Your file templates (see [File templates](#file-templates)) |
 
-jetl watches these files while it runs and applies a change when a file is
+jetl watches the three files while it runs and applies a change when a file is
 saved (after a 150 ms pause, like the project watcher; see
 [Reloading](#reloading)). If the watch cannot start (for example the
 system's inotify limit is reached), a warning says so once and changes apply
@@ -25,16 +27,25 @@ each other.
 
 The log is at `$XDG_STATE_HOME/jetl/jetl.log` (usually
 `~/.local/state/jetl/jetl.log`); at start, a log over 10 MiB moves to `jetl.log.1`
-(replacing the previous one). Sessions (per project root: open tabs, tool
+(replacing the previous one). The other state lives under `$XDG_STATE_HOME/jetl/`
+too: sessions (per project root: open tabs, tool
 window layout, expanded Project tree folders and its hidden/ignored toggles; the open tabs, splits and
 active tab are kept per git branch: switching branches closes the clean tabs and opens the other
 branch's saved ones, dirty tabs stay, a branch not used before keeps the current tabs)
-live in `$XDG_STATE_HOME/jetl/sessions/`; recently opened project roots (the
-Recent Projects palette, Alt+Shift+E; Shift+Delete forgets one) in `$XDG_STATE_HOME/jetl/recent_projects.json`;
+live in `sessions/`; recently opened project roots (the
+Recent Projects palette, Alt+Shift+E; Shift+Delete forgets one) in `recent_projects.json`;
 scratch files (File > New Scratch File…, shared by every project) in
-`$XDG_STATE_HOME/jetl/scratches/`, created with the first one; local history
+`scratches/`, created with the first one; local history
 snapshots (File > Local History…, Alt+Shift+H; shared by every project and jetl
-instance) in `$XDG_STATE_HOME/jetl/history/`, created with the first one.
+instance) in `history/`, created with the first one; named tool window layouts
+in `layouts.json`; named keyboard macros in `macros.json`; crash dumps of
+unsaved buffers in `recovery/`, one directory per process; the unsaved buffers
+a quit keeps (`files.hot_exit`) in `hot_exit/`, one directory per root; shelved
+changes in `shelf/`, one directory per root; and the commit message history in
+`commit_messages/`, one per repository.
+
+The symbol index cache is in `$XDG_CACHE_HOME/jetl/index/` (usually
+`~/.cache/jetl/index/`), one file per project root.
 
 ## Reloading
 
@@ -69,12 +80,14 @@ own directory, which must exist.
 
 Ctrl+Alt+S or File > Settings… opens the Settings window (in the Git window
 Ctrl+Alt+S stashes, so use the menu there). A page tree on the left
-(Appearance, Editor with General, Soft Wraps, Saving and Formatting,
-Keymap, Version Control, Files, Tools, Language Servers) and the page's rows on the right, each with its value and a tag for when a
+(Appearance; Editor with General, Soft Wraps, Saving and Formatting; Keymap with Mode;
+Version Control with Git and Worktrees; Files; Tools with Terminal, Run, Clipboard and Local History;
+Language Servers; Dependencies) and the page's rows on the right, each with its value and a tag for when a
 change applies; the selected row's help line ends with its dotted key (`Key: ui.left_width`). A row with no tag applies at once. The tags are:
 
 - `new tabs`: applies to files opened afterwards;
 - `next shell`: applies when the Terminal window starts its next shell;
+- `next debug session`: applies when the next debug session starts;
 - `restart servers`: applies after Help > Restart Language Servers;
 - `restart jetl`: needs a restart of jetl; Apply names such keys in a warning.
 
@@ -217,6 +230,7 @@ timeout_ms = 5000              # a formatter still running after this is killed
 # launch = { program = "${workspaceFolder}/demo", args = ["x"] }  # passed to the adapter's launch request
 # request = "launch"            # or "attach": launch then holds the attach arguments, e.g. { pid = 1234 }
 
+[debug]
 # inline_values = true            # while paused, show name = value after the frame's lines (Live)
 
 # Built-in debug adapters take changes here; a table with a new name adds

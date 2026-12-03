@@ -57,9 +57,10 @@ pub struct Spawned {
 }
 
 /// Start `spec`. The child leads a new session (no controlling terminal,
-/// so it cannot draw over the TUI or wait on a prompt) whose process group
-/// [`kill_group`] stops. The group is also killed when the leader is reaped by [`pump`], or when the
-/// [`Spawned`] is dropped before that.
+/// so it cannot draw over the TUI or wait on a prompt).
+/// [`kill_group`](crate::util::proc::kill_group) stops its process group.
+/// The group is also killed when [`pump`] reaps the leader,
+/// or when the [`Spawned`] is dropped before that.
 pub fn spawn(spec: &Spec) -> std::io::Result<Spawned> {
     spawn_with_input(spec, None)
 }
