@@ -1,5 +1,6 @@
 //! Text measurement helpers shared by the editor renderer and widgets.
 
+use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 /// Display width of a grapheme cluster in terminal cells.
@@ -30,13 +31,13 @@ pub fn fit(s: &str, max: usize) -> String {
     }
     let mut out = String::new();
     let mut w = 0;
-    for ch in s.chars() {
-        let cw = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
-        if w + cw + 1 > max {
+    for g in s.graphemes(true) {
+        let gw = g.width();
+        if w + gw + 1 > max {
             break;
         }
-        out.push(ch);
-        w += cw;
+        out.push_str(g);
+        w += gw;
     }
     out.push('…');
     out
@@ -115,6 +116,29 @@ pub fn quote_word(w: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fit_cuts_between_grapheme_clusters() {
+        assert_eq!(fit("🇩🇪🇫🇷🇮🇹", 4), "🇩🇪…");
+    }
+
+    #[test]
+    fn fit_measures_cells() {
+        assert_eq!(fit("abc", 3), "abc");
+        assert_eq!(fit("abcdef", 0), "");
+        assert_eq!(fit("abcdef", 4), "abc…");
+        assert_eq!(fit("中文字", 5), "中文…");
+        assert_eq!(fit("中文字", 4), "中…");
+    }
+
+    #[test]
+    fn grapheme_width_counts_cells() {
+        assert_eq!(grapheme_width("a"), 1);
+        assert_eq!(grapheme_width("中"), 2);
+        assert_eq!(grapheme_width("e\u{301}"), 1);
+        assert_eq!(grapheme_width("\u{1}"), 2);
+        assert_eq!(grapheme_width("\u{2028}"), 2);
+    }
 
     #[test]
     fn lines_inclusive_splits_like_the_rope() {

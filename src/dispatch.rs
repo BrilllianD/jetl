@@ -67,7 +67,7 @@ impl Dispatcher {
     }
 
     pub fn pending_display(&self) -> Option<String> {
-        if self.pending.is_empty() { None } else { Some(self.pending.iter().map(|c| c.display()).collect::<Vec<_>>().join(" ")) }
+        if !self.chord_open() { None } else { Some(self.pending.iter().map(|c| c.display()).collect::<Vec<_>>().join(" ")) }
     }
 
     /// Whether a chord is half typed and not timed out: its next key belongs to the keymap.
@@ -84,6 +84,11 @@ impl Dispatcher {
     /// with `"global"`. `mode` selects the vim mode table (consulted first
     /// when modal); overlays such as the palette pass `None` to skip it.
     pub fn dispatch(&mut self, key: KeyEvent, contexts: &[&str], mode: Option<Mode>, keymap: &Keymap) -> Dispatch {
+        if let Some(at) = self.pending_at
+            && at.elapsed() > self.chord_timeout
+        {
+            self.reset();
+        }
         // Double-shift detection uses modifier press events (kitty protocol).
         if let KeyCode::Modifier(m) = key.code {
             if matches!(m, ModifierKeyCode::LeftShift | ModifierKeyCode::RightShift) && key.kind == KeyEventKind::Press {
@@ -104,11 +109,6 @@ impl Dispatcher {
         // Any non-shift key cancels a pending double tap.
         self.last_shift = None;
 
-        if let Some(at) = self.pending_at
-            && at.elapsed() > self.chord_timeout
-        {
-            self.reset();
-        }
         let combo = KeyCombo::normalize(key.code, key.modifiers);
         self.lookup(combo, contexts, mode, keymap, key)
     }
@@ -248,6 +248,33 @@ mod tests {
         d.dispatch(key(KeyCode::Char('k'), KeyModifiers::CONTROL), &["editor", "global"], Some(Mode::Insert), &km);
         d.dispatch(key(KeyCode::Char('x'), KeyModifiers::CONTROL), &["editor", "global"], Some(Mode::Insert), &km);
         assert!(!d.chord_open(), "a finished chord is closed");
+    }
+
+    #[test]
+    fn double_shift_after_a_timed_out_chord_fires() {
+        let mut km = Keymap::default();
+        km.merge_toml("[editor]\n\"ctrl-k ctrl-x\" = \"app.quit\"\n[global]\n\"shift shift\" = \"app.quit\"\n").unwrap();
+        let mut d = Dispatcher::new(false);
+        let r = d.dispatch(key(KeyCode::Char('k'), KeyModifiers::CONTROL), &["editor", "global"], Some(Mode::Insert), &km);
+        assert!(matches!(r, Dispatch::Pending));
+        d.chord_timeout = Duration::ZERO;
+        std::thread::sleep(Duration::from_millis(5));
+        let shift = KeyEvent::new_with_kind(KeyCode::Modifier(ModifierKeyCode::LeftShift), KeyModifiers::SHIFT, KeyEventKind::Press);
+        assert!(matches!(d.dispatch(shift, &["editor", "global"], Some(Mode::Insert), &km), Dispatch::Ignore));
+        let r = d.dispatch(shift, &["editor", "global"], Some(Mode::Insert), &km);
+        assert!(matches!(r, Dispatch::Action(_)), "{r:?}");
+    }
+
+    #[test]
+    fn pending_display_hides_a_timed_out_chord() {
+        let mut km = Keymap::default();
+        km.merge_toml("[editor]\n\"ctrl-k ctrl-x\" = \"app.quit\"\n").unwrap();
+        let mut d = Dispatcher::new(false);
+        d.dispatch(key(KeyCode::Char('k'), KeyModifiers::CONTROL), &["editor", "global"], Some(Mode::Insert), &km);
+        assert!(d.pending_display().is_some());
+        d.chord_timeout = Duration::ZERO;
+        std::thread::sleep(Duration::from_millis(5));
+        assert_eq!(d.pending_display(), None);
     }
 
     #[test]

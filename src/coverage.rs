@@ -48,8 +48,11 @@ impl FileCoverage {
     }
 
     /// `Uncovered` if a listed line in `lines` has 0 hits, else `Covered`
-    /// if one has hits, else `None`.
+    /// if one has hits, else `None`. An empty (reversed) range is `None`.
     pub fn state(&self, lines: RangeInclusive<usize>) -> Option<LineCoverage> {
+        if lines.start() > lines.end() {
+            return None;
+        }
         let mut any = false;
         for (_, &h) in self.hits.range(lines) {
             if h == 0 {
@@ -239,6 +242,7 @@ mod tests {
         assert_eq!(a.state(2..=2), None);
         assert_eq!(a.state(2..=3), Some(LineCoverage::Covered));
         assert_eq!(a.state(5..=9), None);
+        assert_eq!(a.state(std::ops::RangeInclusive::new(3, 1)), None);
     }
 
     #[test]
