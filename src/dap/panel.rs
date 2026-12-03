@@ -328,9 +328,13 @@ impl DebugPanel {
     }
 
     /// Removes the watch whose root row is selected. False when the selected row is not a watch root.
-    pub fn remove_watch(&mut self) -> bool {
+    pub fn remove_watch(&mut self, phase: Option<Phase>) -> bool {
         let node = self.vars.node;
-        if self.tab != DebugTab::Variables || matches!(self.vars.load, VarsLoad::Idle) || !self.vars.tree.is_watch(node) {
+        if self.tab != DebugTab::Variables
+            || phase != Some(Phase::Suspended)
+            || matches!(self.vars.load, VarsLoad::Idle)
+            || !self.vars.tree.is_watch(node)
+        {
             return false;
         }
         let tree = &mut self.vars.tree;
@@ -386,6 +390,7 @@ impl DebugPanel {
         if !matches!(self.vars.load, VarsLoad::Asked) {
             return;
         }
+        let scopes = items.len().min(MAX_CHILDREN);
         let first = self.vars.tree.set_roots(items);
         self.vars.list = ListState::default();
         // The selection stays on a watch row (the one just added, or the first of a new tree); else it is the first scope.
@@ -393,7 +398,7 @@ impl DebugPanel {
             self.vars.node = first;
         }
         let kept = self.selected_frame().map(|f| f.name.clone()).and_then(|name| self.kept.frame(&name));
-        let open: Vec<usize> = open.iter().map(|k| first + k).collect();
+        let open: Vec<usize> = open.iter().filter(|&&k| k < scopes).map(|k| first + k).collect();
         self.vars.auto = open.clone();
         self.vars.reopen_roots(&open, kept);
         self.vars.load = VarsLoad::Shown;
@@ -1142,7 +1147,12 @@ impl DebugPanel {
         true
     }
 
-    pub fn handle_action(&mut self, a: &DebugAction, cx: &mut Ctx) -> bool {
+    /// `phase` is the session's: the Frames, Variables and Disassembly lists are shown only while it is `Suspended`, so
+    /// their keys do nothing otherwise.
+    pub fn handle_action(&mut self, a: &DebugAction, phase: Option<Phase>, cx: &mut Ctx) -> bool {
+        if self.tab != DebugTab::Console && phase != Some(Phase::Suspended) {
+            return false;
+        }
         match self.tab {
             DebugTab::Frames => self.frames_action(a, cx),
             DebugTab::Variables => self.vars_action(a),
@@ -1248,6 +1258,8 @@ mod tests {
     use super::*;
     use crate::actions::Action;
     use crate::ctx::with_cx;
+
+    const PAUSED: Option<Phase> = Some(Phase::Suspended);
     use crate::run::matcher::{Link, Severity};
 
     const PHASES: [Option<Phase>; 7] = [
@@ -1385,16 +1397,16 @@ mod tests {
         draw(&mut p, 60, 6, Some(Phase::Running));
         // Enter on the link line.
         let fx = with_cx(|cx| {
-            p.handle_action(&DebugAction::Home, cx);
-            p.handle_action(&DebugAction::Down, cx);
-            p.handle_action(&DebugAction::Open, cx);
+            p.handle_action(&DebugAction::Home, PAUSED, cx);
+            p.handle_action(&DebugAction::Down, PAUSED, cx);
+            p.handle_action(&DebugAction::Open, PAUSED, cx);
         });
         assert_eq!(fx.len(), 1);
         assert!(matches!(&fx[0], Effect::OpenFileAt { line: 2, col: 4, .. }), "{:?}", fx[0]);
         // Enter on the plain line: nothing.
         let fx = with_cx(|cx| {
-            p.handle_action(&DebugAction::Up, cx);
-            p.handle_action(&DebugAction::Open, cx);
+            p.handle_action(&DebugAction::Up, PAUSED, cx);
+            p.handle_action(&DebugAction::Open, PAUSED, cx);
         });
         assert!(fx.is_empty());
         // A click on the link's cells.
@@ -1622,7 +1634,7 @@ mod tests {
         p.set_tab(DebugTab::Disassembly);
         let key = |p: &mut DebugPanel, a: DebugAction| {
             let mut handled = false;
-            with_cx(|cx| handled = p.handle_action(&a, cx));
+            with_cx(|cx| handled = p.handle_action(&a, PAUSED, cx));
             handled
         };
         assert!(!key(&mut p, DebugAction::Down), "idle");
@@ -1693,7 +1705,7 @@ mod tests {
     fn keys_choose_a_frame() {
         let mut p = suspended_with(three());
         draw(&mut p, 60, 10, Some(Phase::Suspended));
-        let keys = |p: &mut DebugPanel, a: DebugAction| with_cx(|cx| assert!(p.handle_action(&a, cx)));
+        let keys = |p: &mut DebugPanel, a: DebugAction| with_cx(|cx| assert!(p.handle_action(&a, PAUSED, cx)));
         let one = |fx: Vec<Effect>| match fx.as_slice() {
             [Effect::DebugFrame { index, focus }] => Some((*index, *focus)),
             [] => None,
@@ -1757,16 +1769,16 @@ mod tests {
         let seq = |p: &DebugPanel| p.selection_seq();
         let s0 = seq(&p);
         with_cx(|cx| {
-            p.handle_action(&DebugAction::Down, cx);
+            p.handle_action(&DebugAction::Down, PAUSED, cx);
         });
         let s1 = seq(&p);
         assert!(s1 > s0, "a key choice");
         with_cx(|cx| {
-            p.handle_action(&DebugAction::Down, cx);
+            p.handle_action(&DebugAction::Down, PAUSED, cx);
         });
         assert_eq!(seq(&p), s1 + 1);
         with_cx(|cx| {
-            p.handle_action(&DebugAction::Down, cx);
+            p.handle_action(&DebugAction::Down, PAUSED, cx);
         });
         assert_eq!(seq(&p), s1 + 1, "a Down at the end chooses nothing");
         let s2 = seq(&p);
@@ -2002,8 +2014,41 @@ mod tests {
 
     fn key_in(p: &mut DebugPanel, a: DebugAction) -> (bool, Vec<Effect>) {
         let mut handled = false;
-        let fx = with_cx(|cx| handled = p.handle_action(&a, cx));
+        let fx = with_cx(|cx| handled = p.handle_action(&a, PAUSED, cx));
         (handled, fx)
+    }
+
+    #[test]
+    fn list_keys_do_nothing_unless_the_session_is_suspended() {
+        for phase in [Some(Phase::Stopping), Some(Phase::Running)] {
+            let mut p = suspended_with(three());
+            p.set_tab(DebugTab::Frames);
+            draw(&mut p, 60, 12, PAUSED);
+            let seq = p.selection_seq();
+            let mut handled = true;
+            let fx = with_cx(|cx| handled = p.handle_action(&DebugAction::Down, phase, cx));
+            assert!(!handled && fx.is_empty(), "{phase:?}");
+            assert_eq!(p.selection_seq(), seq, "{phase:?}");
+            // The same key on the Console tab still answers.
+            p.set_tab(DebugTab::Console);
+            with_cx(|cx| handled = p.handle_action(&DebugAction::Down, phase, cx));
+            assert!(handled, "{phase:?}");
+        }
+        let mut p = watching(&["a"]);
+        show_locals(&mut p);
+        go_to(&mut p, "a");
+        assert!(!p.remove_watch(Some(Phase::Stopping)));
+        assert_eq!(p.watches(), ["a"]);
+        assert!(p.remove_watch(PAUSED));
+    }
+
+    #[test]
+    fn auto_scopes_past_the_kept_ones_are_dropped() {
+        let mut p = suspended_with(three());
+        p.set_tab(DebugTab::Variables);
+        p.scopes_wanted();
+        p.show_scopes((0..=MAX_CHILDREN).map(|i| vi(&format!("s{i}"), "", "", 1)).collect(), &[0, MAX_CHILDREN]);
+        assert_eq!(p.vars.auto.len(), 1);
     }
 
     /// A row's text after its indent and marker.
@@ -3157,31 +3202,31 @@ mod tests {
         let rows = p.var_rows();
         for target in ["Locals", "5", "load"] {
             go_to(&mut p, target);
-            assert!(!p.remove_watch(), "{target}");
+            assert!(!p.remove_watch(PAUSED), "{target}");
             assert_eq!(p.var_rows(), rows, "{target}");
         }
         assert_eq!(p.watches(), ["big"]);
         let mut p = watching(&["a", "b", "c"]);
         show_locals(&mut p);
         go_to(&mut p, "b");
-        assert!(p.remove_watch());
+        assert!(p.remove_watch(PAUSED));
         assert_eq!(p.watches(), ["a", "c"]);
         assert_eq!(p.var_rows(), ["  a …", "  c …", "▸ Locals"]);
         assert_eq!(selected_text(&mut p), "c …", "the selection goes to the row that took its place");
         go_to(&mut p, "c");
-        assert!(p.remove_watch());
+        assert!(p.remove_watch(PAUSED));
         assert_eq!(selected_text(&mut p), "▸ Locals", "the root that took its place, here the first scope");
         go_to(&mut p, "a");
-        assert!(p.remove_watch());
+        assert!(p.remove_watch(PAUSED));
         assert_eq!(p.var_rows(), ["▸ Locals"]);
         assert_eq!(selected_text(&mut p), "▸ Locals");
         assert!(p.watches().is_empty());
         // A tab other than Variables, and nothing asked: no.
         let mut p = watching(&["a"]);
-        assert!(!p.remove_watch(), "no scopes asked");
+        assert!(!p.remove_watch(PAUSED), "no scopes asked");
         show_locals(&mut p);
         p.set_tab(DebugTab::Frames);
-        assert!(!p.remove_watch());
+        assert!(!p.remove_watch(PAUSED));
     }
 
     #[test]

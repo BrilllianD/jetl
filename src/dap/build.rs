@@ -188,7 +188,7 @@ pub(crate) fn lists_test(line: &str, t: &RustTest) -> bool {
 }
 
 /// The candidates of `artifacts` that hold the test `t`. With no candidate nothing is run.
-/// Otherwise `note` gets one line and each candidate runs `--list --format terse` in `cwd`, at most `timeout`
+/// Otherwise `note` gets one line and each candidate runs `--list --format terse` in `cwd` with `env`, at most `timeout`
 /// (then its process group is killed and it counts as not listing). `pid` is the build's shared handle: when
 /// it has no other holder, the `BuildGroup` that stops the build is gone (Stop, a new start, a root switch,
 /// quit), so no more lists start and the result is empty.
@@ -196,6 +196,7 @@ pub(crate) async fn find_tests(
     artifacts: Vec<Artifact>,
     t: &RustTest,
     cwd: &Path,
+    env: &[(String, String)],
     pid: &Arc<AtomicU32>,
     timeout: Duration,
     mut note: impl FnMut(String),
@@ -212,7 +213,7 @@ pub(crate) async fn find_tests(
             return Vec::new();
         }
         let argv = vec![a.path.to_string_lossy().into_owned(), "--list".into(), "--format".into(), "terse".into()];
-        let task = match spawn(&Spec { argv, cwd: cwd.to_path_buf(), env: Vec::new() }) {
+        let task = match spawn(&Spec { argv, cwd: cwd.to_path_buf(), env: env.to_vec() }) {
             Ok(task) => task,
             Err(e) => {
                 tracing::debug!("listing the tests of {}: {e}", a.path.display());
@@ -269,14 +270,14 @@ pub(crate) struct BuildTags {
 /// [`find_tests`] first.
 pub(crate) async fn drive_build(
     task: Spawned,
-    cwd: PathBuf,
+    spec: Spec,
     root: PathBuf,
     tags: BuildTags,
     tx: UnboundedSender<AppMsg>,
     pid: Arc<AtomicU32>,
     test: Option<RustTest>,
 ) {
-    let mut feed = BuildFeed::new(&cwd, &root);
+    let mut feed = BuildFeed::new(&spec.cwd, &root);
     let mut artifacts = Vec::new();
     let end = pump(
         task,
@@ -304,7 +305,7 @@ pub(crate) async fn drive_build(
     if end == RunEnd::Code(0)
         && let Some(t) = &test
     {
-        artifacts = find_tests(artifacts, t, &cwd, &pid, LIST_TIMEOUT, |text| {
+        artifacts = find_tests(artifacts, t, &spec.cwd, &spec.env, &pid, LIST_TIMEOUT, |text| {
             let _ = tx.send(AppMsg::DebugOutput { generation: tags.generation, session: tags.session, lines: vec![RunLine::plain(text)] });
         })
         .await;
@@ -547,22 +548,37 @@ mod tests {
         // One test candidate that lists the test: kept, after a singular note.
         let yes = script(&dir, "yes", "[ \"$1\" = --list ] && echo 'a::b: test'");
         let mut notes = Vec::new();
-        let got = find_tests(vec![yes.clone(), art("/other")], &t, &dir, &pid, LIST_TIMEOUT, |n| notes.push(n)).await;
+        let got = find_tests(vec![yes.clone(), art("/other")], &t, &dir, &[], &pid, LIST_TIMEOUT, |n| notes.push(n)).await;
         assert_eq!(got, vec![yes]);
         assert_eq!(notes, ["Looking for a::b in 1 test executable"]);
 
         // One candidate that lists only another test: dropped, the note is still there.
         let no = script(&dir, "no", "[ \"$1\" = --list ] && echo 'other: test'");
         let mut notes = Vec::new();
-        let got = find_tests(vec![no, art("/other")], &t, &dir, &pid, LIST_TIMEOUT, |n| notes.push(n)).await;
+        let got = find_tests(vec![no, art("/other")], &t, &dir, &[], &pid, LIST_TIMEOUT, |n| notes.push(n)).await;
         assert!(got.is_empty());
         assert_eq!(notes, ["Looking for a::b in 1 test executable"]);
 
         // No test candidate: nothing is run and there is no note.
         let mut notes = Vec::new();
-        let got = find_tests(vec![art("/other")], &t, &dir, &pid, LIST_TIMEOUT, |n| notes.push(n)).await;
+        let got = find_tests(vec![art("/other")], &t, &dir, &[], &pid, LIST_TIMEOUT, |n| notes.push(n)).await;
         assert!(got.is_empty());
         assert!(notes.is_empty(), "{notes:?}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn find_tests_lists_with_the_build_env() {
+        let dir = scratch("env");
+        let pid = Arc::new(AtomicU32::new(0));
+        let _hold = pid.clone();
+        let t = rust_test("a::b", true, true);
+        let yes = script(&dir, "yes", "[ \"$1\" = --list ] && [ \"$JETL_LIST_ENV\" = 1 ] && echo 'a::b: test'");
+        let env = [("JETL_LIST_ENV".to_string(), "1".to_string())];
+        let got = find_tests(vec![yes.clone(), art("/other")], &t, &dir, &env, &pid, LIST_TIMEOUT, |_| {}).await;
+        assert_eq!(got, vec![yes.clone()]);
+        let got = find_tests(vec![yes, art("/other")], &t, &dir, &[], &pid, LIST_TIMEOUT, |_| {}).await;
+        assert!(got.is_empty());
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -574,7 +590,7 @@ mod tests {
         let pid = Arc::new(AtomicU32::new(0));
         let _hold = pid.clone();
         let mut notes = Vec::new();
-        let got = find_tests(vec![yes.clone(), no], &rust_test("a::b", true, true), &dir, &pid, LIST_TIMEOUT, |n| notes.push(n)).await;
+        let got = find_tests(vec![yes.clone(), no], &rust_test("a::b", true, true), &dir, &[], &pid, LIST_TIMEOUT, |n| notes.push(n)).await;
         assert_eq!(got, vec![yes]);
         assert_eq!(notes, ["Looking for a::b in 2 test executables"]);
         assert_eq!(pid.load(Ordering::SeqCst), 0, "reaped");
@@ -590,7 +606,7 @@ mod tests {
         let pid = Arc::new(AtomicU32::new(0));
         let _hold = pid.clone();
         let got =
-            find_tests(vec![fast.clone(), hang], &rust_test("a::b", true, true), &dir, &pid, Duration::from_millis(200), |_| {}).await;
+            find_tests(vec![fast.clone(), hang], &rust_test("a::b", true, true), &dir, &[], &pid, Duration::from_millis(200), |_| {}).await;
         assert_eq!(got, vec![fast]);
         let sleeper: u32 = std::fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
         let alive = |p: u32| {
@@ -612,7 +628,7 @@ mod tests {
         let a = script(&dir, "a", &format!("touch {}\necho 'a::b: test'", marker.display()));
         let b = script(&dir, "b", &format!("touch {}\necho 'a::b: test'", marker.display()));
         let pid = Arc::new(AtomicU32::new(0));
-        let got = find_tests(vec![a, b], &rust_test("a::b", true, true), &dir, &pid, LIST_TIMEOUT, |_| {}).await;
+        let got = find_tests(vec![a, b], &rust_test("a::b", true, true), &dir, &[], &pid, LIST_TIMEOUT, |_| {}).await;
         assert!(got.is_empty());
         assert!(!marker.exists(), "no list ran");
         let _ = std::fs::remove_dir_all(dir);

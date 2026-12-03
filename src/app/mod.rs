@@ -1412,7 +1412,7 @@ impl App {
                 | DebugAction::Open
                 | DebugAction::Expand
                 | DebugAction::Collapse),
-            ) => self.debug_panel.handle_action(a, &mut cx),
+            ) => self.debug_panel.handle_action(a, self.debug.phase(), &mut cx),
             Action::Debug(a) => {
                 drop(cx);
                 self.perform_debug(a.clone());

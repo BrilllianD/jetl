@@ -55,7 +55,7 @@ use crate::util::text::quote_word;
 use crate::workspace::SavedFilter;
 
 /// The adapter of a `client-addr` transport: listens on a private unix socket, starts `adapter.command` with `${socket}` filled
-/// in, and returns a `Conn` at once. `on_timeout` gets the toast text when nobody connects within `wait`. A failure before the
+/// in, and returns a `Conn` at once. `on_timeout` gets the toast text when nobody connects within `wait` or the accept fails. A failure before the
 /// return leaves no directory and no process.
 fn connect_client_addr(
     adapter: &AdapterConfig,
@@ -70,8 +70,8 @@ fn connect_client_addr(
     let path = dir.socket();
     let command = fill_socket(&adapter.command, &path.to_string_lossy()).expect("the command holds the variable");
     let child = spawn_logged(&adapter.name, &command, root)?;
-    let text = format!("Debug adapter '{}' did not connect within {wait:?}", adapter.name);
-    Ok(accept_conn(listener, dir, Some(child), wait, move || on_timeout(text)))
+    let name = adapter.name.clone();
+    Ok(accept_conn(listener, dir, Some(child), wait, move |why| on_timeout(format!("Debug adapter '{name}' {why}"))))
 }
 
 /// The adapter of a `listen` transport: starts `adapter.command`, then dials `adapter.address` or the address the command prints
@@ -1121,7 +1121,7 @@ impl App {
             DebugAction::EditBreakpoint => self.debug_edit_breakpoint_at_caret(),
             DebugAction::ToggleBreakpointEnabled => self.debug_toggle_breakpoint_enabled_at_caret(),
             DebugAction::RemoveWatch => {
-                if self.debug_panel.remove_watch() {
+                if self.debug_panel.remove_watch(self.debug.phase()) {
                     self.dirty_frame = true;
                 }
             }
@@ -1357,7 +1357,7 @@ impl App {
         };
         let pid = Arc::new(AtomicU32::new(task.pid));
         let tags = BuildTags { generation: self.workspace.generation, seq: self.debug.seq, session: id };
-        let drive = drive_build(task, spec.cwd, self.workspace.root.clone(), tags, self.bus_tx.clone(), pid.clone(), p.test.clone());
+        let drive = drive_build(task, spec, self.workspace.root.clone(), tags, self.bus_tx.clone(), pid.clone(), p.test.clone());
         // The prepare task that held this has finished: it sent the message being handled.
         self.debug.retiring = Some(tokio::spawn(drive));
         self.debug.building = Some(Building { _group: BuildGroup(pid), prepared: p, session: id, json });

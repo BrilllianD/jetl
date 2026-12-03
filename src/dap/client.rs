@@ -201,8 +201,8 @@ pub fn listen_local() -> std::io::Result<(UnixListener, SocketDir)> {
 /// between it and one end of a `duplex`, whose other end is the `Conn` the driver reads and writes at once.
 /// One connection only: the listener and the directory go as soon as it is accepted.
 ///
-/// The task ends when the connection closes either way, when `accept` fails and when `wait` runs out (`on_timeout` runs
-/// first, once). Ending drops the task's end of the `duplex`, which the driver reads as EOF: the session ends
+/// The task ends when the connection closes either way, when `accept` fails and when `wait` runs out (`on_fail` runs
+/// first, once, with the reason: "did not connect within {wait}" or "could not accept its connection: {error}"). Ending drops the task's end of the `duplex`, which the driver reads as EOF: the session ends
 /// as when an adapter exits, and the driver's `Group` kills the process group; this task does not kill. The listener and
 /// the directory live in the task, so the runtime's shutdown removes the directory too.
 pub fn accept_conn(
@@ -210,7 +210,7 @@ pub fn accept_conn(
     dir: SocketDir,
     child: Option<Child>,
     wait: Duration,
-    on_timeout: impl FnOnce() + Send + 'static,
+    on_fail: impl FnOnce(String) + Send + 'static,
 ) -> Conn {
     let (client_end, mut bridge_end) = tokio::io::duplex(64 * 1024);
     tokio::spawn(async move {
@@ -222,8 +222,11 @@ pub fn accept_conn(
                     tracing::debug!("debug socket bridge: {e}");
                 }
             }
-            Ok(Err(e)) => tracing::warn!("accepting the debug adapter: {e}"),
-            Err(_) => on_timeout(),
+            Ok(Err(e)) => {
+                tracing::warn!("accepting the debug adapter: {e}");
+                on_fail(format!("could not accept its connection: {e}"));
+            }
+            Err(_) => on_fail(format!("did not connect within {wait:?}")),
         }
     });
     let (reader, writer) = tokio::io::split(client_end);
@@ -719,7 +722,7 @@ mod tests {
         for order in fake::ORDERS {
             let (listener, dir) = listen_local().unwrap();
             let path = dir.socket();
-            let conn = accept_conn(listener, dir, None, Duration::from_secs(5), || panic!("the adapter dials at once"));
+            let conn = accept_conn(listener, dir, None, Duration::from_secs(5), |_| panic!("the adapter dials at once"));
             let (emit, mut rx) = collector();
             let client = DapClient::start(spec(&[("/a.c", &[2, 4]), ("/b.c", &[0])]), conn, emit);
             let mut adapter = fake::dial(&path, caps(), order).await;
@@ -763,7 +766,7 @@ mod tests {
         assert_eq!(path, dir_path.join("sock"));
         assert!(path.exists());
 
-        let conn = accept_conn(listener, dir, None, Duration::from_secs(5), || panic!("the adapter dials at once"));
+        let conn = accept_conn(listener, dir, None, Duration::from_secs(5), |_| panic!("the adapter dials at once"));
         let (emit, _rx) = collector();
         let _client = DapClient::start(spec(&[]), conn, emit);
         let mut adapter = fake::dial(&path, caps(), Order::LaunchDeferred).await;
@@ -778,14 +781,14 @@ mod tests {
         let base = socket_base("nobody");
         let (listener, dir) = listen_in(std::slice::from_ref(&base)).unwrap();
         let dir_path = dir.dir().to_path_buf();
-        let timed_out = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let flag = Arc::clone(&timed_out);
-        let conn = accept_conn(listener, dir, None, Duration::from_millis(200), move || flag.store(true, Ordering::SeqCst));
+        let why: Arc<std::sync::Mutex<Option<String>>> = Arc::default();
+        let slot = Arc::clone(&why);
+        let conn = accept_conn(listener, dir, None, Duration::from_millis(200), move |text| *slot.lock().unwrap() = Some(text));
         let (emit, mut rx) = collector();
         let _client = DapClient::start(spec(&[]), conn, emit);
         let bodies = tokio::time::timeout(Duration::from_secs(2), rest(&mut rx)).await.expect("the session ends well before INIT_TIMEOUT");
         assert_eq!(bodies.last(), Some(&DapBody::Ended { reason: "adapter exited".into() }), "{bodies:?}");
-        assert!(timed_out.load(Ordering::SeqCst));
+        assert_eq!(why.lock().unwrap().as_deref(), Some("did not connect within 200ms"));
         assert!(!dir_path.exists(), "the directory goes after the wait");
         std::fs::remove_dir_all(&base).unwrap();
     }
