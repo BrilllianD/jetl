@@ -58,6 +58,8 @@ pub(crate) struct DiffPane {
     /// First visible view row.
     pub scroll: usize,
     pub hscroll: usize,
+    /// Display columns of the widest old or new line; bounds `hscroll`.
+    widest: usize,
     /// Rendered unified last frame; the view rows follow that mode.
     pub unified: bool,
     collapse: bool,
@@ -102,6 +104,7 @@ impl DiffPane {
             self.doc = None;
             self.scroll = 0;
             self.hscroll = 0;
+            self.widest = 0;
             self.unfolded.clear();
             self.view.clear();
             self.row_view.clear();
@@ -129,6 +132,7 @@ impl DiffPane {
             Ok(doc) => {
                 let fresh = self.doc.is_none();
                 let blocks = doc.blocks(false).len();
+                self.widest = doc.old.iter().chain(&doc.new).map(|l| line_cols(l, doc.tab_width)).max().unwrap_or(0);
                 self.doc = Some(doc);
                 self.syntax = None;
                 self.error = None;
@@ -515,6 +519,20 @@ pub(crate) fn render_diff_header(
     out
 }
 
+/// Display columns of `line` as `draw_line` lays it out.
+fn line_cols(line: &str, tab_width: usize) -> usize {
+    let tw = tab_width.max(1);
+    let mut col = 0;
+    for ch in strip_eol(line).chars() {
+        col += match ch {
+            '\t' => tw - col % tw,
+            c if crate::util::text::shown_escaped(c) => 1,
+            c => c.width().unwrap_or(0),
+        };
+    }
+    col
+}
+
 /// One line of text from display column `skip` into `width` cells at
 /// (x, y): tabs expanded, control characters as `?`, syntax colors and the
 /// changed characters (`word_bg`) on top of `base`.
@@ -624,11 +642,13 @@ pub(crate) fn render_diff(buf: &mut Screen, area: Rect, pane: &mut DiffPane, the
     pane.set_unified(opts.unified.unwrap_or(r.width < 100));
     pane.set_collapse(opts.collapse);
     pane.ensure_syntax(theme);
+    let digits = pane.doc.as_ref().map_or(1, |d| d.old.len().max(d.new.len()).max(1)).to_string().len().max(3) as u16;
+    let text_w = if pane.unified { r.width.saturating_sub(digits * 2 + 3) } else { ((r.width - 1) / 2).saturating_sub(digits + 1) };
+    pane.hscroll = pane.hscroll.min(pane.widest.saturating_sub(text_w as usize));
     let Some(doc) = &pane.doc else { return };
     let unified = pane.unified;
     let rows: &[DiffRow] = if unified { &doc.unified } else { &doc.rows };
     pane.scroll = pane.scroll.min(pane.view.len().saturating_sub(r.height as usize));
-    let digits = doc.old.len().max(doc.new.len()).max(1).to_string().len().max(3) as u16;
     // Line numbers of the selected blocks stand out.
     let selected = pane.selected_blocks();
     let lines = pane.selected_lines();
@@ -673,12 +693,12 @@ pub(crate) fn render_diff(buf: &mut Screen, area: Rect, pane: &mut DiffPane, the
             let nums_w = digits * 2 + 2;
             buf.set_style(Rect::new(r.x + nums_w, y, r.width.saturating_sub(nums_w), 1), style);
             if let Some(l) = row.left {
-                buf.set_stringn(r.x, y, num(l), digits as usize, num_style);
+                put(buf, &mut { r.x }, y, r.right(), &num(l), num_style);
             }
             if let Some(l) = row.right {
-                buf.set_stringn(r.x + digits + 1, y, num(l), digits as usize, num_style);
+                put(buf, &mut (r.x + digits + 1), y, r.right(), &num(l), num_style);
             }
-            buf.set_stringn(r.x + nums_w, y, sign, 1, style);
+            put(buf, &mut (r.x + nums_w), y, r.right(), sign, style);
             let tx = r.x + nums_w + 1;
             let cells = (tx, y, r.right().saturating_sub(tx));
             match (row.right, row.left) {
@@ -724,7 +744,7 @@ pub(crate) fn render_diff(buf: &mut Screen, area: Rect, pane: &mut DiffPane, the
                 let text_x = sx + digits + 1;
                 buf.set_style(Rect::new(text_x, y, w.saturating_sub(digits + 1), 1), style);
                 if let Some(l) = line {
-                    buf.set_stringn(sx, y, num(l), digits as usize, num_style);
+                    put(buf, &mut { sx }, y, sx + w, &num(l), num_style);
                     let cells = (text_x, y, (sx + w).saturating_sub(text_x));
                     draw_line(buf, cells, &lines[l], pane.hscroll, doc.tab_width, style, spans(syn, l), &inline[l], word_bg);
                 }
@@ -744,6 +764,44 @@ mod tests {
         p.key = Some(key.clone());
         p.set(&key, Ok(DiffDoc::build(old.as_bytes(), new.as_bytes(), 4)));
         p
+    }
+
+    fn outside_is_blank(buf: &Screen, width: u16) -> bool {
+        let blank = ratatui::buffer::Cell::default();
+        (0..buf.area.height).all(|y| (width..buf.area.width).all(|x| buf[(x, y)] == blank))
+    }
+
+    #[test]
+    fn a_narrow_unified_pane_draws_inside_its_area() {
+        let theme = Theme::default();
+        let mut p = pane("a\n", "b\n", false);
+        let mut buf = Screen::empty(Rect::new(0, 0, 16, 2));
+        render_diff(&mut buf, Rect::new(0, 0, 8, 2), &mut p, &theme, DiffOpts { unified: Some(true), collapse: false });
+        assert!(outside_is_blank(&buf, 8));
+        // Side by side on a pane too narrow for five-digit numbers.
+        let big: String = (0..10000).map(|i| format!("{i}\n")).collect();
+        let mut p = pane(&big, &big.replace("5000\n", "x\n"), false);
+        let mut buf = Screen::empty(Rect::new(0, 0, 16, 2));
+        render_diff(&mut buf, Rect::new(0, 0, 8, 2), &mut p, &theme, DiffOpts { unified: Some(false), collapse: false });
+        assert!(outside_is_blank(&buf, 8));
+    }
+
+    #[test]
+    fn horizontal_scroll_stops_at_the_widest_line() {
+        let theme = Theme::default();
+        let opts = DiffOpts { unified: Some(true), collapse: false };
+        let mut p = pane("short\n", &format!("{}\n", "x".repeat(30)), false);
+        let mut buf = Screen::empty(Rect::new(0, 0, 20, 3));
+        p.hscroll = 1000;
+        render_diff(&mut buf, Rect::new(0, 0, 20, 3), &mut p, &theme, opts);
+        assert_eq!(p.hscroll, 19);
+        let mut p = pane("a\n", "b\n", false);
+        p.hscroll = 0;
+        render_diff(&mut buf, Rect::new(0, 0, 20, 3), &mut p, &theme, opts);
+        assert_eq!(p.hscroll, 0);
+        p.hscroll = 5;
+        render_diff(&mut buf, Rect::new(0, 0, 20, 3), &mut p, &theme, opts);
+        assert_eq!(p.hscroll, 0, "every line fits");
     }
 
     #[test]
