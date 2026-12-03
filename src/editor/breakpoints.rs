@@ -280,6 +280,7 @@ mod tests {
     use crate::app::tests::{load, test_app};
     use crate::config::Config;
     use crate::config::theme::Theme;
+    use crate::ctx::with_cx;
     use crate::editor::buffer::{BpState, BpVerdict, BreakpointSpec};
     use crate::editor::gutter::{GutterMark, MarkKind};
     use crate::editor::selection::Selection;
@@ -287,7 +288,6 @@ mod tests {
     use crate::git::merge::MergeTexts;
     use crate::ui::focus::PanelId;
     use crate::ui::markdown::Rendered;
-    use crate::workspace::Workspace;
     use ratatui::style::{Color, Style};
 
     fn editor(text: &str) -> Editor {
@@ -297,19 +297,11 @@ mod tests {
     }
 
     fn act(ed: &mut Editor, a: EditorAction) -> Vec<Effect> {
-        let (config, theme, workspace) = (Config::default(), Theme::default(), Workspace::new(PathBuf::from("/tmp")));
-        let (bus, _rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut cx = Ctx { effects: Vec::new(), config: &config, theme: &theme, workspace: &workspace, bus };
-        ed.handle_action(&a, &mut cx);
-        cx.effects
+        with_cx(|cx| ed.handle_action(&a, cx))
     }
 
     fn press(ed: &mut Editor, kind: MouseEventKind, x: u16, y: u16, mods: KeyModifiers) -> Vec<Effect> {
-        let (config, theme, workspace) = (Config::default(), Theme::default(), Workspace::new(PathBuf::from("/tmp")));
-        let (bus, _rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut cx = Ctx { effects: Vec::new(), config: &config, theme: &theme, workspace: &workspace, bus };
-        ed.handle_mouse(&Mouse { kind, x, y, clicks: 1, mods }, Rect::default(), &mut cx);
-        cx.effects
+        with_cx(|cx| ed.handle_mouse(&Mouse { kind, x, y, clicks: 1, mods }, Rect::default(), cx))
     }
 
     fn down(ed: &mut Editor, x: u16, y: u16) -> Vec<Effect> {

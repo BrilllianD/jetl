@@ -2345,19 +2345,13 @@ mod tests {
     use super::io::idle_autosave_due;
     use super::*;
     use crate::actions::Motion;
+    use crate::ctx::TestCtx;
     use crate::history::{Capture, CaptureText, Kind, Request};
-    use crate::workspace::Workspace;
     use crossterm::event::{KeyCode, KeyEvent};
 
     /// Run `f` with a throwaway `Ctx`; returns the notifications it produced.
     fn with_cx(f: impl FnOnce(&mut Ctx)) -> Vec<String> {
-        let config = Config::default();
-        let theme = Theme::default();
-        let workspace = Workspace::new(PathBuf::from("/tmp"));
-        let (bus, _rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut cx = Ctx { effects: Vec::new(), config: &config, theme: &theme, workspace: &workspace, bus };
-        f(&mut cx);
-        cx.effects.into_iter().filter_map(|e| if let Effect::Notify(_, t) = e { Some(t) } else { None }).collect()
+        crate::ctx::with_cx(f).into_iter().filter_map(|e| if let Effect::Notify(_, t) = e { Some(t) } else { None }).collect()
     }
 
     #[cfg(feature = "lang-rust")]
@@ -3555,9 +3549,8 @@ mod tests {
         std::fs::write(&path, "one\n").unwrap();
         let mut ed = Editor::new(&Config::default());
         ed.open_text(path.clone(), "one\n", false, &Theme::default());
-        let (config, theme, workspace) = (Config::default(), Theme::default(), Workspace::new(dir.clone()));
-        let (bus, _rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut cx = Ctx { effects: Vec::new(), config: &config, theme: &theme, workspace: &workspace, bus };
+        let t = TestCtx::at(&dir);
+        let mut cx = t.cx();
 
         ed.buffers[0].insert("x", TxKind::Typing);
         ed.autosave(&mut cx);
@@ -3728,15 +3721,12 @@ mod tests {
         ed.show_slot(0);
         ed.force_close(0);
         assert_eq!(caret(&ed).0, "b.txt");
-        let config = Config::default();
-        let theme = Theme::default();
-        let workspace = Workspace::new(PathBuf::from("/tmp"));
-        let (bus, _rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut cx = Ctx { effects: Vec::new(), config: &config, theme: &theme, workspace: &workspace, bus };
+        let t = TestCtx::new();
+        let mut cx = t.cx();
         ed.handle_action(&EditorAction::NavBack, &mut cx);
         assert!(matches!(cx.effects.as_slice(), [Effect::OpenFile(p)] if p == Path::new("/tmp/a.txt")));
         // The app loads the file; it opens at the remembered caret.
-        ed.open_text(PathBuf::from("/tmp/a.txt"), &text, false, &theme);
+        ed.open_text(PathBuf::from("/tmp/a.txt"), &text, false, &t.theme);
         assert_eq!(caret(&ed), ("a.txt".into(), 19));
         ed.handle_action(&EditorAction::NavForward, &mut cx);
         assert_eq!(caret(&ed).0, "b.txt");
@@ -3833,13 +3823,7 @@ mod tests {
     }
 
     fn act(ed: &mut Editor, a: EditorAction) -> Vec<Effect> {
-        let config = Config::default();
-        let theme = Theme::default();
-        let workspace = Workspace::new(PathBuf::from("/tmp"));
-        let (bus, _rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut cx = Ctx { effects: Vec::new(), config: &config, theme: &theme, workspace: &workspace, bus };
-        ed.handle_action(&a, &mut cx);
-        cx.effects
+        crate::ctx::with_cx(|cx| ed.handle_action(&a, cx))
     }
 
     #[test]

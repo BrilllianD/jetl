@@ -284,22 +284,11 @@ impl Editor {
 mod tests {
     use super::*;
     use crate::config::Config;
+    use crate::ctx::with_cx;
     use crate::event::Effect;
     use crate::git::GitRequest;
-    use crate::workspace::Workspace;
     use crossterm::event::KeyModifiers;
     use std::path::PathBuf;
-
-    /// Run `f` with a throwaway `Ctx`; returns the effects it produced.
-    fn with_cx(f: impl FnOnce(&mut Ctx)) -> Vec<Effect> {
-        let config = Config::default();
-        let theme = Theme::default();
-        let workspace = Workspace::new(PathBuf::from("/tmp"));
-        let (bus, _rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut cx = Ctx { effects: Vec::new(), config: &config, theme: &theme, workspace: &workspace, bus };
-        f(&mut cx);
-        cx.effects
-    }
 
     fn key(rel: &str) -> DiffKey {
         DiffKey::Commit { sha: "1a2b3c4d5e6f".into(), rel: rel.into(), old: None }

@@ -1121,17 +1121,14 @@ mod tests {
     use super::*;
     use crate::config::Config;
     use crate::config::theme::Theme;
+    use crate::ctx::{TestCtx, with_cx};
     use crate::editor::selection::Selection;
     use crate::editor::undo::{Change, TxKind};
-    use crate::workspace::Workspace;
 
     fn act(ed: &mut Editor, a: EditorAction) -> Vec<Effect> {
-        let (config, theme, workspace) = (Config::default(), Theme::default(), Workspace::new(PathBuf::from("/tmp")));
-        let (bus, _rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut cx = Ctx { effects: Vec::new(), config: &config, theme: &theme, workspace: &workspace, bus };
-        ed.handle_action(&a, &mut cx);
+        let fx = with_cx(|cx| ed.handle_action(&a, cx));
         ed.check_invariants();
-        cx.effects
+        fx
     }
 
     fn open(ed: &mut Editor, name: &str, text: &str) {
@@ -1439,9 +1436,8 @@ mod tests {
     fn a_diff_tab_keeps_one_view_across_groups() {
         use crate::git::model::DiffKey;
         let mut ed = Editor::new(&Config::default());
-        let (config, theme, workspace) = (Config::default(), Theme::default(), Workspace::new(PathBuf::from("/tmp")));
-        let (bus, _rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut cx = Ctx { effects: Vec::new(), config: &config, theme: &theme, workspace: &workspace, bus };
+        let t = TestCtx::new();
+        let mut cx = t.cx();
         let keys = vec![DiffKey::Commit { sha: "1a2b3c4d5e6f".into(), rel: "x.txt".into(), old: None }];
         let di = ed.open_diff_tab("Diff", keys.clone(), 0, &mut cx);
         let id = ed.buffers[di].id;

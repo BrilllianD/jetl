@@ -1188,11 +1188,10 @@ class A:
         use crate::actions::{EditorAction as E, Motion};
         use crate::config::Config;
         use crate::config::theme::Theme;
-        use crate::ctx::Ctx;
+        use crate::ctx::{TestCtx, with_cx};
         use crate::editor::Editor;
         use crate::editor::selection::Selection;
         use crate::event::{Effect, Mouse};
-        use crate::workspace::Workspace;
 
         pub(crate) const TEXT: &str = "fn main() {\n    let a = 1;\n    let b = 2;\n}\nfn two() {\n    x();\n}\nlast\n";
 
@@ -1203,18 +1202,11 @@ class A:
         }
 
         pub(crate) fn act(ed: &mut Editor, a: E) -> Vec<Effect> {
-            let (config, theme, workspace) = (Config::default(), Theme::default(), Workspace::new(PathBuf::from("/tmp")));
-            let (bus, _rx) = tokio::sync::mpsc::unbounded_channel();
-            let mut cx = Ctx { effects: Vec::new(), config: &config, theme: &theme, workspace: &workspace, bus };
-            ed.handle_action(&a, &mut cx);
-            cx.effects
+            with_cx(|cx| ed.handle_action(&a, cx))
         }
 
         pub(crate) fn mouse(ed: &mut Editor, kind: MouseEventKind, (x, y): (u16, u16), mods: KeyModifiers) {
-            let (config, theme, workspace) = (Config::default(), Theme::default(), Workspace::new(PathBuf::from("/tmp")));
-            let (bus, _rx) = tokio::sync::mpsc::unbounded_channel();
-            let mut cx = Ctx { effects: Vec::new(), config: &config, theme: &theme, workspace: &workspace, bus };
-            ed.handle_mouse(&Mouse { kind, x, y, clicks: 1, mods }, Rect::default(), &mut cx);
+            with_cx(|cx| ed.handle_mouse(&Mouse { kind, x, y, clicks: 1, mods }, Rect::default(), cx));
         }
 
         /// Draw at `w` x `h` (a tab row, then the text); the screen rows as
@@ -1302,9 +1294,8 @@ class A:
             // Find next.
             let mut ed = editor(TEXT);
             act(&mut ed, E::Find);
-            let (config, theme, workspace) = (Config::default(), Theme::default(), Workspace::new(PathBuf::from("/tmp")));
-            let (bus, _rx) = tokio::sync::mpsc::unbounded_channel();
-            let mut cx = Ctx { effects: Vec::new(), config: &config, theme: &theme, workspace: &workspace, bus };
+            let t = TestCtx::new();
+            let mut cx = t.cx();
             for k in "let b".chars().map(KeyCode::Char).chain([KeyCode::Esc]) {
                 ed.handle_find_key(KeyEvent::new(k, KeyModifiers::NONE), &mut cx);
             }

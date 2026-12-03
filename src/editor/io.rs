@@ -605,9 +605,9 @@ mod tests {
     use super::*;
     use crate::config::Config;
     use crate::config::theme::Theme;
+    use crate::ctx::with_cx;
     use crate::editor::buffer::LineEnding;
     use crate::history::{CaptureText, Request};
-    use crate::workspace::Workspace;
 
     /// A temp dir removed on drop, so a failing test cleans up too.
     struct TmpDir(PathBuf);
@@ -623,17 +623,6 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
-    }
-
-    /// Run `f` with a throwaway `Ctx`; returns every effect it produced.
-    fn effects(f: impl FnOnce(&mut Ctx)) -> Vec<Effect> {
-        let config = Config::default();
-        let theme = Theme::default();
-        let workspace = Workspace::new(PathBuf::from("/tmp"));
-        let (bus, _rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut cx = Ctx { effects: Vec::new(), config: &config, theme: &theme, workspace: &workspace, bus };
-        f(&mut cx);
-        cx.effects
     }
 
     /// The notifications among `fx`.
@@ -659,7 +648,7 @@ mod tests {
         let mut ed = open(&link, "one\n");
         ed.buffers[0].view.set_sel(Selection::point(0));
         ed.buffers[0].insert("x", TxKind::Typing);
-        effects(|cx| assert!(ed.save(0, cx)));
+        with_cx(|cx| assert!(ed.save(0, cx)));
         assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
         assert_eq!(std::fs::read_link(&link).unwrap(), Path::new("t.txt"));
         assert_eq!(std::fs::read_to_string(dir.0.join("t.txt")).unwrap(), "xone\n");
@@ -684,7 +673,7 @@ mod tests {
         let mut ed = open(&a, "one\n");
         ed.buffers[0].view.set_sel(Selection::point(0));
         ed.buffers[0].insert("x", TxKind::Typing);
-        effects(|cx| assert!(ed.save(0, cx)));
+        with_cx(|cx| assert!(ed.save(0, cx)));
         assert_eq!(std::fs::read_to_string(&a).unwrap(), "xone\n");
         assert_eq!(std::fs::read_to_string(&link).unwrap(), "one\n", "the old inode was replaced, not rewritten");
         let left: Vec<_> = std::fs::read_dir(&dir.0)
@@ -707,7 +696,7 @@ mod tests {
         let mut ed = open(&path, "one\n");
         ed.buffers[0].view.set_sel(Selection::point(0));
         ed.buffers[0].insert("x", TxKind::Typing);
-        let fx = effects(|cx| assert!(ed.save(0, cx)));
+        let fx = with_cx(|cx| assert!(ed.save(0, cx)));
         match fx.as_slice() {
             [
                 Effect::History(Request::Capture(Capture { path: p, text: CaptureText::Text(t), kind: Kind::Save, detail: None })),
@@ -732,7 +721,7 @@ mod tests {
         let path = dir.0.join("a.txt");
         let mut ed = open(&path, "one\n");
         std::fs::write(&path, "theirs\n").unwrap();
-        let fx = effects(|cx| assert!(ed.save(0, cx)));
+        let fx = with_cx(|cx| assert!(ed.save(0, cx)));
         assert!(fx.is_empty(), "{fx:?}");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "theirs\n");
     }
@@ -745,7 +734,7 @@ mod tests {
         ed.open_text(path, "one\n", false, &Theme::default());
         ed.buffers[0].view.set_sel(Selection::point(0));
         ed.buffers[0].insert("x", TxKind::Typing);
-        let fx = effects(|cx| assert!(!ed.save(0, cx)));
+        let fx = with_cx(|cx| assert!(!ed.save(0, cx)));
         let n = notes(&fx);
         assert_eq!(n.len(), 1, "{n:?}");
         assert_eq!(n[0].0, Level::Error);
@@ -766,7 +755,7 @@ mod tests {
         ed.buffers[u].insert("u", TxKind::Typing);
         ed.buffers[0].view.set_sel(Selection::point(0));
         ed.buffers[0].insert("x", TxKind::Typing);
-        let fx = effects(|cx| assert!(ed.save_all(cx)));
+        let fx = with_cx(|cx| assert!(ed.save_all(cx)));
         assert_eq!(std::fs::read_to_string(&a).unwrap(), "xa\n");
         assert_eq!(std::fs::read_to_string(&b).unwrap(), "b\n");
         let saved: Vec<_> =
@@ -786,16 +775,16 @@ mod tests {
         assert!(ed.recover_text(0, "recovered\n"));
         ed.buffers[1].view.set_sel(Selection::point(0));
         ed.buffers[1].insert("x", TxKind::Typing);
-        let fx = effects(|cx| ed.autosave(cx));
+        let fx = with_cx(|cx| ed.autosave(cx));
         assert_eq!(std::fs::read_to_string(&a).unwrap(), "disk a\n");
         assert_eq!(std::fs::read_to_string(&b).unwrap(), "disk b\n");
         assert!(fx.is_empty(), "{fx:?}");
 
-        effects(|cx| assert!(ed.save(0, cx)));
+        with_cx(|cx| assert!(ed.save(0, cx)));
         assert_eq!(std::fs::read_to_string(&a).unwrap(), "recovered\n");
         assert!(!ed.buffers[0].recovered);
         let id = ed.buffers[1].id;
-        let fx = effects(|cx| assert!(ed.save_lossy(id, cx, false)));
+        let fx = with_cx(|cx| assert!(ed.save_lossy(id, cx, false)));
         assert!(
             notes(&fx).contains(&(Level::Warn, "b.txt was not valid UTF-8; saved re-encoded as UTF-8".to_string())),
             "{:?}",
@@ -819,7 +808,7 @@ mod tests {
         assert!(ed.buffers[0].autosave_conflict);
         assert_eq!(ed.on_disk_change(&a), DiskChange::None, "asked once");
         let id = ed.buffers[0].id;
-        effects(|cx| assert!(ed.overwrite_file(id, cx)));
+        with_cx(|cx| assert!(ed.overwrite_file(id, cx)));
         assert!(!ed.buffers[0].autosave_conflict);
 
         ed.buffers[0].insert("y", TxKind::Typing);
@@ -843,7 +832,7 @@ mod tests {
         }
         let first = ed.buffers[0].id;
         let mut ok = true;
-        let fx = effects(|cx| ok = ed.save_all(cx));
+        let fx = with_cx(|cx| ok = ed.save_all(cx));
         assert!(!ok);
         let dialogs: Vec<_> = fx.iter().filter_map(|e| if let Effect::Dialog(d) = e { Some(d.id.clone()) } else { None }).collect();
         assert_eq!(dialogs, vec![DialogId::SaveLossy(first)]);
@@ -864,7 +853,7 @@ mod tests {
         assert!(ed.buffers[0].lossy && ed.buffers[0].dirty());
         std::fs::write(&a, "ok\n").unwrap();
         let id = ed.buffers[0].id;
-        effects(|cx| ed.reload_from_disk(id, cx));
+        with_cx(|cx| ed.reload_from_disk(id, cx));
         assert!(!ed.buffers[0].lossy);
         assert_eq!(ed.buffers[0].text(), "ok\n");
     }
@@ -878,13 +867,13 @@ mod tests {
         ed.buffers[0].insert("x", TxKind::Typing);
         let id = ed.buffers[0].id;
         std::fs::write(&a, [0xff, b'\n']).unwrap();
-        let fx = effects(|cx| ed.reload_from_disk(id, cx));
+        let fx = with_cx(|cx| ed.reload_from_disk(id, cx));
         assert_eq!(notes(&fx), vec![(Level::Error, "a.txt is not valid UTF-8; not reloaded".to_string())]);
         assert_eq!(ed.buffers[0].text(), "xa\n");
         assert!(ed.buffers[0].dirty());
 
         std::fs::remove_file(&a).unwrap();
-        let fx = effects(|cx| ed.reload_from_disk(id, cx));
+        let fx = with_cx(|cx| ed.reload_from_disk(id, cx));
         let n = notes(&fx);
         assert_eq!(n.len(), 1, "{n:?}");
         assert_eq!(n[0].0, Level::Error);
@@ -892,7 +881,7 @@ mod tests {
         assert!(n[0].1.contains("a.txt"), "{}", n[0].1);
 
         std::fs::write(&a, "xa\n").unwrap();
-        let fx = effects(|cx| ed.reload_from_disk(id, cx));
+        let fx = with_cx(|cx| ed.reload_from_disk(id, cx));
         assert!(notes(&fx).is_empty());
         assert!(!fx.iter().any(|e| matches!(e, Effect::History(_))), "same text, nothing captured");
         assert!(!ed.buffers[0].dirty());
@@ -911,7 +900,7 @@ mod tests {
         let end = ed.buffers[0].len_chars();
         ed.buffers[0].view.set_sel(Selection::point(end));
         ed.buffers[0].insert("!", TxKind::Typing);
-        effects(|cx| assert!(ed.save(0, cx)));
+        with_cx(|cx| assert!(ed.save(0, cx)));
         // `.editorconfig` may override the final newline; the default is the
         // reference, as in `save_keeps_unicode_separators_byte_for_byte`.
         let want: &[u8] = if Config::default().editor.final_newline { b"\xEF\xBB\xBFone\r\ntwo!\r\n" } else { b"\xEF\xBB\xBFone\r\ntwo!" };
@@ -919,12 +908,12 @@ mod tests {
 
         std::fs::write(&a, b"\xEF\xBB\xBFthree\r\n").unwrap();
         let id = ed.buffers[0].id;
-        effects(|cx| ed.reload_from_disk(id, cx));
+        with_cx(|cx| ed.reload_from_disk(id, cx));
         assert_eq!(ed.buffers[0].text(), "\u{feff}three\r\n");
         assert_eq!(ed.buffers[0].line_ending, LineEnding::CrLf);
         ed.buffers[0].view.set_sel(Selection::point(1));
         ed.buffers[0].insert("x", TxKind::Typing);
-        effects(|cx| assert!(ed.save(0, cx)));
+        with_cx(|cx| assert!(ed.save(0, cx)));
         assert_eq!(std::fs::read(&a).unwrap(), b"\xEF\xBB\xBFxthree\r\n");
     }
 }

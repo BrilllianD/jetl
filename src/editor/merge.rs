@@ -1128,7 +1128,7 @@ mod tests {
 
     use super::*;
     use crate::config::Config;
-    use crate::workspace::Workspace;
+    use crate::ctx::with_cx;
 
     const BASE: &str = "fn main() {\n    one();\n    two();\n    three();\n    four();\n    five();\n}\n";
     const OURS: &str = "fn main() {\n    ONE();\n    two();\n    three();\n    four();\n    five_ours();\n}\n";
@@ -1138,22 +1138,14 @@ mod tests {
         MergeTexts { base: BASE.into(), ours: OURS.into(), theirs: THEIRS.into() }
     }
 
-    fn with_cx<T>(f: impl FnOnce(&mut Ctx) -> T) -> (T, Vec<Effect>) {
-        let (config, theme, workspace) = (Config::default(), Theme::default(), Workspace::new(PathBuf::from("/tmp")));
-        let (bus, _rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut cx = Ctx { effects: Vec::new(), config: &config, theme: &theme, workspace: &workspace, bus };
-        let out = f(&mut cx);
-        (out, cx.effects)
-    }
-
     fn act(ed: &mut Editor, a: MergeAction) -> Vec<Effect> {
-        let fx = with_cx(|cx| ed.handle_action(&EditorAction::Merge(a), cx)).1;
+        let fx = with_cx(|cx| ed.handle_action(&EditorAction::Merge(a), cx));
         ed.check_invariants();
         fx
     }
 
     fn edit(ed: &mut Editor, a: EditorAction) -> Vec<Effect> {
-        let fx = with_cx(|cx| ed.handle_action(&a, cx)).1;
+        let fx = with_cx(|cx| ed.handle_action(&a, cx));
         ed.check_invariants();
         fx
     }
@@ -1382,7 +1374,7 @@ mod tests {
         let fx = act(&mut ed, MergeAction::Cancel);
         assert!(matches!(fx.as_slice(), [Effect::Dialog(d)] if d.id == DialogId::MergeCancel));
         assert!(ed.merge_active());
-        let fx = with_cx(|cx| ed.merge_cancel(true, cx)).1;
+        let fx = with_cx(|cx| ed.merge_cancel(true, cx));
         assert!(fx.is_empty() && !ed.merge_active());
         assert!(ed.buffers.is_empty());
     }

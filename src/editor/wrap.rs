@@ -527,15 +527,9 @@ mod editor_tests {
 
     /// A press with `clicks` clicks, like a double click.
     fn press(ed: &mut Editor, (x, y): (u16, u16), clicks: u8, mods: KeyModifiers) -> Vec<crate::event::Effect> {
-        use crate::ctx::Ctx;
         use crate::editor::Mouse;
-        use crate::workspace::Workspace;
-        let (config, theme, workspace) = (Config::default(), Theme::default(), Workspace::new(PathBuf::from("/tmp")));
-        let (bus, _rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut cx = Ctx { effects: Vec::new(), config: &config, theme: &theme, workspace: &workspace, bus };
         let m = Mouse { kind: MouseEventKind::Down(MouseButton::Left), x, y, clicks, mods };
-        ed.handle_mouse(&m, ratatui::layout::Rect::default(), &mut cx);
-        cx.effects
+        crate::ctx::with_cx(|cx| ed.handle_mouse(&m, ratatui::layout::Rect::default(), cx))
     }
 
     #[test]

@@ -414,8 +414,8 @@ mod tests {
 
     use super::*;
     use crate::config::Config;
+    use crate::ctx::TestCtx;
     use crate::editor::selection::Selection;
-    use crate::workspace::Workspace;
     use crossterm::event::KeyModifiers;
 
     fn spec(text: &str) -> SearchSpec {
@@ -655,11 +655,8 @@ mod tests {
     }
 
     fn with_root_cx<R>(root: &Path, f: impl FnOnce(&mut Ctx) -> R) -> (R, Vec<Effect>) {
-        let config = Config::default();
-        let theme = Theme::default();
-        let workspace = Workspace::new(root.to_path_buf());
-        let (bus, _rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut cx = Ctx { effects: Vec::new(), config: &config, theme: &theme, workspace: &workspace, bus };
+        let t = TestCtx::at(root);
+        let mut cx = t.cx();
         let r = f(&mut cx);
         (r, cx.effects)
     }

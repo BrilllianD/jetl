@@ -393,6 +393,7 @@ pub fn summary(c: Counts) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ctx::TestCtx;
     use crate::lsp::diagnostics::Severity;
     use crate::lsp::diagnostics::tests::diag;
 
@@ -442,12 +443,11 @@ mod tests {
         Related { path: PathBuf::from(path), range: lsp_types::Range::new(at, at), message: message.into() }
     }
 
-    #[tokio::test]
-    async fn related_rows_open_their_location() {
+    #[test]
+    fn related_rows_open_their_location() {
         use crate::lsp::sync::DocEdit;
-        let (app, dir) = crate::app::tests::test_app("problems-related");
-        let mut cx =
-            Ctx { effects: Vec::new(), config: &app.config, theme: &app.theme, workspace: &app.workspace, bus: app.bus_tx.clone() };
+        let t = TestCtx::new();
+        let mut cx = t.cx();
         let a = PathBuf::from("/r/a.rs");
         let mut d = diag(3, 0, 3, 1, Severity::Error, "e");
         d.related = vec![related("/r/a.rs", 1, "here"), related("/r/b.rs", 5, "there")];
@@ -472,8 +472,6 @@ mod tests {
         assert_eq!(store.get(&a)[0].range.start.line, 4);
         assert_eq!(p.list.selected, 3);
         assert_eq!(p.selected(&store).and_then(|s| s.related).map(|r| r.message.as_str()), Some("there"));
-        drop(cx);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
