@@ -609,7 +609,7 @@ pub fn render(buf: &mut Buffer, screen: &mut Screen, area: Rect, o: &RenderOpts)
         buf.fold_candidates(window.clone()).iter().filter(|_| o.fold_marks).map(|f| buf.rope().char_to_line(f.start)).collect();
 
     let theme = o.theme;
-    let rope = &buf.rope().clone();
+    let rope = &rope;
     let rows =
         Rows::view(&buf.view.folds, &buf.view.wrap, &buf.view.fillers, rope, buf.version()).with_inlays(&buf.inlays, &buf.inline_values);
     let sels = &buf.view.sels;

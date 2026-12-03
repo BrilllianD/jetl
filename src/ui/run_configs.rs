@@ -20,8 +20,7 @@ use crate::run::{MatcherKind, Origin, RunTask, TaskCommand, split_words};
 use crate::ui::settings::move_list;
 use crate::ui::toasts::wrap;
 use crate::ui::widgets::list::ListState;
-use crate::util::text::fit;
-use crate::util::text::quote_word;
+use crate::util::text::{fit, quote_word};
 
 /// A field of the form.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

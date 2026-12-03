@@ -69,9 +69,9 @@ fn doctor_takes_a_root_and_exits_1_when_a_tool_is_missing() {
             .output()
             .unwrap()
     };
-    let ok = run(&dir.join("root"));
-    let stdout = String::from_utf8_lossy(&ok.stdout).into_owned();
-    assert_eq!(ok.status.code(), Some(1), "{stdout}");
+    let found = run(&dir.join("root"));
+    let stdout = String::from_utf8_lossy(&found.stdout).into_owned();
+    assert_eq!(found.status.code(), Some(1), "{stdout}");
     assert!(stdout.contains(" missing."), "{stdout}");
     let bad = run(&dir.join("nope"));
     let stderr = String::from_utf8_lossy(&bad.stderr).into_owned();

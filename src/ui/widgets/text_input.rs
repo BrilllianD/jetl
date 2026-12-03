@@ -347,6 +347,10 @@ impl TextInput {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+
     #[test]
     fn caret_steps_over_grapheme_clusters() {
         let mut i = TextInput::new(false).with_text("ae\u{301}b");
@@ -364,10 +368,6 @@ mod tests {
         i.delete();
         assert_eq!(i.text, "x");
     }
-
-    use super::*;
-    use ratatui::Terminal;
-    use ratatui::backend::TestBackend;
 
     fn draw(input: &mut TextInput, term: &mut Terminal<TestBackend>) {
         let w = term.size().unwrap().width;
