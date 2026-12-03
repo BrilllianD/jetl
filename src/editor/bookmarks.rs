@@ -586,17 +586,9 @@ impl Editor {
     pub(super) fn retarget_closed(&mut self, from: &Path, to: &Path) {
         use std::collections::btree_map::Entry;
         // Files that stay put go back first, so a moved file's marks never overwrite a mark already at the destination.
-        let (mut moved, stay) = (Vec::new(), &mut self.closed_bookmarks);
-        for (p, lines) in std::mem::take(stay) {
-            match super::nav::moved_path(&p, from, to) {
-                Some(q) => moved.push((q, lines)),
-                None => {
-                    stay.insert(p, lines);
-                }
-            }
-        }
+        let moved = split_moved(&mut self.closed_bookmarks, from, to);
         for (q, lines) in moved {
-            let dest = stay.entry(q).or_default();
+            let dest = self.closed_bookmarks.entry(q).or_default();
             for (line, b) in lines {
                 match dest.entry(line) {
                     Entry::Vacant(e) => {
@@ -606,22 +598,28 @@ impl Editor {
                 }
             }
         }
-        let (mut moved, stay) = (Vec::new(), &mut self.closed_breakpoints);
-        for (p, lines) in std::mem::take(stay) {
-            match super::nav::moved_path(&p, from, to) {
-                Some(q) => moved.push((q, lines)),
-                None => {
-                    stay.insert(p, lines);
-                }
-            }
-        }
+        let moved = split_moved(&mut self.closed_breakpoints, from, to);
         for (q, lines) in moved {
-            let dest = stay.entry(q).or_default();
+            let dest = self.closed_breakpoints.entry(q).or_default();
             for (line, spec) in lines {
                 dest.entry(line).or_insert(spec);
             }
         }
     }
+}
+
+/// Take out of `map` the entries whose path moves from `from` to `to`, keyed by their new path; the rest stay in `map`.
+fn split_moved<V>(map: &mut std::collections::BTreeMap<PathBuf, V>, from: &Path, to: &Path) -> Vec<(PathBuf, V)> {
+    let mut moved = Vec::new();
+    for (p, v) in std::mem::take(map) {
+        match super::nav::moved_path(&p, from, to) {
+            Some(q) => moved.push((q, v)),
+            None => {
+                map.insert(p, v);
+            }
+        }
+    }
+    moved
 }
 
 #[cfg(test)]
@@ -664,6 +662,24 @@ mod tests {
         assert_eq!(ed.closed_bookmarks[&a], [(3, digit(1)), (5, plain())].into());
         assert_eq!(ed.closed_breakpoints.keys().collect::<Vec<_>>(), [&a]);
         assert_eq!(ed.closed_breakpoints[&a], [(3, cond)].into());
+    }
+
+    #[test]
+    fn rename_onto_a_vacant_path_moves_closed_marks_intact() {
+        use crate::config::Config;
+        use crate::editor::Editor;
+        use crate::editor::buffer::BreakpointSpec;
+        use std::path::PathBuf;
+        let (a, b) = (PathBuf::from("/tmp/a.txt"), PathBuf::from("/tmp/b.txt"));
+        let spec = BreakpointSpec { condition: Some("x > 1".into()), log_message: None, hit_condition: None, enabled: true };
+        let mut ed = Editor::new(&Config::default());
+        ed.closed_bookmarks.insert(a.clone(), [(3, digit(1)), (5, plain())].into());
+        ed.closed_breakpoints.insert(a.clone(), [(4, spec.clone())].into());
+        ed.retarget_closed(&a, &b);
+        assert_eq!(ed.closed_bookmarks.keys().collect::<Vec<_>>(), [&b]);
+        assert_eq!(ed.closed_bookmarks[&b], [(3, digit(1)), (5, plain())].into());
+        assert_eq!(ed.closed_breakpoints.keys().collect::<Vec<_>>(), [&b]);
+        assert_eq!(ed.closed_breakpoints[&b], [(4, spec)].into());
     }
 
     fn digit(d: u8) -> Bookmark {

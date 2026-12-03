@@ -3261,7 +3261,7 @@ mod tests {
     #[test]
     fn replace_all_at_the_match_cap_says_so() {
         let mut ed = editor_with("a.txt", &"a".repeat(100_001));
-        let notes = with_cx(|cx| {
+        let effects = crate::ctx::with_cx(|cx| {
             ed.handle_action(&EditorAction::Replace, cx);
             let s = ed.active_buffer_mut().unwrap().view.search.as_mut().unwrap();
             s.query.set_text("a");
@@ -3269,7 +3269,8 @@ mod tests {
             ed.handle_action(&EditorAction::ReplaceAll, cx);
         });
         assert_eq!(ed.active_buffer().unwrap().text().matches('a').count(), 1);
-        assert!(notes.contains(&"Replaced the first 100000 occurrences; run Replace All again for the rest".to_string()), "{notes:?}");
+        let msg = "Replaced the first 100000 occurrences; run Replace All again for the rest";
+        assert!(effects.iter().any(|e| matches!(e, Effect::Notify(Level::Warn, t) if t == msg)), "{effects:?}");
     }
 
     #[test]
