@@ -535,7 +535,7 @@ mod tests {
     #[test]
     fn js_titles_unescape() {
         assert_eq!(js_unescape(r#"it\'s \"q\" a\\b \n \x41 B \u{43} \z"#), "it's \"q\" a\\b \n A B C z");
-        for kept in [r"\xZZ", r"\x4", r"\u{110000}", r"\u{4G}", r"\u{", r"\u004"] {
+        for kept in [r"\xZZ", r"\x4", r"\u{110000}", r"\u{4G}", r"\u{", r"\u004", r"\xé", r"\u{é}", r"\u{}"] {
             assert_eq!(js_unescape(kept), kept);
         }
         assert_eq!(js_unescape(r"\u{0041}"), "A");
