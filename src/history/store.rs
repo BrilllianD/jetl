@@ -1942,6 +1942,9 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn write_index_removes_its_temp_when_the_write_fails() {
+        if !std::path::Path::new("/dev/full").exists() {
+            return;
+        }
         let dir = temp("tmp-write-fails");
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("index.jsonl");

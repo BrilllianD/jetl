@@ -180,8 +180,9 @@ pub struct Prepared {
 
 /// Remove a finished run's files: the todo always, the message files unless a
 /// rebase is still in progress (`--continue` runs their `exec` lines). Blocking.
-/// The work directory stays (one empty 0700 directory per process): another run
-/// in this process may be writing into it, and removing it would fail that write.
+/// The work directory stays (one 0700 directory per process, which keeps a stopped
+/// rebase's message files): another run in this process may be writing into it,
+/// and removing it would fail that write.
 pub fn cleanup(root: &Path, files: &[PathBuf]) {
     let Some(todo) = files.first() else { return };
     let _ = std::fs::remove_file(todo).map_err(|e| tracing::debug!("rebase cleanup {}: {e}", todo.display()));
