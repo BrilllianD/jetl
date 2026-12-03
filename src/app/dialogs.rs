@@ -1,8 +1,8 @@
 //! Dialog answers.
 
-use super::{AfterSave, App, Ctx};
+use super::{App, Ctx};
 use crate::editor::{Mnemonic, group_name};
-use crate::event::Level;
+use crate::event::{AfterSave, Level};
 use crate::files::ops::{FsOp, check_name};
 use crate::git::model::BranchOp;
 use crate::git::{BranchInfo, GitRequest};

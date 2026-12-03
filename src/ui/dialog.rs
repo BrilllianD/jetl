@@ -262,13 +262,13 @@ pub enum DialogId {
     /// (`App::finish_save_as`). Esc drops the continuation.
     SaveAs {
         id: crate::editor::buffer::BufferId,
-        then: crate::app::AfterSave,
+        then: crate::event::AfterSave,
     },
     /// Save As onto an existing file: Overwrite / Cancel.
     SaveAsOverwrite {
         id: crate::editor::buffer::BufferId,
         path: std::path::PathBuf,
-        then: crate::app::AfterSave,
+        then: crate::event::AfterSave,
     },
     /// New Scratch File: item 0 is plain text, `i` is `LANGUAGES[i - 1]`.
     NewScratch,

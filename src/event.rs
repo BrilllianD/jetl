@@ -1,6 +1,7 @@
 //! Messages flowing from background services into the app loop.
 
 use std::path::PathBuf;
+use std::time::{Instant, SystemTime};
 
 use crate::ui::focus::PanelId;
 
@@ -9,6 +10,44 @@ pub enum Level {
     Info,
     Warn,
     Error,
+}
+
+#[derive(Debug, Clone)]
+pub struct Notification {
+    pub level: Level,
+    pub text: String,
+    pub at: Instant,
+    /// Wall clock time, shown in the Event Log.
+    pub wall: SystemTime,
+    /// Logged only: never offered to the status bar.
+    pub quiet: bool,
+}
+
+/// What to do once a Save As (or the save of every buffer) succeeded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AfterSave {
+    /// Nothing: an explicit Save As or Save.
+    Nothing,
+    /// Save All: the next untitled buffer.
+    SaveAll,
+    /// Quit once no untitled buffer is left unsaved.
+    Quit,
+    /// Close this buffer's tabs.
+    CloseTab(crate::editor::buffer::BufferId),
+    /// Close every tab.
+    CloseAll,
+    /// Close these buffers (close others, close all but pinned).
+    CloseTabs(Vec<crate::editor::buffer::BufferId>),
+    /// Switch the project root.
+    SwitchRoot(PathBuf),
+}
+
+impl AfterSave {
+    /// Whether its save may wait for the formatter: not when the file
+    /// must be written at once (closing, quitting, switching roots).
+    pub(crate) fn formats(&self) -> bool {
+        matches!(self, AfterSave::Nothing | AfterSave::SaveAll)
+    }
 }
 
 /// What a layout op does once its write has succeeded (`App::layouts_loaded`);
@@ -467,7 +506,7 @@ pub enum Effect {
     /// `then`.
     SaveAs {
         id: crate::editor::buffer::BufferId,
-        then: crate::app::AfterSave,
+        then: AfterSave,
     },
     /// `quiet` (autosave) skips the "Saved" log entry.
     FileSaved {

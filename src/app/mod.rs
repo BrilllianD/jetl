@@ -17,7 +17,7 @@ use crate::config::theme::Theme;
 use crate::config::{Config, Paths};
 use crate::dispatch::{Dispatch, Dispatcher, Mode, is_text_input};
 use crate::editor::Editor;
-use crate::event::{AppMsg, Effect, Level};
+use crate::event::{AppMsg, Effect, Level, Notification};
 use crate::files::ProjectPanel;
 use crate::git::{GitPanel, GitService};
 use crate::tui::Term;
@@ -41,7 +41,6 @@ use crate::ctx::Ctx;
 pub use debug::Prepared;
 pub use lsp::LspStatus;
 pub use lsp_nav::{FallbackUsages, UsagesFor};
-pub use save_as::AfterSave;
 
 // Declared after `ctx!` so the submodules can use it.
 mod clipboard;
@@ -94,17 +93,6 @@ mod snapshot_tests;
 
 /// When the log grows past this, its older half is dropped.
 const NOTIFICATIONS_MAX: usize = 200;
-
-#[derive(Debug, Clone)]
-pub struct Notification {
-    pub level: Level,
-    pub text: String,
-    pub at: Instant,
-    /// Wall clock time, shown in the Event Log.
-    pub wall: SystemTime,
-    /// Logged only: never offered to the status bar.
-    pub quiet: bool,
-}
 
 /// The palette's cached file list of the current root.
 #[derive(Debug, Default)]

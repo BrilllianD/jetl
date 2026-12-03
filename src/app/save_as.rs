@@ -17,36 +17,9 @@ use std::path::PathBuf;
 
 use super::{App, Ctx};
 use crate::editor::buffer::BufferId;
-use crate::event::Level;
+use crate::event::{AfterSave, Level};
 use crate::git::BlobWhich;
 use crate::ui::dialog::{Dialog, DialogId};
-
-/// What to do once a Save As (or the save of every buffer) succeeded.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AfterSave {
-    /// Nothing: an explicit Save As or Save.
-    Nothing,
-    /// Save All: the next untitled buffer.
-    SaveAll,
-    /// Quit once no untitled buffer is left unsaved.
-    Quit,
-    /// Close this buffer's tabs.
-    CloseTab(BufferId),
-    /// Close every tab.
-    CloseAll,
-    /// Close these buffers (close others, close all but pinned).
-    CloseTabs(Vec<BufferId>),
-    /// Switch the project root.
-    SwitchRoot(PathBuf),
-}
-
-impl AfterSave {
-    /// Whether its save may wait for the formatter: not when the file
-    /// must be written at once (closing, quitting, switching roots).
-    pub(super) fn formats(&self) -> bool {
-        matches!(self, AfterSave::Nothing | AfterSave::SaveAll)
-    }
-}
 
 impl App {
     /// Ask where to save buffer `id`, prefilled with its path relative to
