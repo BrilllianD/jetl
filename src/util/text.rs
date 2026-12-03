@@ -106,6 +106,12 @@ pub fn line_count_inclusive(s: &str) -> usize {
     lines_inclusive(s).count()
 }
 
+/// `w` as one shell word: bare when it is plain, else single-quoted.
+pub fn quote_word(w: &str) -> String {
+    let plain = !w.is_empty() && w.chars().all(|c| c.is_ascii_alphanumeric() || "-_./=:+,@%".contains(c));
+    if plain { w.to_string() } else { format!("'{}'", w.replace('\'', r"'\''")) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

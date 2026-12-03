@@ -22,7 +22,8 @@ use super::session::SessionId;
 use crate::event::AppMsg;
 use crate::run::caret::RustTest;
 use crate::run::matcher::{Matcher, RunLine};
-use crate::run::process::{LineSplitter, RunEnd, Spawned, Spec, clean, kill_group, pump, spawn};
+use crate::run::process::{LineSplitter, RunEnd, Spawned, Spec, clean, pump, spawn};
+use crate::util::proc::kill_group;
 
 /// A line longer than this with no newline stops being collected for parsing and is shown as text.
 const MAX_JSON_LINE: usize = 4 * 1024 * 1024;

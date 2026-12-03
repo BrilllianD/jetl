@@ -14,10 +14,12 @@ use crate::run::matcher::{Matcher, RunLine};
 use crate::run::panel::Status;
 use crate::run::process::{self, RunEnd, RunGate, Spec};
 use crate::run::testing::{Runner, rerun_failed};
-use crate::run::{MatcherKind, Origin, RunTask, TaskCommand, quote_word};
+use crate::run::{MatcherKind, Origin, RunTask, TaskCommand};
 use crate::ui::focus::{PanelId, ToolWindowId};
 use crate::ui::palette::Source;
+use crate::util::proc::kill_group;
 use crate::util::seq::{Applied, is_newest};
+use crate::util::text::quote_word;
 
 /// The process words to start and the command shown in the Run window. A
 /// word-list command whose output is read as tests gets the flag its runner
@@ -92,7 +94,7 @@ struct Job {
 
 impl Job {
     fn kill(&self) {
-        process::kill_group(self.pid.load(Ordering::SeqCst));
+        kill_group(self.pid.load(Ordering::SeqCst));
     }
 }
 

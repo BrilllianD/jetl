@@ -15,7 +15,7 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use super::matcher::{Matcher, RunLine, Severity};
 use crate::event::AppMsg;
-use crate::util::proc::GroupGuard;
+use crate::util::proc::{GroupGuard, kill_group};
 
 /// Lines are sent at most this often.
 pub(crate) const BATCH: Duration = Duration::from_millis(50);
@@ -101,8 +101,6 @@ pub fn spawn_with_input(spec: &Spec, input: Option<Vec<u8>>) -> std::io::Result<
     let pid = child.id().ok_or_else(|| std::io::Error::other("the process exited at once"))?;
     Ok(Spawned { pid, child, output, guard: GroupGuard::new(Some(pid)) })
 }
-
-pub use crate::util::proc::kill_group;
 
 /// A byte gauge over the lines on their way from the reader thread to the Run window, or held on the app bus while
 /// the main thread is stalled. The reader thread charges each line and drops it, counting its bytes, when the gauge

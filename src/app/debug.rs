@@ -43,12 +43,14 @@ use crate::event::{AppMsg, Effect, Level};
 use crate::lsp::client::{Conn, LineTap, spawn_logged, spawn_logged_tapped, spawn_process, spawn_tied_to_thread};
 use crate::run::caret::RustTest;
 use crate::run::matcher::{Link, RunLine, Severity};
-use crate::run::process::{RunEnd, Spec, clean, kill_group};
-use crate::run::{Origin, RunTask, load_tasks, quote_word};
+use crate::run::process::{RunEnd, Spec, clean};
+use crate::run::{Origin, RunTask, load_tasks};
 use crate::ui::dialog::{BreakpointField, Dialog, DialogId};
 use crate::ui::focus::{PanelId, ToolWindowId};
 use crate::ui::menu::{ContextMenu, MenuItem};
 use crate::ui::palette::{BreakpointItem, ExceptionFilterItem, ProcessItem, Source, display_path};
+use crate::util::proc::kill_group;
+use crate::util::text::quote_word;
 use crate::workspace::SavedFilter;
 
 /// The adapter of a `client-addr` transport: listens on a private unix socket, starts `adapter.command` with `${socket}` filled

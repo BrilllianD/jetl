@@ -11,7 +11,7 @@ use crate::ui::dialog::{Dialog, DialogId, DialogKind, DialogResult};
 /// each word shell-quoted, `--` only when a path starts with `-`.
 fn stage_and_continue_label(rels: &[String], args: &[String]) -> String {
     let dashes = if rels.iter().any(|r| r.starts_with('-')) { " --" } else { "" };
-    let word = |w: &String| crate::run::quote_word(w);
+    let word = |w: &String| crate::util::text::quote_word(w);
     format!(
         "git add{dashes} {} && git {}",
         rels.iter().map(word).collect::<Vec<_>>().join(" "),

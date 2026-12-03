@@ -16,6 +16,8 @@ use std::path::Path;
 
 use serde::Deserialize;
 
+use crate::util::text::quote_word;
+
 /// `[run]` in config.toml. `.jetl/run.toml` has the same shape, but its tasks and its debug blocks are parsed apart.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
@@ -135,12 +137,6 @@ impl TaskCommand {
             TaskCommand::Argv(v) => v.iter().map(|w| quote_word(w)).collect::<Vec<_>>().join(" "),
         }
     }
-}
-
-/// `w` as one shell word: bare when it is plain, else single-quoted.
-pub fn quote_word(w: &str) -> String {
-    let plain = !w.is_empty() && w.chars().all(|c| c.is_ascii_alphanumeric() || "-_./=:+,@%".contains(c));
-    if plain { w.to_string() } else { format!("'{}'", w.replace('\'', r"'\''")) }
 }
 
 /// Split `s` into words like a POSIX shell: whitespace separates, `'..'` is

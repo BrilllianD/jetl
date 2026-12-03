@@ -153,7 +153,7 @@ pub fn todo_text(entries: &[TodoEntry], msg_file: impl Fn(usize) -> PathBuf) -> 
             let file = msg_file(i);
             text.push_str(&format!(
                 "exec git commit --amend --only --no-verify --cleanup=whitespace -F {}\n",
-                crate::run::quote_word(&file.to_string_lossy())
+                crate::util::text::quote_word(&file.to_string_lossy())
             ));
         } else {
             text.push_str(&format!("{} {} {}\n", e.action.word(), e.sha, e.subject));
@@ -164,7 +164,7 @@ pub fn todo_text(entries: &[TodoEntry], msg_file: impl Fn(usize) -> PathBuf) -> 
 
 /// Git arguments (after `cli`'s own) of the run.
 pub fn rebase_args(plan: &RebasePlan, todo: &Path) -> Vec<String> {
-    let editor = format!("sequence.editor=cp {}", crate::run::quote_word(&todo.to_string_lossy()));
+    let editor = format!("sequence.editor=cp {}", crate::util::text::quote_word(&todo.to_string_lossy()));
     let mut v = cli::args(&["-c", "commit.cleanup=strip", "-c", &editor, "rebase", "-i"]);
     v.push(plan.base.clone().unwrap_or_else(|| "--root".into()));
     v

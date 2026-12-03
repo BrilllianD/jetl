@@ -8,7 +8,8 @@ use std::path::{Path, PathBuf};
 use serde_json::{Map, Value, json};
 
 use super::config::{DebugBlock, PICK_PROCESS, StartRequest};
-use crate::run::{Origin, RunTask, TaskCommand, quote_word};
+use crate::run::{Origin, RunTask, TaskCommand};
+use crate::util::text::quote_word;
 
 /// Where VS Code keeps its debug configurations, relative to the project root.
 pub const FILE: &str = ".vscode/launch.json";
