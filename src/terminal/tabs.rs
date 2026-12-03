@@ -4,7 +4,6 @@
 
 use crossterm::event::{MouseButton, MouseEventKind};
 use ratatui::Frame;
-use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
 use ratatui::style::Style;
 use unicode_width::UnicodeWidthStr;
@@ -14,6 +13,7 @@ use crate::actions::{Action, AppAction};
 use crate::config::theme::Theme;
 use crate::ctx::Ctx;
 use crate::event::{Effect, Mouse};
+use crate::ui::widgets::put;
 
 pub struct TerminalTab {
     /// 1 for the first tab; shown as `Local`, else `Local (n)`.
@@ -227,17 +227,6 @@ impl TerminalTabs {
             bx += 1;
         }
     }
-}
-
-/// Write `text` at `*x` clipped to `right`, advance `*x`, return its rect.
-fn put(buf: &mut Buffer, x: &mut u16, y: u16, right: u16, text: &str, style: Style) -> Rect {
-    let w = (text.width() as u16).min(right.saturating_sub(*x));
-    if w > 0 {
-        buf.set_stringn(*x, y, text, w as usize, style);
-    }
-    let r = Rect::new(*x, y, w, 1);
-    *x += w;
-    r
 }
 
 #[cfg(test)]

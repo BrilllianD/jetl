@@ -40,6 +40,7 @@ use crate::ui::focus::PanelId;
 use crate::ui::menu::{ContextMenu, MenuItem};
 use crate::ui::tool_window_block;
 use crate::ui::widgets::list::ListState;
+use crate::ui::widgets::put;
 
 /// Below this many columns inside the window, the list and the diff take
 /// turns: the focused one fills the width.
@@ -1054,17 +1055,6 @@ impl LocalHistoryPanel {
         let hits = render_diff_header(buf, (r.x + 1, r.y, r.right()), &title, style, toggles, theme);
         self.hits.extend(hits.into_iter().map(|(t, rect)| (Btn::Toggle(t), rect)));
     }
-}
-
-/// Write `text` at `*x` clipped to `right`, advance `*x`, return its rect.
-fn put(buf: &mut Screen, x: &mut u16, y: u16, right: u16, text: &str, style: Style) -> Rect {
-    let w = (text.width() as u16).min(right.saturating_sub(*x));
-    if w > 0 {
-        buf.set_stringn(*x, y, text, w as usize, style);
-    }
-    let r = Rect::new(*x, y, w, 1);
-    *x += w;
-    r
 }
 
 /// "  +3 lines" / "  −1 line" with `sign` in front.

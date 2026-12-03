@@ -29,9 +29,10 @@ use crate::config::theme::Theme;
 use crate::ctx::Ctx;
 use crate::event::{Effect, Mouse};
 use crate::run::matcher::RunLine;
-use crate::run::panel::{MAX_LINES, draw_line, put, row_style};
+use crate::run::panel::{MAX_LINES, draw_line, row_style};
 use crate::ui::tool_window_block;
 use crate::ui::widgets::list::ListState;
+use crate::ui::widgets::put;
 use crate::util::text::fit;
 
 /// Where a Debug start is before any session is live. The session's phase takes over once it runs.

@@ -1,4 +1,7 @@
+use ratatui::buffer::Buffer;
+use ratatui::layout::Rect;
 use ratatui::style::Style;
+use unicode_width::UnicodeWidthStr;
 
 pub mod file_rows;
 pub mod list;
@@ -21,4 +24,15 @@ pub fn runs(text: &str, style_of: impl Fn(usize) -> Style) -> Vec<(String, Style
         }
     }
     out
+}
+
+/// Write `text` at `(*x, y)`, clipped at column `right`; advance `x` and return the written cells.
+pub fn put(buf: &mut Buffer, x: &mut u16, y: u16, right: u16, text: &str, style: Style) -> Rect {
+    let w = (text.width() as u16).min(right.saturating_sub(*x));
+    if w > 0 {
+        buf.set_stringn(*x, y, text, w as usize, style);
+    }
+    let r = Rect::new(*x, y, w, 1);
+    *x += w;
+    r
 }

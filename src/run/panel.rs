@@ -29,6 +29,7 @@ use crate::event::{Effect, Level, Mouse};
 use crate::ui::menu::{ContextMenu, MenuItem};
 use crate::ui::tool_window_block;
 use crate::ui::widgets::list::ListState;
+use crate::ui::widgets::put;
 
 /// Output lines kept per run.
 pub const MAX_LINES: usize = 10_000;
@@ -733,17 +734,6 @@ pub(crate) fn draw_line(
             buf.set_stringn(x0, y, &line.text, width, style);
         }
     }
-}
-
-/// Write `text` at `*x` clipped to `right`, advance `*x`, return its rect.
-pub(crate) fn put(buf: &mut ratatui::buffer::Buffer, x: &mut u16, y: u16, right: u16, text: &str, style: Style) -> Rect {
-    let w = (text.width() as u16).min(right.saturating_sub(*x));
-    if w > 0 {
-        buf.set_stringn(*x, y, text, w as usize, style);
-    }
-    let r = Rect::new(*x, y, w, 1);
-    *x += w;
-    r
 }
 
 fn status_text(h: &Header, theme: &Theme) -> (&'static str, String, Style) {

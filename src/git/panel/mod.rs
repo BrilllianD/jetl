@@ -36,6 +36,7 @@ use crate::ui::focus::PanelId;
 use crate::ui::menu::MenuItem;
 use crate::ui::tool_window_block;
 use crate::ui::widgets::list::ListState;
+use crate::ui::widgets::put;
 use crate::ui::widgets::text_input::TextInput;
 
 mod branches;
@@ -992,17 +993,6 @@ impl GitPanel {
             buf.set_stringn(r.x, r.y + i as u16, line, r.width as usize, st);
         }
     }
-}
-
-/// Write `text` at `*x` clipped to `right`, advance `*x`, return its rect.
-fn put(buf: &mut Screen, x: &mut u16, y: u16, right: u16, text: &str, style: Style) -> Rect {
-    let w = (text.width() as u16).min(right.saturating_sub(*x));
-    if w > 0 {
-        buf.set_stringn(*x, y, text, w as usize, style);
-    }
-    let r = Rect::new(*x, y, w, 1);
-    *x += w;
-    r
 }
 
 #[cfg(test)]
