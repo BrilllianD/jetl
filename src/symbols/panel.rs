@@ -156,7 +156,7 @@ impl StructurePanel {
                 buf.set_style(Rect::new(r.x, y, r.width, 1), base);
             }
             let right = r.right();
-            let x = r.x + 1 + (2 * s.depth as u16).min(r.width / 2);
+            let x = r.x + 1 + s.depth.saturating_mul(2).min((r.width / 2) as usize) as u16;
             if x >= right {
                 continue;
             }
@@ -166,5 +166,27 @@ impl StructurePanel {
                 buf.set_stringn(nx, y, &kind, (right - nx) as usize, if selected { base } else { theme.dim });
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+
+    use super::*;
+
+    #[test]
+    fn deep_symbol_indent_is_clamped() {
+        let mut p = StructurePanel {
+            symbols: vec![Symbol { name: "f".into(), kind: "function", line: 0, col: 0, start_line: 0, end_line: 0, depth: 40_000 }],
+            ..Default::default()
+        };
+        p.state.set_len(1);
+        let mut term = Terminal::new(TestBackend::new(30, 5)).unwrap();
+        let theme = Theme::default();
+        term.draw(|f| p.render(f, Rect::new(0, 0, 30, 5), false, &theme)).unwrap();
+        let buf = term.backend().buffer();
+        assert_eq!(buf[(1 + 1 + 14, 1)].symbol(), "f");
     }
 }

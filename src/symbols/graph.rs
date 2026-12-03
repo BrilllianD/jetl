@@ -58,6 +58,11 @@ pub fn find(index: &SymbolIndex, path: &str, name: &str, line: usize) -> Option<
     index.file(path)?.symbols.iter().position(|s| &*s.name == name && s.line == line)
 }
 
+/// The one order of definitions: path, then line, then col.
+fn by_position(a: &Def, b: &Def) -> std::cmp::Ordering {
+    a.path.cmp(&b.path).then(a.symbol.line.cmp(&b.symbol.line)).then(a.symbol.col.cmp(&b.symbol.col))
+}
+
 /// `resolve` with the near files of `from` already known.
 fn pick(index: &mut SymbolIndex, name: &str, from: &str, near: &HashSet<Arc<str>>) -> Vec<Def> {
     let found = index.defs_of(name);
@@ -72,7 +77,7 @@ fn pick(index: &mut SymbolIndex, name: &str, from: &str, near: &HashSet<Arc<str>
     };
     let Some(best) = found.iter().map(|(p, _)| group(p)).min() else { return Vec::new() };
     let mut defs: Vec<Def> = found.into_iter().filter(|(p, _)| group(p) == best).map(|(path, symbol)| Def { path, symbol }).collect();
-    defs.sort_by(|a, b| a.path.cmp(&b.path).then(a.symbol.line.cmp(&b.symbol.line)).then(a.symbol.col.cmp(&b.symbol.col)));
+    defs.sort_by(by_position);
     defs
 }
 
@@ -117,7 +122,7 @@ pub fn callers(index: &SymbolIndex, name: &str) -> Vec<Def> {
 
 /// Sorts by path, line, col and drops repeats of the same definition (what `callers` did inline).
 pub fn sort_defs(defs: &mut Vec<Def>) {
-    defs.sort_by(|a, b| a.path.cmp(&b.path).then(a.symbol.line.cmp(&b.symbol.line)).then(a.symbol.col.cmp(&b.symbol.col)));
+    defs.sort_by(by_position);
     defs.dedup_by(|a, b| a.path == b.path && a.symbol.line == b.symbol.line && a.symbol.col == b.symbol.col);
 }
 
