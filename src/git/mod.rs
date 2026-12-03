@@ -667,38 +667,31 @@ impl GitService {
                     move |generation, result| GitMsg::Diff { generation, key, result },
                 );
             }
-            DiffKey::Commit { sha, rel, old } => {
-                let (root, generation, tx) = (self.root.clone(), self.generation, self.tx.clone());
-                tokio::spawn(async move {
-                    let result = async {
-                        let old = cli::show_file(&root, &format!("{sha}^"), old.as_deref().unwrap_or(&rel)).await?;
-                        let new = cli::show_file(&root, &sha, &rel).await?;
-                        tokio::task::spawn_blocking(move || diff::DiffDoc::build(&old, &new, tab_width)).await.map_err(anyhow::Error::from)
-                    }
-                    .await;
-                    let _ = tx.send(AppMsg::Git(GitMsg::Diff { generation, key, result }));
-                });
-            }
-            DiffKey::Range { base, top, rel, old } => {
-                let (root, generation, tx) = (self.root.clone(), self.generation, self.tx.clone());
-                tokio::spawn(async move {
-                    let result = async {
-                        let old = match &base {
-                            Some(b) => cli::show_file(&root, b, old.as_deref().unwrap_or(&rel)).await?,
-                            None => Vec::new(),
-                        };
-                        let new = cli::show_file(&root, &top, &rel).await?;
-                        tokio::task::spawn_blocking(move || diff::DiffDoc::build(&old, &new, tab_width)).await.map_err(anyhow::Error::from)
-                    }
-                    .await;
-                    let _ = tx.send(AppMsg::Git(GitMsg::Diff { generation, key, result }));
-                });
-            }
+            DiffKey::Commit { sha, rel, old } => self.load_rev_diff(key, Some(format!("{sha}^")), sha, rel, old),
+            DiffKey::Range { base, top, rel, old } => self.load_rev_diff(key, base, top, rel, old),
             // The Local History window loads these itself (`App::load_local_diff`).
             DiffKey::Local { .. } | DiffKey::Text { .. } => {
                 tracing::debug!("in-memory or local history diff reached the git service: {key:?}")
             }
         }
+    }
+
+    /// Diff `rel` at `top` against `base` (read at `old` when the file was renamed);
+    /// without a base the old side is empty.
+    fn load_rev_diff(&self, key: DiffKey, base: Option<String>, top: String, rel: String, old: Option<String>) {
+        let (root, generation, tx, tab_width) = (self.root.clone(), self.generation, self.tx.clone(), self.tab_width);
+        tokio::spawn(async move {
+            let result = async {
+                let old = match &base {
+                    Some(b) => cli::show_file(&root, b, old.as_deref().unwrap_or(&rel)).await?,
+                    None => Vec::new(),
+                };
+                let new = cli::show_file(&root, &top, &rel).await?;
+                tokio::task::spawn_blocking(move || diff::DiffDoc::build(&old, &new, tab_width)).await.map_err(anyhow::Error::from)
+            }
+            .await;
+            let _ = tx.send(AppMsg::Git(GitMsg::Diff { generation, key, result }));
+        });
     }
 
     pub fn load_log(&self, skip: usize, count: usize, all: bool, filter: LogFilter) {
@@ -1062,6 +1055,36 @@ mod tests {
     impl Drop for TmpDir {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[tokio::test]
+    async fn commit_and_range_diffs_load_both_sides() {
+        let r = repo("revdiff");
+        git(&r.dir, &["mv", "a.txt", "b.txt"]);
+        r.write("b.txt", "b\n");
+        git(&r.dir, &["add", "-A"]);
+        git(&r.dir, &["commit", "-qm", "second"]);
+        let sha1 = git(&r.dir, &["rev-parse", "HEAD^"]);
+        let sha2 = git(&r.dir, &["rev-parse", "HEAD"]);
+        let (svc, mut rx) = service(&r.dir, 1);
+        let keys = [
+            (DiffKey::Commit { sha: sha2.clone(), rel: "b.txt".into(), old: Some("a.txt".into()) }, (vec!["a\n"], vec!["b\n"])),
+            (
+                DiffKey::Range { base: Some(sha1.clone()), top: sha2.clone(), rel: "b.txt".into(), old: Some("a.txt".into()) },
+                (vec!["a\n"], vec!["b\n"]),
+            ),
+            (DiffKey::Range { base: None, top: sha1.clone(), rel: "a.txt".into(), old: None }, (vec![], vec!["a\n"])),
+            (DiffKey::Commit { sha: sha1.clone(), rel: "a.txt".into(), old: None }, (vec![], vec!["a\n"])),
+        ];
+        for (key, want) in keys {
+            svc.load_diff(key.clone());
+            let GitMsg::Diff { generation, key: got, result } = next_git(&mut rx).await else { panic!("expected Diff") };
+            assert_eq!(generation, 1);
+            assert_eq!(got, key);
+            let doc = result.unwrap_or_else(|e| panic!("{key:?}: {e}"));
+            assert_eq!(doc.old, want.0, "{key:?}");
+            assert_eq!(doc.new, want.1, "{key:?}");
         }
     }
 
