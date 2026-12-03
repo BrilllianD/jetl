@@ -1,24 +1,17 @@
 //! Keyboard macros: the recorder, the saved format and the app-wide store of
 //! named macros in `state/macros.json` (shared by every project). `app/macros.rs`
-//! hooks the recorder into `App::perform`. Like `layouts.rs`, entries are kept
-//! as raw JSON on disk, so one this build cannot read survives every write; a
-//! file that is not valid JSON is never overwritten, and every write is a
-//! read-modify-write under a process-wide lock published by `write_atomic`, so
-//! two jetl processes never drop each other's macros unless they save within
-//! the same few milliseconds (the lock is per process, as in `layouts.rs`).
+//! hooks the recorder into `App::perform`. The store is
+//! `crate::util::named_store`, shared with `layouts.rs`.
 
 use std::path::Path;
-use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 
 use crate::actions::{Action, EditorAction};
-use crate::util::fs::write_atomic;
+use crate::util::named_store::{Named, NamedOp, NamedStore};
 
 /// A recording stops by itself at this many steps.
 pub const MAX_STEPS: usize = 10_000;
-/// Version written to a new file.
-pub const FORMAT: u64 = 1;
 
 #[derive(Debug, Default)]
 pub struct Recorder {
@@ -136,16 +129,7 @@ pub struct NamedMacro {
     pub steps: Vec<SavedStep>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum MacroOp {
-    /// Replace the entry of that name in place, or append one.
-    Put(NamedMacro),
-    /// Rename every entry named `from`; refused when any entry already has the
-    /// name `to`.
-    Rename { from: String, to: String },
-    /// Remove every entry of that name; none is not an error.
-    Delete(String),
-}
+pub type MacroOp = NamedOp<NamedMacro>;
 
 /// The disk form of recorded steps, and how many were left out: those without
 /// a registry id (parameterised actions) and macro actions.
@@ -186,84 +170,12 @@ pub fn from_saved(steps: &[SavedStep]) -> Result<Vec<Action>, String> {
     Ok(out)
 }
 
-/// Serializes read-modify-write of the file between background tasks. The
-/// value counts the file states handed out: each [`update`] bumps it while
-/// holding the guard, so a higher version saw a later state.
-static FILE_LOCK: Mutex<u64> = Mutex::new(0);
+static STORE: NamedStore = NamedStore::new("macros", "macro");
 
-fn entry_name(v: &serde_json::Value) -> Option<&str> {
-    v.get("name")?.as_str()
-}
-
-/// The entries this build can read, in file order; of a repeated name the
-/// first wins, and empty names are skipped.
-pub fn parse(raw: &[serde_json::Value]) -> Vec<NamedMacro> {
-    let mut out: Vec<NamedMacro> = Vec::new();
-    for v in raw {
-        let Some(m) = serde_json::from_value::<NamedMacro>(v.clone()).ok() else { continue };
-        if m.name.trim().is_empty() || out.iter().any(|o| o.name == m.name) {
-            continue;
-        }
-        out.push(m);
+impl Named for NamedMacro {
+    fn name(&self) -> &str {
+        &self.name
     }
-    out
-}
-
-pub fn apply_op(raw: &mut Vec<serde_json::Value>, op: &MacroOp) -> Result<(), String> {
-    match op {
-        MacroOp::Put(m) => {
-            let v = serde_json::to_value(m).map_err(|e| e.to_string())?;
-            let readable =
-                raw.iter().position(|e| entry_name(e) == Some(&m.name) && serde_json::from_value::<NamedMacro>(e.clone()).is_ok());
-            match readable {
-                Some(i) => raw[i] = v,
-                None if raw.iter().any(|e| entry_name(e) == Some(&m.name)) => {
-                    return Err(format!("A macro named '{}' exists but this version cannot read it", m.name));
-                }
-                None => raw.push(v),
-            }
-            Ok(())
-        }
-        MacroOp::Rename { from, to } => {
-            if from == to {
-                return Ok(());
-            }
-            if raw.iter().any(|e| entry_name(e) == Some(to)) {
-                return Err(format!("A macro named '{to}' already exists"));
-            }
-            if !raw.iter().any(|e| entry_name(e) == Some(from)) {
-                return Err(format!("No macro named '{from}'"));
-            }
-            for entry in raw.iter_mut().filter(|e| entry_name(e) == Some(from)) {
-                if let Some(o) = entry.as_object_mut() {
-                    o.insert("name".into(), serde_json::Value::String(to.clone()));
-                }
-            }
-            Ok(())
-        }
-        MacroOp::Delete(name) => {
-            raw.retain(|v| entry_name(v) != Some(name));
-            Ok(())
-        }
-    }
-}
-
-fn read(file: &Path) -> Result<(u64, Vec<serde_json::Value>), String> {
-    let text = match std::fs::read_to_string(file) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((FORMAT, vec![])),
-        Err(e) => return Err(format!("macros {}: {e}", file.display())),
-    };
-    let v: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("macros {}: not valid JSON ({e})", file.display()))?;
-    if !v.is_object() {
-        return Err(format!("macros {}: not valid JSON (not an object)", file.display()));
-    }
-    let version = v["version"].as_u64().unwrap_or(FORMAT);
-    let macros = match v.get("macros") {
-        None => vec![],
-        Some(l) => l.as_array().cloned().ok_or_else(|| format!("macros {}: not valid JSON (macros is not a list)", file.display()))?,
-    };
-    Ok((version, macros))
 }
 
 /// Read the file, apply `op` (when given) and write it back, under the file
@@ -272,44 +184,22 @@ fn read(file: &Path) -> Result<(u64, Vec<serde_json::Value>), String> {
 /// read is listed as empty and not written; a failed op or write lists the
 /// file as it was.
 pub fn update(file: &Path, op: Option<&MacroOp>) -> (u64, Vec<NamedMacro>, Option<String>) {
-    let mut guard = FILE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    *guard += 1;
-    let version = *guard;
-    let (file_version, raw) = match read(file) {
-        Ok(r) => r,
-        Err(e) => {
-            tracing::warn!("{e}");
-            return (version, vec![], Some(e));
-        }
-    };
-    let Some(op) = op else { return (version, parse(&raw), None) };
-    let mut new_raw = raw.clone();
-    if let Err(e) = apply_op(&mut new_raw, op) {
-        return (version, parse(&raw), Some(e));
-    }
-    if let Some(dir) = file.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    let doc = serde_json::json!({"version": file_version.max(FORMAT), "macros": new_raw});
-    let text = match serde_json::to_string_pretty(&doc) {
-        Ok(t) => t,
-        Err(e) => return (version, parse(&raw), Some(format!("Saving macros: {e}"))),
-    };
-    match write_atomic(file, &text) {
-        Err(e) => (version, parse(&raw), Some(format!("Saving macros: {e}"))),
-        Ok(perm) => {
-            if let Some(p) = perm {
-                tracing::debug!("macros: permissions not copied: {p}");
-            }
-            (version, parse(&new_raw), None)
-        }
-    }
+    STORE.update(file, op)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::util::named_store::entry_name;
     use serde_json::{Value, json};
+
+    fn parse(raw: &[Value]) -> Vec<NamedMacro> {
+        crate::util::named_store::parse(raw)
+    }
+
+    fn apply_op(raw: &mut Vec<Value>, op: &MacroOp) -> Result<(), String> {
+        STORE.apply_op(raw, op)
+    }
 
     fn ins(c: char) -> Action {
         Action::Editor(EditorAction::InsertChar(c))
