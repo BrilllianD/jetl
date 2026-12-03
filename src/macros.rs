@@ -213,8 +213,13 @@ pub fn apply_op(raw: &mut Vec<serde_json::Value>, op: &MacroOp) -> Result<(), St
     match op {
         MacroOp::Put(m) => {
             let v = serde_json::to_value(m).map_err(|e| e.to_string())?;
-            match raw.iter().position(|e| entry_name(e) == Some(&m.name)) {
+            let readable =
+                raw.iter().position(|e| entry_name(e) == Some(&m.name) && serde_json::from_value::<NamedMacro>(e.clone()).is_ok());
+            match readable {
                 Some(i) => raw[i] = v,
+                None if raw.iter().any(|e| entry_name(e) == Some(&m.name)) => {
+                    return Err(format!("A macro named '{}' exists but this version cannot read it", m.name));
+                }
                 None => raw.push(v),
             }
             Ok(())
@@ -511,5 +516,20 @@ mod tests {
         let before = raw.clone();
         assert_eq!(apply_op(&mut raw, &MacroOp::Delete("missing".into())), Ok(()));
         assert_eq!(raw, before);
+    }
+
+    #[test]
+    fn put_never_replaces_an_entry_it_cannot_read() {
+        let bad = json!({"name": "x", "steps": [{"future": 1}]});
+        let mut raw = vec![bad.clone()];
+        let e = apply_op(&mut raw, &MacroOp::Put(named("x", "a"))).unwrap_err();
+        assert_eq!(e, "A macro named 'x' exists but this version cannot read it");
+        assert_eq!(raw, [bad]);
+
+        let bad_y = json!({"name": "y", "steps": [{"future": 1}]});
+        let mut raw = vec![bad_y.clone(), serde_json::to_value(named("y", "a")).unwrap()];
+        apply_op(&mut raw, &MacroOp::Put(named("y", "z"))).unwrap();
+        assert_eq!(raw[0], bad_y);
+        assert_eq!(parse(&raw)[0], named("y", "z"));
     }
 }

@@ -111,8 +111,13 @@ pub fn apply_op(raw: &mut Vec<serde_json::Value>, op: &LayoutOp) -> Result<(), S
     match op {
         LayoutOp::Put(l) => {
             let v = serde_json::to_value(l).map_err(|e| e.to_string())?;
-            match raw.iter().position(|e| entry_name(e) == Some(&l.name)) {
+            let readable =
+                raw.iter().position(|e| entry_name(e) == Some(&l.name) && serde_json::from_value::<NamedLayout>(e.clone()).is_ok());
+            match readable {
                 Some(i) => raw[i] = v,
+                None if raw.iter().any(|e| entry_name(e) == Some(&l.name)) => {
+                    return Err(format!("A layout named '{}' exists but this version cannot read it", l.name));
+                }
                 None => raw.push(v),
             }
             Ok(())
@@ -131,11 +136,13 @@ pub fn apply_op(raw: &mut Vec<serde_json::Value>, op: &LayoutOp) -> Result<(), S
             if raw.iter().any(|e| entry_name(e) == Some(to)) {
                 return Err(format!("A layout named '{to}' already exists"));
             }
-            let Some(entry) = raw.iter_mut().find(|e| entry_name(e) == Some(from)) else {
+            if !raw.iter().any(|e| entry_name(e) == Some(from)) {
                 return Err(format!("No layout named '{from}'"));
-            };
-            if let Some(o) = entry.as_object_mut() {
-                o.insert("name".into(), serde_json::Value::String(to.clone()));
+            }
+            for entry in raw.iter_mut().filter(|e| entry_name(e) == Some(from)) {
+                if let Some(o) = entry.as_object_mut() {
+                    o.insert("name".into(), serde_json::Value::String(to.clone()));
+                }
             }
             Ok(())
         }
@@ -355,5 +362,47 @@ mod tests {
         assert_eq!(raw, [bad]);
         apply_op(&mut raw, &LayoutOp::Create(named("y"))).unwrap();
         assert_eq!(raw.len(), 2);
+    }
+
+    #[test]
+    fn rename_renames_every_entry_of_the_name() {
+        let mut third = named("A");
+        third.layout.left_w = 99;
+        let mut raw = vec![
+            serde_json::to_value(named("A")).unwrap(),
+            serde_json::to_value(named("B")).unwrap(),
+            serde_json::to_value(&third).unwrap(),
+        ];
+        assert_eq!(apply_op(&mut raw, &LayoutOp::Rename { from: "A".into(), to: "C".into() }), Ok(()));
+        let got: Vec<_> = raw.iter().map(|e| entry_name(e).unwrap().to_string()).collect();
+        assert_eq!(got, ["C", "B", "C"]);
+        assert_eq!(raw[2]["layout"]["left_w"], 99);
+    }
+
+    #[test]
+    fn put_never_replaces_an_entry_it_cannot_read() {
+        let bad = json!({"name": "x", "layout": {"left": "Nope", "left_w": 1, "bottom": null, "bottom_h": 1}});
+        let mut raw = vec![bad.clone()];
+        let e = apply_op(&mut raw, &LayoutOp::Put(named("x"))).unwrap_err();
+        assert_eq!(e, "A layout named 'x' exists but this version cannot read it");
+        assert_eq!(raw, std::slice::from_ref(&bad));
+
+        let bad_y = json!({"name": "y", "layout": {"left": "Nope", "left_w": 1, "bottom": null, "bottom_h": 1}});
+        let mut raw = vec![bad_y.clone(), serde_json::to_value(named("y")).unwrap()];
+        let mut y = named("y");
+        y.layout.left_w = 40;
+        apply_op(&mut raw, &LayoutOp::Put(y)).unwrap();
+        assert_eq!(raw[0], bad_y);
+        assert_eq!(parse(&raw)[0].layout.left_w, 40);
+
+        let d = tmp("put-unreadable");
+        let f = d.join("layouts.json");
+        let text = serde_json::to_string(&json!({"version": 1, "layouts": [bad]})).unwrap();
+        std::fs::write(&f, &text).unwrap();
+        let (_, list, err) = update(&f, Some(&LayoutOp::Put(named("x"))));
+        assert_eq!(err.as_deref(), Some("A layout named 'x' exists but this version cannot read it"));
+        assert!(list.is_empty());
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), text);
+        let _ = std::fs::remove_dir_all(&d);
     }
 }
