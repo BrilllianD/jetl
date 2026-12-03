@@ -71,7 +71,6 @@ use std::path::{Path, PathBuf};
 use lsp_types::{CodeAction, CodeActionOrCommand, Command, PrepareRenameResponse, WorkspaceEdit};
 use serde_json::{Value, json};
 
-use super::lsp_nav::UsagesFor;
 use super::lsp_nav::{CODE_ACTION, CODE_ACTION_RESOLVE, DOCUMENT_SYMBOL, EXECUTE_COMMAND, PREPARE_RENAME, RENAME, word_at};
 use super::{App, Ctx};
 use crate::editor::buffer::{Buffer, BufferId, LineEnding};
@@ -85,7 +84,7 @@ use crate::files::rename_preview::{
 use crate::history::Ack;
 use crate::lsp::caps::WILL_RENAME_FILES;
 use crate::lsp::edits::{self, DiskStep, EditCounts, FileOp, OpenDoc, Step};
-use crate::lsp::locations::LocationItem;
+use crate::lsp::locations::{LocationItem, UsagesFor};
 use crate::lsp::transport::ResponseError;
 use crate::lsp::{DocTag, EditOrigin, PendingTag, Refactoring, SCRATCH_SUFFIX, pos, symbols, sync};
 use crate::symbols::scip::{Occ, Span, SymId};
@@ -1721,14 +1720,14 @@ mod tests {
         std::fs::create_dir_all(app.workspace.root.join("src")).unwrap();
         std::fs::write(app.workspace.root.join("src/main.rs"), MAIN).unwrap();
         load(&mut app, "src/main.rs", MAIN);
-        async fn ask(app: &mut App) -> crate::app::FallbackUsages {
+        async fn ask(app: &mut App) -> crate::lsp::locations::FallbackUsages {
             app.editor.active_buffer_mut().unwrap().goto_line(2, 6);
             app.perform(Action::Lsp(LspAction::Rename));
             let d = app.dialog.take().expect("asked at once");
             app.finish_dialog(d.id, DialogResult::Text("assist".into()));
             crate::app::tests::take_fallback(app).await
         }
-        let feed = |app: &mut App, f: crate::app::FallbackUsages| app.handle_msg(AppMsg::FallbackUsages(Box::new(f)));
+        let feed = |app: &mut App, f: crate::lsp::locations::FallbackUsages| app.handle_msg(AppMsg::FallbackUsages(Box::new(f)));
         // The Find results moved on.
         let f = ask(&mut app).await;
         app.find.reset();

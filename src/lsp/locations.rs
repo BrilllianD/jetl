@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use lsp_types::{GotoDefinitionResponse, Location, Position, Range};
 use serde_json::Value;
 
-use super::{pos, sync};
+use super::{DocTag, pos, sync};
 
 /// A place in a file a server pointed at; `range` is what to select or
 /// put the caret at the start of.
@@ -123,6 +123,27 @@ pub fn read_items(targets: Vec<Target>) -> Vec<LocationItem> {
             LocationItem::at(t.path, t.range, line)
         })
         .collect()
+}
+
+/// How the flow that started a fallback job goes on.
+#[derive(Debug)]
+pub enum UsagesFor {
+    /// Find Usages with no server document and no SCIP answer: rows titled `(unverified)`.
+    Plain { word: String },
+    /// SCIP Find Usages: the SCIP rows of fresh files (rel path, row), built before the spawn.
+    Scip { word: String, from_rel: String, rows: Vec<(String, LocationItem)> },
+    /// Textual rename of `old` to `new` from `path`; `caret` is the caret word's start (line, char column) in
+    /// `path` at the spawn; `find_seq` is `FindPanel::current_seq()` at the spawn.
+    TextRename { old: String, new: String, path: PathBuf, caret: Option<(usize, usize)>, find_seq: u64 },
+}
+
+/// `AppMsg::FallbackUsages`: the candidates of one fallback job.
+#[derive(Debug)]
+pub struct FallbackUsages {
+    pub generation: u64,
+    pub tag: DocTag,
+    pub purpose: UsagesFor,
+    pub items: Vec<LocationItem>,
 }
 
 #[cfg(test)]

@@ -20,8 +20,8 @@ use crate::dap::client::{
     DapClient, DialAddr, ListenAddr, SHUTDOWN_LIMIT, accept_conn, dial_conn, listen_local, parse_address, parse_listening,
 };
 use crate::dap::config::{
-    AdapterConfig, DebugBlock, DebugConfig, LaunchVars, PICK_PROCESS, SOCKET_VAR, StartRequest, Transport, choose_adapter, default_block,
-    fill_artifact, fill_socket, load_debug_blocks, needs_artifact, process_env, resolve_build, resolve_launch, test_block,
+    AdapterConfig, DebugBlock, DebugConfig, LaunchVars, PICK_PROCESS, Prepared, SOCKET_VAR, StartRequest, Transport, choose_adapter,
+    default_block, fill_artifact, fill_socket, load_debug_blocks, needs_artifact, process_env, resolve_build, resolve_launch, test_block,
 };
 use crate::dap::console::{ConsoleGate, MAX_QUEUED, forward_output, spawn_console};
 use crate::dap::disasm::{DISASM_COUNT, DisasmRow};
@@ -616,24 +616,6 @@ impl DebugState {
         self.next_id += 1;
         SessionId(self.next_id)
     }
-}
-
-/// What `debug.start` chose, ready to launch.
-#[derive(Debug)]
-pub struct Prepared {
-    pub name: String,
-    pub adapter: AdapterConfig,
-    pub launch: Value,
-    /// The step to run before the adapter; taken when it starts.
-    pub build: Option<Spec>,
-    /// Debug Test at Caret's test; the build's executables are narrowed to the ones holding it.
-    pub test: Option<RustTest>,
-    /// `launch` or `attach`: which request `launch` is the arguments of.
-    pub request: StartRequest,
-    /// The warning the gdb start check gives when the program shows no sign.
-    pub not_started: String,
-    /// The attach asks for its process first (`PICK_PROCESS`); `launch` then has no `pid`.
-    pub pick_process: bool,
 }
 
 /// A Debug Test at Caret start: what `prepare` debugs instead of choosing a configuration. `block` is

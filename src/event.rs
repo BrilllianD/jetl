@@ -173,7 +173,7 @@ pub enum AppMsg {
     },
     /// Find Usages or textual-rename candidates from the symbol index, built off the main thread
     /// (`App::fallback_spawn`); dropped unless the generation, the seq, the caret and (rename) the Find seq are current.
-    FallbackUsages(Box<crate::app::FallbackUsages>),
+    FallbackUsages(Box<crate::lsp::locations::FallbackUsages>),
     /// Find in files results (`FindPanel::search`).
     Find {
         generation: u64,
@@ -370,7 +370,7 @@ pub enum AppMsg {
     DebugReady {
         generation: u64,
         seq: u64,
-        result: Box<Result<crate::app::Prepared, String>>,
+        result: Box<Result<crate::dap::config::Prepared, String>>,
     },
     /// Attach to Process's list, read off the main thread; dropped on an older generation or pick.
     DebugProcesses {

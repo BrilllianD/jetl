@@ -116,6 +116,24 @@ impl StartRequest {
     }
 }
 
+/// What `debug.start` chose, ready to launch.
+#[derive(Debug)]
+pub struct Prepared {
+    pub name: String,
+    pub adapter: AdapterConfig,
+    pub launch: Value,
+    /// The step to run before the adapter; taken when it starts.
+    pub build: Option<Spec>,
+    /// Debug Test at Caret's test; the build's executables are narrowed to the ones holding it.
+    pub test: Option<RustTest>,
+    /// `launch` or `attach`: which request `launch` is the arguments of.
+    pub request: StartRequest,
+    /// The warning the gdb start check gives when the program shows no sign.
+    pub not_started: String,
+    /// The attach asks for its process first (`PICK_PROCESS`); `launch` then has no `pid`.
+    pub pick_process: bool,
+}
+
 /// How one run configuration is debugged.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]

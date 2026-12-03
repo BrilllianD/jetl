@@ -38,9 +38,7 @@ macro_rules! ctx {
 }
 
 use crate::ctx::Ctx;
-pub use debug::Prepared;
 pub use lsp::LspStatus;
-pub use lsp_nav::{FallbackUsages, UsagesFor};
 
 // Declared after `ctx!` so the submodules can use it.
 mod clipboard;
@@ -1901,6 +1899,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::actions::TreeAction;
     use crate::git::GitMsg;
+    use crate::lsp::locations::FallbackUsages;
     use crate::ui::dialog::{DialogId, DialogResult};
 
     #[test]

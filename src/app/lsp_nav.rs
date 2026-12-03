@@ -25,7 +25,7 @@ use crate::config::theme::Theme;
 use crate::editor::buffer::BufferId;
 use crate::editor::syntax::{self, LanguageDef};
 use crate::event::{AppMsg, Level};
-use crate::lsp::locations::{self, LocationItem, Target};
+use crate::lsp::locations::{self, FallbackUsages, LocationItem, Target, UsagesFor};
 use crate::lsp::transport::ResponseError;
 use crate::lsp::{DocTag, PendingTag, pos};
 use crate::symbols::scip::{self, Occ, SymId};
@@ -188,27 +188,6 @@ fn rope_line(rope: &ropey::Rope, line: usize) -> String {
     let n = crate::editor::selection::line_len_no_eol(rope, line);
     let s = rope.line_to_char(line);
     rope.slice(s..s + n).to_string()
-}
-
-/// How the flow that started a fallback job goes on.
-#[derive(Debug)]
-pub enum UsagesFor {
-    /// Find Usages with no server document and no SCIP answer: rows titled `(unverified)`.
-    Plain { word: String },
-    /// SCIP Find Usages: the SCIP rows of fresh files (rel path, row), built before the spawn.
-    Scip { word: String, from_rel: String, rows: Vec<(String, LocationItem)> },
-    /// Textual rename of `old` to `new` from `path`; `caret` is the caret word's start (line, char column) in
-    /// `path` at the spawn; `find_seq` is `FindPanel::current_seq()` at the spawn.
-    TextRename { old: String, new: String, path: PathBuf, caret: Option<(usize, usize)>, find_seq: u64 },
-}
-
-/// `AppMsg::FallbackUsages`: the candidates of one fallback job.
-#[derive(Debug)]
-pub struct FallbackUsages {
-    pub generation: u64,
-    pub tag: DocTag,
-    pub purpose: UsagesFor,
-    pub items: Vec<LocationItem>,
 }
 
 /// The in-flight slot of a tag: the method it was sent with, except for
