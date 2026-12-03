@@ -239,12 +239,12 @@ mod tests {
     fn parked(text: &str, caret: usize) -> (Buffer, Parked) {
         let b = Buffer::from_text(1, None, text, false);
         let state = ViewState { sels: Selections::point(caret), ..Default::default() };
-        let p = Parked::park(state, &b.rope, &b.edit_log, b.version);
+        let p = Parked::park(state, b.rope(), &b.edit_log, b.version());
         (b, p)
     }
 
     fn caught_up(b: &Buffer, p: &mut Parked) -> Selection {
-        p.catch_up(&b.rope, &b.edit_log, b.version);
+        p.catch_up(b.rope(), &b.edit_log, b.version());
         p.state.sel()
     }
 
@@ -307,13 +307,13 @@ mod tests {
         b.view.sels = Selections::new(vec![Selection::point(0), Selection::point(6), Selection::point(11)], 0);
         b.insert("x", TxKind::Typing);
         assert_eq!(b.text(), "xaa bb xcc ddx");
-        p.catch_up(&b.rope, &b.edit_log, b.version);
+        p.catch_up(b.rope(), &b.edit_log, b.version());
         assert_eq!(p.state.sels.heads().collect::<Vec<_>>(), [4, 11]);
         assert_eq!(p.state.sels.primary(), Selection::point(11));
         // Deleting the text between them merges them.
         b.view.set_sel(Selection::new(2, 12));
         b.delete_selection();
-        p.catch_up(&b.rope, &b.edit_log, b.version);
+        p.catch_up(b.rope(), &b.edit_log, b.version());
         assert_eq!(p.state.sels.as_slice(), [Selection::point(2)]);
     }
 
@@ -334,15 +334,15 @@ mod tests {
         let text: String = (0..50).map(|i| format!("line {i}\n")).collect();
         let (mut b, mut p) = parked(&text, b_pos(&text, 30));
         p.state.scroll_line = 20;
-        p.state.follow_key = Some((p.state.sel().head, b.version, 80, 10));
+        p.state.follow_key = Some((p.state.sel().head, b.version(), 80, 10));
         p.state.expand_stack.push((Selections::point(0), Selection::new(0, 4).into()));
-        p = Parked::park(std::mem::take(&mut p.state), &b.rope, &b.edit_log, b.version);
+        p = Parked::park(std::mem::take(&mut p.state), b.rope(), &b.edit_log, b.version());
         b.view.set_sel(Selection::point(0));
         b.insert("new 1\nnew 2\n", TxKind::Other);
         let head = caught_up(&b, &mut p).head;
-        assert_eq!(b.rope.char_to_line(head), 32);
+        assert_eq!(b.rope().char_to_line(head), 32);
         assert_eq!(p.state.scroll_line, 22, "the same text stays at the top");
-        assert_eq!(p.state.follow_key, Some((head, b.version, 80, 10)), "still following, without a scroll");
+        assert_eq!(p.state.follow_key, Some((head, b.version(), 80, 10)), "still following, without a scroll");
         assert!(p.state.expand_stack.is_empty());
         // A view whose caret moved since it last followed it is left to
         // scroll to it when shown.
@@ -350,8 +350,8 @@ mod tests {
         b.view.set_sel(Selection::point(0));
         b.insert("x", TxKind::Other);
         caught_up(&b, &mut p);
-        assert_ne!(p.state.follow_key.map(|k| k.1), Some(b.version));
-        let state = p.unpark(&b.rope, &b.edit_log, b.version);
+        assert_ne!(p.state.follow_key.map(|k| k.1), Some(b.version()));
+        let state = p.unpark(b.rope(), &b.edit_log, b.version());
         assert_eq!(state.scroll_line, 22);
     }
 
@@ -376,9 +376,9 @@ mod tests {
         let text = "fn a() {\n    1;\n    2;\n}\nfn b() {}\n";
         let (mut b, mut p) = parked(text, 0);
         let fold = crate::editor::fold::Fold { start: 7, end: 25 };
-        assert!(p.state.folds.collapse(fold, &b.rope));
+        assert!(p.state.folds.collapse(fold, b.rope()));
         p.state.scroll_line = 2;
-        p = Parked::park(std::mem::take(&mut p.state), &b.rope, &b.edit_log, b.version);
+        p = Parked::park(std::mem::take(&mut p.state), b.rope(), &b.edit_log, b.version());
         let hidden = |p: &Parked| p.state.folds.hidden().iter().map(|r| (r.start, r.end)).collect::<Vec<_>>();
         assert_eq!(hidden(&p), [(1, 4)]);
         // The live view's folds are its own.

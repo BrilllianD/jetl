@@ -273,7 +273,7 @@ impl Editor {
     /// on `line` of buffer `id` (making one), or remove that bookmark when
     /// it already has `m`. The bookmark that had `m` elsewhere goes.
     pub fn set_bookmark_mnemonic(&mut self, id: BufferId, line: usize, m: Mnemonic) {
-        let Some(i) = self.index_of_id(id).filter(|&i| line < self.buffers[i].rope.len_lines()) else { return };
+        let Some(i) = self.index_of_id(id).filter(|&i| line < self.buffers[i].rope().len_lines()) else { return };
         if self.buffers[i].bookmarks.get(&line).is_some_and(|bm| bm.mnemonic == Some(m)) {
             self.buffers[i].bookmarks.remove(&line);
             return;
@@ -371,7 +371,7 @@ impl Editor {
     /// Put the bookmark on `line` of buffer `id` into `group` (`None`: the
     /// default one); a line without a bookmark gets a plain one.
     pub fn move_bookmark_to_group(&mut self, id: BufferId, line: usize, group: Option<String>) {
-        let Some(i) = self.index_of_id(id).filter(|&i| line < self.buffers[i].rope.len_lines()) else { return };
+        let Some(i) = self.index_of_id(id).filter(|&i| line < self.buffers[i].rope().len_lines()) else { return };
         self.buffers[i].bookmarks.entry(line).or_default().group = group;
     }
 
@@ -512,7 +512,7 @@ impl Editor {
         if self.has_mnemonic(m) {
             return;
         }
-        let Some(b) = self.buffers.get_mut(i).filter(|b| line < b.rope.len_lines()) else { return };
+        let Some(b) = self.buffers.get_mut(i).filter(|b| line < b.rope().len_lines()) else { return };
         let bm = b.bookmarks.entry(line).or_default();
         if bm.mnemonic.is_none() {
             bm.mnemonic = Some(m);

@@ -335,7 +335,7 @@ mod tests {
         assert_eq!(loads(&fx), [key("a.rs")]);
         assert_eq!(fx.len(), 1);
         let b = &ed.buffers[i];
-        assert!(b.read_only && b.path.is_none() && b.rope.len_chars() == 0 && !b.dirty());
+        assert!(b.read_only && b.path.is_none() && b.rope().len_chars() == 0 && !b.dirty());
         assert_eq!(b.name, "Diff a.rs");
         let mut j = usize::MAX;
         let fx = with_cx(|cx| j = ed.open_diff_tab("Diff a.rs", files, 1, cx));
@@ -448,7 +448,7 @@ mod tests {
             }
         });
         assert!(fx.is_empty());
-        assert_eq!(ed.buffers[0].rope.len_chars(), 0);
+        assert_eq!(ed.buffers[0].rope().len_chars(), 0);
         let before = tab(&mut ed, 0).pane.block;
         with_cx(|cx| {
             ed.handle_action(&EditorAction::NextChange, cx);

@@ -126,7 +126,7 @@ impl Editor {
             .filter(|b| !b.dirty())
             .filter_map(|b| {
                 let path = b.path.clone()?;
-                Some(CleanRead { id: b.id, path, version: b.version, disk_mtime: b.disk_mtime })
+                Some(CleanRead { id: b.id, path, version: b.version(), disk_mtime: b.disk_mtime })
             })
             .collect();
         (self.clean_reload_seq, reads)
@@ -144,7 +144,7 @@ impl Editor {
             let Some(i) = self.index_of_id(read.id) else { continue };
             let b = &self.buffers[i];
             if b.path.as_deref() != Some(read.path.as_path())
-                || b.version != read.version
+                || b.version() != read.version
                 || b.dirty()
                 || buffer::file_mtime(&read.path) != mtime
             {
@@ -193,7 +193,7 @@ impl Editor {
     /// read-only or its text is no longer `base`, the text the diff compared.
     pub fn restore_changes(&mut self, i: usize, base: &str, changes: Vec<Change>) -> bool {
         let Some(b) = self.buffers.get_mut(i) else { return false };
-        if b.read_only || b.rope != base {
+        if b.read_only || b.rope() != base {
             return false;
         }
         let caret = changes.last().map_or(0, |c| c.at);
@@ -354,10 +354,10 @@ impl Editor {
         // Trimming other lines leaves the caret line where it was, so a view
         // that was following the caret need not scroll back to it (autosave
         // must not undo wheel scrolling).
-        let follow = b.view.follow_key.filter(|k| (k.0, k.1) == (b.view.sel().head, b.version));
+        let follow = b.view.follow_key.filter(|k| (k.0, k.1) == (b.view.sel().head, b.version()));
         b.prepare_for_save(trim, final_newline);
         if let Some((_, _, w, h)) = follow {
-            b.view.follow_key = Some((b.view.sel().head, b.version, w, h));
+            b.view.follow_key = Some((b.view.sel().head, b.version(), w, h));
         }
     }
 
@@ -481,7 +481,7 @@ impl Editor {
             }
             if !self.write(i, cx, true) {
                 let b = &mut self.buffers[i];
-                b.autosave_failed = Some(b.version);
+                b.autosave_failed = Some(b.version());
             }
         }
     }
@@ -498,8 +498,8 @@ impl Editor {
             return false;
         }
         for b in &mut self.buffers {
-            if b.autosave_seen != b.version {
-                b.autosave_seen = b.version;
+            if b.autosave_seen != b.version() {
+                b.autosave_seen = b.version();
                 self.last_edit = now;
             }
         }
@@ -516,12 +516,12 @@ impl Editor {
         let mut out = Vec::new();
         for b in &mut self.buffers {
             let Some(path) = &b.path else { continue };
-            if !b.dirty() || b.read_only || merge.is_some_and(|ids| ids.contains(&b.id)) || b.history_seen == b.version {
+            if !b.dirty() || b.read_only || merge.is_some_and(|ids| ids.contains(&b.id)) || b.history_seen == b.version() {
                 continue;
             }
-            b.history_seen = b.version;
-            if b.rope.len_bytes() as u64 <= max_bytes {
-                out.push(Capture::rope(path.clone(), b.rope.clone(), Kind::Unsaved));
+            b.history_seen = b.version();
+            if b.rope().len_bytes() as u64 <= max_bytes {
+                out.push(Capture::rope(path.clone(), b.rope().clone(), Kind::Unsaved));
             }
         }
         out
@@ -540,8 +540,8 @@ impl Editor {
             if !b.dirty() || b.read_only || merge.is_some_and(|m| m.contains(&b.id)) || ids.is_some_and(|ids| !ids.contains(&b.id)) {
                 continue;
             }
-            if b.rope.len_bytes() as u64 <= max_bytes {
-                let mut c = Capture::rope(path.clone(), b.rope.clone(), Kind::BeforeGit);
+            if b.rope().len_bytes() as u64 <= max_bytes {
+                let mut c = Capture::rope(path.clone(), b.rope().clone(), Kind::BeforeGit);
                 c.detail = Some(crate::history::DISCARD_DETAIL.to_string());
                 out.push(c);
             }
@@ -585,7 +585,7 @@ pub(super) fn replace_with_disk_text(b: &mut Buffer, text: String, lossy: bool, 
     b.autosave_conflict = false;
     b.lossy = lossy;
     // A rope clone is O(1); the worker makes it bytes.
-    let before = b.rope.clone();
+    let before = b.rope().clone();
     let replaced = b.replace_by_lines(&text).then_some(before);
     b.mark_saved();
     replaced

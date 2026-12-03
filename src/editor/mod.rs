@@ -100,7 +100,7 @@ pub(super) fn adopt_path(b: &mut Buffer, path: PathBuf, s: PathSetup, tab_width:
     b.syntax = s.syntax;
     b.detected_language = s.lang;
     b.disk_mtime = s.mtime;
-    b.indent = s.settings.indent(&b.rope, tab_width);
+    b.indent = s.settings.indent(b.rope(), tab_width);
     b.settings = s.settings;
     b.view.wrap.on = s.wrap;
     b.fold_cache = None;
@@ -483,7 +483,7 @@ impl Editor {
         let mut buf = Buffer::from_text(id, None, text, false);
         buf.name = name.to_string();
         buf.read_only = true;
-        buf.indent = indent::FileSettings::default().indent(&buf.rope, self.tab_width);
+        buf.indent = indent::FileSettings::default().indent(buf.rope(), self.tab_width);
         buf.view.wrap.on = false;
         let at = match reuse {
             Some(at) => {
@@ -519,7 +519,7 @@ impl Editor {
         // A file not on disk yet has no line ending of its own.
         let le = setup.settings.end_of_line.filter(|_| setup.mtime.is_none() && text.is_empty());
         let mut buf = Buffer::from_text(id, None, text, lossy);
-        let last = buf.rope.len_lines() - 1;
+        let last = buf.rope().len_lines() - 1;
         for (line, bookmark) in parked {
             // Lines past the end (the file shrank) land on the last one; a
             // mnemonic wins over a plain bookmark there (`Bookmark::merge`).
@@ -588,7 +588,7 @@ impl Editor {
         self.next_id += 1;
         let mut buf = Buffer::from_text(id, None, "", false);
         buf.name = name.to_string();
-        buf.indent = indent::FileSettings::default().indent(&buf.rope, self.tab_width);
+        buf.indent = indent::FileSettings::default().indent(buf.rope(), self.tab_width);
         buf.view.wrap.on = self.soft_wrap_for(None);
         self.buffers.push(buf);
         let at = self.buffers.len() - 1;
@@ -615,7 +615,7 @@ impl Editor {
         parsed.spans = spans;
         buf.patch = Some(parsed);
         buf.read_only = true;
-        buf.indent = indent::FileSettings::default().indent(&buf.rope, self.tab_width);
+        buf.indent = indent::FileSettings::default().indent(buf.rope(), self.tab_width);
         buf.view.wrap.on = false;
         self.buffers.push(buf);
         let at = self.buffers.len() - 1;
@@ -697,8 +697,8 @@ impl Editor {
             b.view.wrap.on = w;
         }
         b.goto_line(line, col);
-        b.view.folds = fold::Folds::from_session(folds, &b.rope);
-        b.view.scroll_line = Rows::new(&b.view.folds, b.rope.len_lines()).visible(scroll_line);
+        b.view.folds = fold::Folds::from_session(folds, b.rope());
+        b.view.scroll_line = Rows::new(&b.view.folds, b.rope().len_lines()).visible(scroll_line);
         b.view.scroll_seg = 0;
         b.view.scroll_col = scroll_col;
     }
@@ -746,7 +746,7 @@ impl Editor {
         if from.id != b.id {
             return;
         }
-        let line = |p: usize| b.rope.char_to_line(p.min(b.rope.len_chars()));
+        let line = |p: usize| b.rope().char_to_line(p.min(b.rope().len_chars()));
         if line(from.pos).abs_diff(line(b.view.sel().head)) > NAV_JUMP_LINES {
             self.nav.push(from);
         }
@@ -830,7 +830,7 @@ impl Editor {
         let b = self.active_buffer()?;
         let (line, _) = b.cursor_line_col();
         let tab = self.tab_display(b);
-        let col = if b.view.wrap.on { view::visual_col(&b.rope, b.view.sel().head, tab) } else { b.view.sel().head_col(&b.rope, tab) };
+        let col = if b.view.wrap.on { view::visual_col(b.rope(), b.view.sel().head, tab) } else { b.view.sel().head_col(b.rope(), tab) };
         let chars: usize = b.view.sels.iter().map(|s| s.range().len()).sum();
         let carets = b.view.sels.len();
         let mut s = match (carets, chars) {
@@ -909,7 +909,7 @@ impl Editor {
     pub fn set_language(&mut self, id: BufferId, def: Option<&'static syntax::LanguageDef>, theme: &Theme) {
         let max = self.max_highlight_bytes;
         let Some(b) = self.buffers.iter_mut().find(|b| b.id == id) else { return };
-        let syn = def.filter(|_| b.rope.len_bytes() <= max).and_then(|d| syntax::Syntax::new(d, theme));
+        let syn = def.filter(|_| b.rope().len_bytes() <= max).and_then(|d| syntax::Syntax::new(d, theme));
         b.set_language(def, syn);
     }
 
@@ -1027,21 +1027,21 @@ impl Editor {
         for b in &mut self.buffers {
             if let (Some(state), Some(base)) = (&b.blame, &b.diff_base)
                 && state.data.is_some()
-                && state.map_version != b.version
+                && state.map_version != b.version()
             {
-                let map = if b.rope.len_bytes() <= limit && base.len() <= limit { blame::line_map(base, &b.text()) } else { Vec::new() };
-                let version = b.version;
+                let map = if b.rope().len_bytes() <= limit && base.len() <= limit { blame::line_map(base, &b.text()) } else { Vec::new() };
+                let version = b.version();
                 if let Some(state) = &mut b.blame {
                     (state.map, state.map_version) = (map, version);
                 }
                 changed = true;
             }
-            if b.gutter_version == b.version {
+            if b.gutter_version == b.version() {
                 continue;
             }
-            b.gutter_version = b.version;
+            b.gutter_version = b.version();
             let marks = match &b.diff_base {
-                Some(base) if b.rope.len_bytes() <= limit && base.len() <= limit => gutter::compute(base, &b.text()),
+                Some(base) if b.rope().len_bytes() <= limit && base.len() <= limit => gutter::compute(base, &b.text()),
                 _ => Vec::new(),
             };
             if marks != b.gutter {
@@ -1318,7 +1318,7 @@ impl Editor {
                 b.newline_smart(colon);
             }
             E::InsertTab => {
-                let spans = |s: &Selection| b.rope.char_to_line(s.range().start) != b.rope.char_to_line(s.range().end);
+                let spans = |s: &Selection| b.rope().char_to_line(s.range().start) != b.rope().char_to_line(s.range().end);
                 if b.view.sels.iter().any(spans) {
                     b.indent_lines();
                 } else {
@@ -1369,9 +1369,10 @@ impl Editor {
                 if !block && self.column_mode && !*extend && b.blocks_supported() {
                     b.move_virtual(*m, page, tab_width);
                 } else if !block {
-                    let rows = Rows::view(&b.view.folds, &b.view.wrap, &b.view.fillers, &b.rope, b.version)
+                    let rope = b.rope().clone();
+                    let rows = Rows::view(&b.view.folds, &b.view.wrap, &b.view.fillers, &rope, b.version())
                         .with_inlays(&b.inlays, &b.inline_values);
-                    apply_motion_all(&b.rope, &rows, &mut b.view.sels, *m, *extend, page, tab_width);
+                    apply_motion_all(&rope, &rows, &mut b.view.sels, *m, *extend, page, tab_width);
                 }
                 // A moved caret ends an Add Next Occurrence run.
                 b.view.occ_stack.clear();
@@ -1474,13 +1475,14 @@ impl Editor {
                 None => cx.notify(Level::Info, "No block comment for this file type"),
             },
             E::GotoBracket => {
+                let rope = b.rope().clone();
                 if let Some(s) = &mut b.syntax {
-                    s.reparse(&b.rope);
+                    s.reparse(&rope);
                 }
                 let mut moved = false;
                 for (s, d) in b.view.sels.iter_mut_desired() {
-                    let tree = b.syntax.as_ref().and_then(|syn| syn.tree_at_char(&b.rope, s.head));
-                    if let Some((_, other)) = brackets::pair_at(&b.rope, tree, s.head) {
+                    let tree = b.syntax.as_ref().and_then(|syn| syn.tree_at_char(&rope, s.head));
+                    if let Some((_, other)) = brackets::pair_at(&rope, tree, s.head) {
                         s.set_head(other, false);
                         *d = None;
                         moved = true;
@@ -1510,7 +1512,8 @@ impl Editor {
                     cx.notify(Level::Info, "No method navigation for this language");
                 } else {
                     let line = b.cursor_line_col().0;
-                    let syms = b.scopes.symbols(b.syntax.as_mut(), &b.rope, b.version);
+                    let (rope, version) = (b.rope().clone(), b.version());
+                    let syms = b.scopes.symbols(b.syntax.as_mut(), &rope, version);
                     match method_target(syms, line, forward) {
                         Some((l, c)) => b.goto_line(l, c),
                         None => cx.notify(Level::Info, if forward { "No more methods below" } else { "No more methods above" }),
@@ -1673,10 +1676,10 @@ impl Editor {
         let pos_at = |b: &Buffer, x: u16, y: u16| -> (usize, bool) {
             let (rows, row) = (b.rows(), row_at(b, y));
             if x < text_area.x {
-                return (rows.seg_range(&b.rope, row).start, false);
+                return (rows.seg_range(b.rope(), row).start, false);
             }
             let scroll_col = if rows.wraps() { 0 } else { b.view.scroll_col };
-            view::row_x_to_char(&b.rope, &rows, row, (x - text_area.x) as usize + scroll_col, tab_width)
+            view::row_x_to_char(b.rope(), &rows, row, (x - text_area.x) as usize + scroll_col, tab_width)
         };
         // The (line, visual column) under the pointer for column blocks;
         // the column is not clamped to the line.
@@ -1684,7 +1687,7 @@ impl Editor {
         let cell_at = |b: &Buffer, x: u16, y: u16| -> (usize, usize) {
             let line = line_at(b, y);
             let rx = x.saturating_sub(text_area.x) as usize + b.view.scroll_col;
-            (line, view::text_col_at(&b.rope, &b.rows(), line, rx, tab_width))
+            (line, view::text_col_at(b.rope(), &b.rows(), line, rx, tab_width))
         };
         // A click in the blame column shows that line's commit (on its
         // first row: the others show none).
@@ -1704,7 +1707,7 @@ impl Editor {
         if m.kind == MouseEventKind::Down(MouseButton::Left) && m.x + 3 == text_area.x && m.y >= text_area.y && m.y < text_area.bottom() {
             let Row { line, seg } = row_at(b, m.y);
             if seg == 0 && gutter::mark_at(&b.gutter, line).is_some() {
-                b.view.set_sel(Selection::point(b.rope.line_to_char(line)));
+                b.view.set_sel(Selection::point(b.rope().line_to_char(line)));
                 use crate::actions::{Action, EditorAction as E};
                 use crate::ui::menu::{ContextMenu, MenuItem};
                 let items = vec![
@@ -1741,13 +1744,14 @@ impl Editor {
                 }
                 return true;
             }
-            let end = b.rope.line_to_char(line) + selection::line_len_no_eol(&b.rope, line);
+            let end = b.rope().line_to_char(line) + selection::line_len_no_eol(b.rope(), line);
             let rows = b.rows();
             let scroll_col = if rows.wraps() { 0 } else { b.view.scroll_col };
-            let end_row = view::char_to_row_x(&b.rope, &rows, end, false, tab_width).0;
-            let end_x = view::text_end_x(&b.rope, &rows, line, tab_width);
+            let rope = b.rope().clone();
+            let end_row = view::char_to_row_x(&rope, &rows, end, false, tab_width).0;
+            let end_x = view::text_end_x(&rope, &rows, line, tab_width);
             let past_end = m.x >= text_area.x && end_row == row && (m.x - text_area.x) as usize + scroll_col >= end_x;
-            if past_end && b.view.folds.expand_at(line, &b.rope, false) {
+            if past_end && b.view.folds.expand_at(line, &rope, false) {
                 b.view.set_sel(Selection::point(end));
                 b.undo.break_group = true;
                 return true;
@@ -1768,8 +1772,8 @@ impl Editor {
                     // clicked cell, in virtual space.
                     let virt = b.virtual_caret(cell_at(b, m.x, m.y), tab_width);
                     let hit = if let Some(v) = &virt {
-                        let vc = v.head_col(&b.rope, tab_width);
-                        b.view.sels.iter().position(|s| s.is_empty() && s.head == v.head && s.head_col(&b.rope, tab_width) == vc)
+                        let vc = v.head_col(b.rope(), tab_width);
+                        b.view.sels.iter().position(|s| s.is_empty() && s.head == v.head && s.head_col(b.rope(), tab_width) == vc)
                     } else if up {
                         b.view
                             .sels
@@ -1790,9 +1794,9 @@ impl Editor {
                 }
                 // Past a wrapped row's end `p` is the next row's first char:
                 // what is looked up there is the char before.
-                let at = click_target(b, p, up, b.rows().seg_range(&b.rope, row_at(b, m.y)).start);
+                let at = click_target(b, p, up, b.rows().seg_range(b.rope(), row_at(b, m.y)).start);
                 let from = nav_pos(b);
-                if b.rope.char_to_line(b.view.sel().head).abs_diff(b.rope.char_to_line(p)) > NAV_JUMP_LINES {
+                if b.rope().char_to_line(b.view.sel().head).abs_diff(b.rope().char_to_line(p)) > NAV_JUMP_LINES {
                     self.nav.push(from);
                 }
                 // Ctrl+click: the caret to the clicked char, then go to
@@ -1806,7 +1810,7 @@ impl Editor {
                 let extend = m.mods.contains(KeyModifiers::SHIFT);
                 match m.clicks {
                     2 => {
-                        let r = word_at(&b.rope, at);
+                        let r = word_at(b.rope(), at);
                         b.view.set_sel(Selection::new(r.start, r.end));
                         self.drag = Some((g, DragMode::Word(r.start, r.end)));
                     }
@@ -1853,8 +1857,8 @@ impl Editor {
                             .iter_from(b.view.top())
                             .take(text_area.height as usize)
                             .map(|r| {
-                                let end = b.rope.line_to_char(r.line) + selection::line_len_no_eol(&b.rope, r.line);
-                                view::visual_col(&b.rope, end, tab_width)
+                                let end = b.rope().line_to_char(r.line) + selection::line_len_no_eol(b.rope(), r.line);
+                                view::visual_col(b.rope(), end, tab_width)
                             })
                             .max()
                             .unwrap_or(0);
@@ -1867,8 +1871,8 @@ impl Editor {
                 let (p, up) = pos_at(b, x, m.y);
                 match mode {
                     DragMode::Word(s, e) => {
-                        let row_start = b.rows().seg_range(&b.rope, row_at(b, m.y)).start;
-                        let w = word_at(&b.rope, click_target(b, p, up, row_start));
+                        let row_start = b.rows().seg_range(b.rope(), row_at(b, m.y)).start;
+                        let w = word_at(b.rope(), click_target(b, p, up, row_start));
                         b.view.set_sel(if p < s { Selection::new(e, w.start) } else { Selection::new(s, w.end.max(e)) });
                     }
                     DragMode::Line(s, e) => {
@@ -2130,9 +2134,10 @@ impl Editor {
         let b = &mut self.buffers[i];
         let mut text_rect = area;
         let mut bar_focused = false;
+        let (search_rope, search_version) = (b.rope().clone(), b.version());
         if let Some(s) = b.view.search.as_mut() {
             // Matches follow buffer edits; recomputed only on change.
-            s.update(&b.rope, b.version);
+            s.update(&search_rope, search_version);
             let h = if s.show_replace { 2 } else { 1 }.min(area.height);
             group.find_area = Rect::new(area.x, area.y, area.width, h);
             text_rect = Rect::new(area.x, area.y + h, area.width, area.height - h);
@@ -2144,7 +2149,8 @@ impl Editor {
         let mut crumbs = None;
         if crumbs_on && text_rect.height >= 2 && breadcrumbs::has_scopes(b) {
             let line = b.cursor_line_col().0;
-            let syms = b.scopes.symbols(b.syntax.as_mut(), &b.rope, b.version);
+            let (rope, version) = (b.rope().clone(), b.version());
+            let syms = b.scopes.symbols(b.syntax.as_mut(), &rope, version);
             let path = crate::symbols::enclosing(syms, line);
             let texts = breadcrumbs::crumbs(&path);
             let targets: Vec<(usize, usize)> = path.iter().map(|s| (s.line, s.col)).collect();
@@ -2211,11 +2217,11 @@ fn paste_pieces(b: &Buffer, s: &str, multi_clip: Option<&(String, Vec<String>)>)
 /// The line of `p` with its line break, as a triple click selects it; a
 /// folded line takes the lines its fold hides along.
 fn view_line_range(b: &Buffer, p: usize) -> std::ops::Range<usize> {
-    let line = b.rope.char_to_line(p.min(b.rope.len_chars()));
-    let r = line_range(&b.rope, line);
-    match Rows::new(&b.view.folds, b.rope.len_lines()).next(line) {
-        Some(n) => r.start..b.rope.line_to_char(n),
-        None if b.view.folds.header_at(line).is_some() => r.start..b.rope.len_chars(),
+    let line = b.rope().char_to_line(p.min(b.rope().len_chars()));
+    let r = line_range(b.rope(), line);
+    match Rows::new(&b.view.folds, b.rope().len_lines()).next(line) {
+        Some(n) => r.start..b.rope().line_to_char(n),
+        None if b.view.folds.header_at(line).is_some() => r.start..b.rope().len_chars(),
         None => r,
     }
 }
@@ -2228,7 +2234,7 @@ fn click_target(b: &Buffer, p: usize, up: bool, row_start: usize) -> usize {
     if !up {
         return p;
     }
-    (row_start..p).rev().find(|&i| !matches!(b.rope.char(i), ' ' | '\t')).unwrap_or(p.saturating_sub(1))
+    (row_start..p).rev().find(|&i| !matches!(b.rope().char(i), ' ' | '\t')).unwrap_or(p.saturating_sub(1))
 }
 
 /// The wheel over a view: three rows up or down, four columns sideways
@@ -2388,7 +2394,7 @@ mod tests {
         let theme = Theme::default();
         let src = "impl A {\n    fn b() {\n        x();\n    }\n}\n\nfn c() {}\n";
         ed.open_text(PathBuf::from("/tmp/crumbs.rs"), src, false, &theme);
-        let at = |ed: &Editor, line: usize, col: usize| ed.active_buffer().unwrap().rope.line_to_char(line) + col;
+        let at = |ed: &Editor, line: usize, col: usize| ed.active_buffer().unwrap().rope().line_to_char(line) + col;
         let p = at(&ed, 2, 8);
         ed.active_buffer_mut().unwrap().view.set_sel(Selection::point(p));
         let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(40, 6)).unwrap();
@@ -2458,7 +2464,7 @@ mod tests {
         let fresh = || {
             let mut ed = Editor::new(&c);
             ed.open_text(PathBuf::from("/tmp/crumbs.rs"), src, false, &theme);
-            let p = ed.active_buffer().unwrap().rope.line_to_char(2) + 8;
+            let p = ed.active_buffer().unwrap().rope().line_to_char(2) + 8;
             ed.active_buffer_mut().unwrap().view.set_sel(Selection::point(p));
             ed
         };
@@ -2524,7 +2530,7 @@ mod tests {
         };
         let place = |ed: &mut Editor, line: usize, col: usize, top: usize| {
             let b = ed.active_buffer_mut().unwrap();
-            let p = b.rope.line_to_char(line) + col;
+            let p = b.rope().line_to_char(line) + col;
             b.view.set_sel(Selection::point(p));
             b.view.set_top(Row::line(top));
         };
@@ -2585,7 +2591,7 @@ mod tests {
         let src = "impl A {\n    fn b() {\n        x();\n        x();\n        x();\n        x();\n        x();\n    }\n}\n";
         ed.open_text(PathBuf::from("/tmp/sticky_all.rs"), src, false, &theme);
         let b = ed.active_buffer_mut().unwrap();
-        let p = b.rope.line_to_char(5) + 8;
+        let p = b.rope().line_to_char(5) + 8;
         b.view.set_sel(Selection::point(p));
         b.view.set_top(Row::line(3));
         with_cx(|cx| {
@@ -2620,7 +2626,7 @@ mod tests {
         let src = "impl Alpha {\n    fn b() {\n        x();\n        x();\n        x();\n        x();\n    }\n}\n";
         ed.open_text(PathBuf::from("/tmp/sticky_hscroll.rs"), src, false, &theme);
         let b = ed.active_buffer_mut().unwrap();
-        let p = b.rope.line_to_char(4) + 10;
+        let p = b.rope().line_to_char(4) + 10;
         b.view.set_sel(Selection::point(p));
         b.view.set_top(Row::line(2));
         b.view.scroll_col = 3;
@@ -2650,7 +2656,7 @@ mod tests {
         assert!(ed.active_buffer().unwrap().rows().text_segs(0) >= 2);
         let set = |ed: &mut Editor| {
             let b = ed.active_buffer_mut().unwrap();
-            let p = b.rope.line_to_char(4) + 4;
+            let p = b.rope().line_to_char(4) + 4;
             b.view.set_sel(Selection::point(p));
             b.view.set_top(Row { line: 0, seg: 1 });
         };
@@ -2812,7 +2818,7 @@ mod tests {
                 assert!(ed.handle_find_key(key(KeyCode::Char(c), KeyModifiers::NONE), cx));
             }
         };
-        let text = |ed: &Editor| ed.active_buffer().unwrap().rope.to_string();
+        let text = |ed: &Editor| ed.active_buffer().unwrap().rope().to_string();
         let mut ed = editor_with("a.txt", "foo Foo FOO foo_bar");
         with_cx(|cx| {
             ed.handle_action(&EditorAction::Replace, cx);
@@ -2959,7 +2965,7 @@ mod tests {
 
     fn sel_texts(ed: &Editor) -> Vec<String> {
         let b = ed.active_buffer().unwrap();
-        b.view.sels.iter().map(|s| b.rope.slice(s.range()).to_string()).collect()
+        b.view.sels.iter().map(|s| b.rope().slice(s.range()).to_string()).collect()
     }
 
     /// A drawn editor of `text` in a 40x8 terminal; returns the text area origin.
@@ -3023,7 +3029,7 @@ mod tests {
         assert_eq!(b.view.sels.primary_index(), 3);
         assert_eq!(b.view.block, Some(view_state::Block { anchor: (0, 5), head: (3, 7) }));
         // Each caret head maps back to the cell its line was cut at.
-        let heads: Vec<usize> = b.view.sels.heads().map(|h| view::visual_col(&b.rope, h, 4)).collect();
+        let heads: Vec<usize> = b.view.sels.heads().map(|h| view::visual_col(b.rope(), h, 4)).collect();
         assert_eq!(heads, [8, 8, 2, 8]);
         // A plain Alt+drag replaces the carets, right to left past the line
         // ends.
@@ -3296,7 +3302,7 @@ mod tests {
                 assert_eq!(b.undo.len(), before + 1);
                 assert_eq!(b.semantic.in_range(0..usize::MAX).count(), 40_000);
                 let (r, kind) = b.semantic.in_range(0..usize::MAX).find(|(_, k)| *k == "parameter").unwrap();
-                assert_eq!(b.rope.slice(r).to_string(), "argument");
+                assert_eq!(b.rope().slice(r).to_string(), "argument");
                 assert_eq!(kind, "parameter");
                 let t = Instant::now();
                 assert!(b.undo());
@@ -3517,7 +3523,7 @@ mod tests {
         ed.buffers[0].insert("x", TxKind::Typing);
         // The edit was made long ago, while autosave was off.
         ed.last_edit = Instant::now() - Duration::from_secs(60);
-        ed.buffers[0].autosave_seen = ed.buffers[0].version;
+        ed.buffers[0].autosave_seen = ed.buffers[0].version();
         let now = Instant::now();
         assert!(!ed.autosave_due(now));
         ed.apply_config(&Config::parse("[editor]\nautosave = \"idle\"\n").unwrap());
@@ -3658,7 +3664,7 @@ mod tests {
         assert_eq!(taken(&mut ed), [(PathBuf::from("/tmp/a.txt"), "xone\n".to_string())]);
         assert!(taken(&mut ed).is_empty(), "nothing changed since");
         // The large one is not retried while unchanged.
-        assert_eq!(ed.buffers[2].history_seen, ed.buffers[2].version);
+        assert_eq!(ed.buffers[2].history_seen, ed.buffers[2].version());
         ed.buffers[0].insert("y", TxKind::Typing);
         assert_eq!(taken(&mut ed), [(PathBuf::from("/tmp/a.txt"), "xyone\n".to_string())]);
         // Undone back to the saved text: clean, nothing to take.
@@ -4603,9 +4609,9 @@ mod tests {
         let tw = ed.tab_display(&ed.buffers[0]);
         ed.buffers[0].set_block(view_state::Block { anchor: (0, 4), head: (2, 4) }, tw);
         act(&mut ed, EditorAction::InsertText("1\n2\n3".into()));
-        assert_eq!(ed.buffers[0].rope.to_string(), "abcd1ef\nab  2\nabcd3ef\n");
+        assert_eq!(ed.buffers[0].rope().to_string(), "abcd1ef\nab  2\nabcd3ef\n");
         assert!(ed.buffers[0].undo());
-        assert_eq!(ed.buffers[0].rope.to_string(), "abcdef\nab\nabcdef\n");
+        assert_eq!(ed.buffers[0].rope().to_string(), "abcdef\nab\nabcdef\n");
     }
 
     #[test]
@@ -4615,10 +4621,10 @@ mod tests {
         ed.buffers[0].indent = indent::IndentStyle::spaces(4);
         ed.buffers[0].set_block(view_state::Block { anchor: (0, 5), head: (2, 5) }, tw);
         act(&mut ed, EditorAction::InsertTab);
-        assert_eq!(ed.buffers[0].rope.to_string(), "abcde   f\nab      \nabcde   f\n");
-        assert!(ed.buffers[0].view.sels.iter().all(|s| selection::pos_to_line_col(&ed.buffers[0].rope, s.head).1 == 8));
+        assert_eq!(ed.buffers[0].rope().to_string(), "abcde   f\nab      \nabcde   f\n");
+        assert!(ed.buffers[0].view.sels.iter().all(|s| selection::pos_to_line_col(ed.buffers[0].rope(), s.head).1 == 8));
         assert!(ed.buffers[0].undo());
-        assert_eq!(ed.buffers[0].rope.to_string(), "abcdef\nab\nabcdef\n");
+        assert_eq!(ed.buffers[0].rope().to_string(), "abcdef\nab\nabcdef\n");
     }
 
     #[test]
@@ -4628,8 +4634,8 @@ mod tests {
         ed.buffers[0].indent = indent::IndentStyle::spaces(4);
         ed.buffers[0].set_block(view_state::Block { anchor: (0, 5), head: (2, 6) }, tw);
         act(&mut ed, EditorAction::InsertTab);
-        assert_eq!(ed.buffers[0].rope.to_string(), "abcde   gh\nabcde   gh\nab      \n");
-        assert!(ed.buffers[0].view.sels.iter().all(|s| selection::pos_to_line_col(&ed.buffers[0].rope, s.head).1 == 8));
+        assert_eq!(ed.buffers[0].rope().to_string(), "abcde   gh\nabcde   gh\nab      \n");
+        assert!(ed.buffers[0].view.sels.iter().all(|s| selection::pos_to_line_col(ed.buffers[0].rope(), s.head).1 == 8));
     }
 
     #[test]
@@ -4639,9 +4645,9 @@ mod tests {
         ed.buffers[0].indent = indent::IndentStyle::tabs(4);
         ed.buffers[0].set_block(view_state::Block { anchor: (0, 5), head: (2, 5) }, tw);
         act(&mut ed, EditorAction::InsertTab);
-        assert_eq!(ed.buffers[0].rope.to_string(), "abcde\tf\nab   \t\nabcde\tf\n");
+        assert_eq!(ed.buffers[0].rope().to_string(), "abcde\tf\nab   \t\nabcde\tf\n");
         assert!(ed.buffers[0].undo());
-        assert_eq!(ed.buffers[0].rope.to_string(), "abcdef\nab\nabcdef\n");
+        assert_eq!(ed.buffers[0].rope().to_string(), "abcdef\nab\nabcdef\n");
     }
 
     #[test]
@@ -4650,7 +4656,7 @@ mod tests {
         let tw = ed.tab_display(&ed.buffers[0]);
         ed.buffers[0].set_block(view_state::Block { anchor: (0, 4), head: (2, 4) }, tw);
         act(&mut ed, EditorAction::InsertNewline);
-        assert_eq!(ed.buffers[0].rope.to_string(), "abcd\nef\nab\n\nabcd\nef\n");
+        assert_eq!(ed.buffers[0].rope().to_string(), "abcd\nef\nab\n\nabcd\nef\n");
     }
 
     #[test]
@@ -4660,9 +4666,9 @@ mod tests {
         ed.buffers[0].set_block(view_state::Block { anchor: (0, 4), head: (2, 4) }, tw);
         act(&mut ed, EditorAction::Backspace);
         act(&mut ed, EditorAction::Delete);
-        assert_eq!(ed.buffers[0].rope.to_string(), "abcf\nab\nabcf\n");
+        assert_eq!(ed.buffers[0].rope().to_string(), "abcf\nab\nabcf\n");
         act(&mut ed, EditorAction::InsertChar('X'));
-        assert_eq!(ed.buffers[0].rope.to_string(), "abcXf\nab X\nabcXf\n");
+        assert_eq!(ed.buffers[0].rope().to_string(), "abcXf\nab X\nabcXf\n");
     }
 
     #[test]
@@ -4674,7 +4680,7 @@ mod tests {
         assert!(ed.buffers[0].view.block.is_none());
         assert!(ed.buffers[0].view.sels.iter().all(|s| !s.is_virtual()));
         act(&mut ed, EditorAction::InsertChar('X'));
-        assert_eq!(ed.buffers[0].rope.to_string(), "abcdXef\nabX\nabcdXef\n");
+        assert_eq!(ed.buffers[0].rope().to_string(), "abcdXef\nabX\nabcdXef\n");
     }
 
     fn sym(kind: &'static str, line: usize, col: usize, start_line: usize) -> crate::symbols::Symbol {

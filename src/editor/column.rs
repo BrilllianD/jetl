@@ -20,8 +20,8 @@ impl Buffer {
 
     /// Make the carets the selections of `block`.
     pub fn set_block(&mut self, block: Block, tab_width: usize) {
-        let rows = Rows::new(&self.view.folds, self.rope.len_lines());
-        self.view.sels = block_selections(&self.rope, &rows, block.anchor, block.head, tab_width);
+        let rows = Rows::new(&self.view.folds, self.rope().len_lines());
+        self.view.sels = block_selections(self.rope(), &rows, block.anchor, block.head, tab_width);
         self.view.block = Some(block);
         self.view.occ_stack.clear();
         self.view.occ_whole_word = false;
@@ -32,19 +32,19 @@ impl Buffer {
     /// its selections.
     pub fn live_block(&self, tab_width: usize) -> Option<Block> {
         let b = self.view.block?;
-        let rows = Rows::new(&self.view.folds, self.rope.len_lines());
-        (block_selections(&self.rope, &rows, b.anchor, b.head, tab_width) == self.view.sels).then_some(b)
+        let rows = Rows::new(&self.view.folds, self.rope().len_lines());
+        (block_selections(self.rope(), &rows, b.anchor, b.head, tab_width) == self.view.sels).then_some(b)
     }
 
     /// The caret a click on cell (line, visual column) puts in virtual
     /// space: at its line's end on that column, when the cell is past the
     /// end (soft wrap off).
     pub fn virtual_caret(&self, (line, col): (usize, usize), tab_width: usize) -> Option<Selection> {
-        if !self.blocks_supported() || line >= self.rope.len_lines() {
+        if !self.blocks_supported() || line >= self.rope().len_lines() {
             return None;
         }
-        let end = self.rope.line_to_char(line) + line_len_no_eol(&self.rope, line);
-        (col > visual_col(&self.rope, end, tab_width)).then(|| Selection::virtual_point(end, col))
+        let end = self.rope().line_to_char(line) + line_len_no_eol(self.rope(), line);
+        (col > visual_col(self.rope(), end, tab_width)).then(|| Selection::virtual_point(end, col))
     }
 
     /// A motion in column selection mode (without Shift). Right at or past
@@ -53,9 +53,10 @@ impl Buffer {
     /// keep each caret's column on lines too short for it. Other motions
     /// act as usual.
     pub fn move_virtual(&mut self, m: Motion, page: usize, tab_width: usize) {
-        let rows = Rows::view(&self.view.folds, &self.view.wrap, &self.view.fillers, &self.rope, self.version)
+        let rope = self.rope().clone();
+        let rope = &rope;
+        let rows = Rows::view(&self.view.folds, &self.view.wrap, &self.view.fillers, rope, self.version())
             .with_inlays(&self.inlays, &self.inline_values);
-        let rope = &self.rope;
         for (s, d) in self.view.sels.iter_mut_desired() {
             let line = rope.char_to_line(s.head.min(rope.len_chars()));
             let end = rope.line_to_char(line) + line_len_no_eol(rope, line);
@@ -97,8 +98,8 @@ impl Buffer {
             .iter()
             .map(|s| {
                 if s.is_empty() {
-                    let lo = s.anchor_col(&self.rope, tab_width).min(s.head_col(&self.rope, tab_width));
-                    lo.saturating_sub(visual_col(&self.rope, s.head, tab_width))
+                    let lo = s.anchor_col(self.rope(), tab_width).min(s.head_col(self.rope(), tab_width));
+                    lo.saturating_sub(visual_col(self.rope(), s.head, tab_width))
                 } else {
                     0
                 }
@@ -125,8 +126,8 @@ impl Buffer {
             return false;
         }
         self.edit_carets(|buf, sel| {
-            let w = visual_col(&buf.rope, sel.head, tab_width);
-            let (a, h) = (sel.anchor_col(&buf.rope, tab_width), sel.head_col(&buf.rope, tab_width));
+            let w = visual_col(buf.rope(), sel.head, tab_width);
+            let (a, h) = (sel.anchor_col(buf.rope(), tab_width), sel.head_col(buf.rope(), tab_width));
             if sel.is_empty() && a.max(h) > w {
                 let (lo, hi) = (a.min(h), a.max(h));
                 let col = if lo < hi || !back {
@@ -160,13 +161,13 @@ impl Buffer {
     fn keep_block(&mut self, b: Block, tab_width: usize) {
         let col = b.head.1;
         let fits = self.view.sels.iter().all(|s| {
-            let line = self.rope.char_to_line(s.head);
-            let end = self.rope.line_to_char(line) + line_len_no_eol(&self.rope, line);
-            let vc = visual_col(&self.rope, s.head, tab_width);
+            let line = self.rope().char_to_line(s.head);
+            let end = self.rope().line_to_char(line) + line_len_no_eol(self.rope(), line);
+            let vc = visual_col(self.rope(), s.head, tab_width);
             vc == col || (vc < col && s.head == end)
         });
-        let rows = Rows::new(&self.view.folds, self.rope.len_lines());
-        if fits && block_selections(&self.rope, &rows, b.anchor, b.head, tab_width) == self.view.sels {
+        let rows = Rows::new(&self.view.folds, self.rope().len_lines());
+        if fits && block_selections(self.rope(), &rows, b.anchor, b.head, tab_width) == self.view.sels {
             self.view.block = Some(b);
         }
     }
@@ -180,11 +181,11 @@ impl Buffer {
         }
         let sels = self.view.sels.as_slice();
         let far = if self.view.sels.primary_index() == 0 { sels[sels.len() - 1] } else { sels[0] };
-        let line = |p: usize| self.rope.char_to_line(p);
+        let line = |p: usize| self.rope().char_to_line(p);
         let head = self.view.sel();
         Block {
-            anchor: (line(far.anchor), far.anchor_col(&self.rope, tab_width)),
-            head: (line(head.head), head.head_col(&self.rope, tab_width)),
+            anchor: (line(far.anchor), far.anchor_col(self.rope(), tab_width)),
+            head: (line(head.head), head.head_col(self.rope(), tab_width)),
         }
     }
 
@@ -202,12 +203,12 @@ impl Buffer {
             Motion::Left => (line, step_col(self, line, col, tab_width, false)),
             Motion::Right => (line, step_col(self, line, col, tab_width, true)),
             Motion::Up | Motion::Down | Motion::PageUp | Motion::PageDown => {
-                let rows = Rows::new(&self.view.folds, self.rope.len_lines());
+                let rows = Rows::new(&self.view.folds, self.rope().len_lines());
                 (vertical_target(&rows, Row::line(line), m, page).map_or(line, |r| r.line), col)
             }
             Motion::LineStart => {
-                let start = self.rope.line_to_char(line);
-                let indent = visual_col(&self.rope, start + indent_of(&self.rope, line), tab_width);
+                let start = self.rope().line_to_char(line);
+                let indent = visual_col(self.rope(), start + indent_of(self.rope(), line), tab_width);
                 (line, if col == indent { 0 } else { indent })
             }
             Motion::LineEnd => (line, width(line)),
@@ -218,11 +219,11 @@ impl Buffer {
                     // Past the line's end: left snaps to the end, right stays.
                     (line, if right { col } else { w })
                 } else {
-                    let start = self.rope.line_to_char(line);
-                    let pos = col_to_char(&self.rope, line, col, tab_width);
-                    let to = if right { next_word_boundary(&self.rope, pos) } else { prev_word_boundary(&self.rope, pos) };
-                    let to = to.clamp(start, start + line_len_no_eol(&self.rope, line));
-                    (line, visual_col(&self.rope, to, tab_width))
+                    let start = self.rope().line_to_char(line);
+                    let pos = col_to_char(self.rope(), line, col, tab_width);
+                    let to = if right { next_word_boundary(self.rope(), pos) } else { prev_word_boundary(self.rope(), pos) };
+                    let to = to.clamp(start, start + line_len_no_eol(self.rope(), line));
+                    (line, visual_col(self.rope(), to, tab_width))
                 }
             }
             _ => return false,
@@ -237,14 +238,14 @@ impl Buffer {
 
 /// Cells taken by `line`.
 fn line_width(buf: &Buffer, line: usize, tab_width: usize) -> usize {
-    visual_col(&buf.rope, buf.rope.line_to_char(line) + line_len_no_eol(&buf.rope, line), tab_width)
+    visual_col(buf.rope(), buf.rope().line_to_char(line) + line_len_no_eol(buf.rope(), line), tab_width)
 }
 
 /// The grapheme edge on `line` next to visual column `col` (`forward` or
 /// back); one column over at or past the line end.
 fn step_col(buf: &Buffer, line: usize, col: usize, tab_width: usize, forward: bool) -> usize {
     let mut edges = vec![0];
-    layout_line(&buf.rope, line, tab_width, usize::MAX, &mut |_, c| {
+    layout_line(buf.rope(), line, tab_width, usize::MAX, &mut |_, c| {
         edges.push(c.col + c.width);
         true
     });
@@ -272,7 +273,7 @@ mod tests {
     }
 
     fn texts(b: &Buffer) -> Vec<String> {
-        b.view.sels.iter().map(|s| b.rope.slice(s.range()).to_string()).collect()
+        b.view.sels.iter().map(|s| b.rope().slice(s.range()).to_string()).collect()
     }
 
     #[test]
@@ -285,7 +286,7 @@ mod tests {
         let sels = buf.view.sels.as_slice();
         assert_eq!(
             sels[2],
-            Selection { virt: Virt { anchor: Some(5), head: Some(7) }, ..Selection::point(buf.rope.line_to_char(2) + 2) },
+            Selection { virt: Virt { anchor: Some(5), head: Some(7) }, ..Selection::point(buf.rope().line_to_char(2) + 2) },
             "the short line: a caret at its end with the edges as virtual columns"
         );
         assert_eq!(buf.view.sels.primary_index(), 3, "the head's line holds the primary");
@@ -434,19 +435,19 @@ mod tests {
         let mut buf = make();
         buf.virtual_pad = buf.virtual_pads(4);
         buf.insert("X", TxKind::Typing);
-        assert_eq!(buf.rope.to_string(), "abcdXef\nab  X\nabcdXef\n");
+        assert_eq!(buf.rope().to_string(), "abcdXef\nab  X\nabcdXef\n");
         let heads: Vec<usize> = buf.view.sels.iter().map(|s| s.head).collect();
         assert_eq!(heads, [5, 13, 19]);
         buf.undo();
-        assert_eq!(buf.rope.to_string(), "abcdef\nab\nabcdef\n", "one undo takes pad and text");
+        assert_eq!(buf.rope().to_string(), "abcdef\nab\nabcdef\n", "one undo takes pad and text");
         let mut buf = make();
         buf.virtual_pad = buf.virtual_pads(4);
         buf.insert_char('X', &[]);
-        assert_eq!(buf.rope.to_string(), "abcdXef\nab  X\nabcdXef\n");
+        assert_eq!(buf.rope().to_string(), "abcdXef\nab  X\nabcdXef\n");
         assert!(buf.virtual_pad.is_empty(), "the pad is used up");
         let mut buf = make();
         buf.insert("Y", TxKind::Typing);
-        assert_eq!(buf.rope.to_string(), "abcdYef\nabY\nabcdYef\n", "no pad set: no padding");
+        assert_eq!(buf.rope().to_string(), "abcdYef\nabY\nabcdYef\n", "no pad set: no padding");
     }
 
     #[test]
@@ -467,44 +468,44 @@ mod tests {
         };
         let mut buf = make("abcdef\nab\nabcdef\n", (0, 4), (2, 4));
         assert!(buf.virtual_delete(true, false, &[], 4));
-        assert_eq!(buf.rope.to_string(), "abcef\nab\nabcef\n");
+        assert_eq!(buf.rope().to_string(), "abcef\nab\nabcef\n");
         assert_eq!(buf.view.block, Some(Block { anchor: (0, 3), head: (2, 3) }));
         assert_eq!(buf.virtual_pads(4), [0, 1, 0]);
         assert!(buf.virtual_delete(true, false, &[], 4));
-        assert_eq!(buf.rope.to_string(), "abef\nab\nabef\n");
+        assert_eq!(buf.rope().to_string(), "abef\nab\nabef\n");
         assert_eq!(buf.view.block, Some(Block { anchor: (0, 2), head: (2, 2) }));
         assert!(buf.virtual_pads(4).is_empty());
         assert!(buf.virtual_delete(true, false, &[], 4));
-        assert_eq!(buf.rope.to_string(), "aef\na\naef\n");
+        assert_eq!(buf.rope().to_string(), "aef\na\naef\n");
         assert!(buf.undo());
-        assert_eq!(buf.rope.to_string(), "abcdef\nab\nabcdef\n");
+        assert_eq!(buf.rope().to_string(), "abcdef\nab\nabcdef\n");
 
         let mut buf = make("abcdef\nab\nabcdef\n", (0, 4), (2, 4));
         assert!(buf.virtual_delete(false, false, &[], 4));
-        assert_eq!(buf.rope.to_string(), "abcdf\nab\nabcdf\n");
+        assert_eq!(buf.rope().to_string(), "abcdf\nab\nabcdf\n");
         assert_eq!(buf.view.block, Some(Block { anchor: (0, 4), head: (2, 4) }));
 
         for back in [true, false] {
             let mut buf = make("abcdef\nab\nabcdef\nabc\n", (0, 2), (3, 4));
             assert!(buf.virtual_delete(back, false, &[], 4));
-            assert_eq!(buf.rope.to_string(), "abef\nab\nabef\nab\n");
+            assert_eq!(buf.rope().to_string(), "abef\nab\nabef\nab\n");
             assert_eq!(buf.view.block, Some(Block { anchor: (0, 2), head: (3, 2) }));
         }
 
         let mut buf = make("ab\nab\n", (0, 5), (1, 5));
         assert!(buf.virtual_delete(true, false, &[], 4));
-        assert_eq!(buf.rope.to_string(), "ab\nab\n");
+        assert_eq!(buf.rope().to_string(), "ab\nab\n");
         assert!(!buf.undo());
         assert_eq!(buf.view.block, Some(Block { anchor: (0, 4), head: (1, 4) }));
 
         let mut buf = make(TEXT, (0, 4), (1, 4));
         assert!(buf.virtual_delete(true, false, &[], 4));
-        assert_eq!(buf.rope.to_string(), "ab日本語x\nab日本語x\nab\n\tab日本語x\n");
+        assert_eq!(buf.rope().to_string(), "ab日本語x\nab日本語x\nab\n\tab日本語x\n");
         assert!(buf.view.block.is_none());
 
         let mut buf = b("ab\n");
         assert!(!buf.virtual_delete(true, false, &[], 4));
-        assert_eq!(buf.rope.to_string(), "ab\n");
+        assert_eq!(buf.rope().to_string(), "ab\n");
     }
 
     #[test]
@@ -536,7 +537,7 @@ mod tests {
             assert!(buf.virtual_delete(true, false, &[], 4));
         }
         let s = buf.view.sels.as_slice()[1];
-        assert_eq!(visual_col(&buf.rope, s.head, 4), 2);
+        assert_eq!(visual_col(buf.rope(), s.head, 4), 2);
         assert_eq!(s.virt, Virt::default());
         assert_eq!(buf.text(), "def\nab\n", "only line 0 lost chars");
     }

@@ -57,7 +57,7 @@ impl Editor {
     /// its index.
     pub fn open_markdown_preview(&mut self, source: BufferId, rendered: Rendered, theme: &Theme) -> usize {
         let (name, version) = match self.index_of_id(source).map(|i| &self.buffers[i]) {
-            Some(b) => (b.path.as_deref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()), b.version),
+            Some(b) => (b.path.as_deref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()), b.version()),
             None => (None, 0),
         };
         let id = self.next_id;
@@ -65,7 +65,7 @@ impl Editor {
         let mut buf = Buffer::from_text(id, None, &rendered.text, false);
         buf.name = format!("Preview {}", name.as_deref().unwrap_or("untitled"));
         buf.read_only = true;
-        buf.indent = super::indent::FileSettings::default().indent(&buf.rope, self.tab_width);
+        buf.indent = super::indent::FileSettings::default().indent(buf.rope(), self.tab_width);
         buf.view.wrap.on = true;
         buf.preview = Some(MarkdownPreview { source, version, spans: preview_spans(rendered.spans, theme) });
         self.buffers.push(buf);
@@ -102,7 +102,7 @@ impl Editor {
             .filter_map(|(i, b)| {
                 let p = b.preview.as_ref()?;
                 let src = &self.buffers[self.index_of_id(p.source)?];
-                (src.version != p.version).then(|| (i, src.text(), src.version))
+                (src.version() != p.version).then(|| (i, src.text(), src.version()))
             })
             .collect();
         let any = !due.is_empty();
@@ -130,7 +130,7 @@ impl Buffer {
         }
         let (line, col) = self.cursor_line_col();
         let scroll = self.view.scroll_line;
-        let shown = self.view.follow_key.filter(|k| (k.0, k.1) == (self.view.sel().head, self.version)).is_some();
+        let shown = self.view.follow_key.filter(|k| (k.0, k.1) == (self.view.sel().head, self.version())).is_some();
         self.read_only = false;
         self.apply_then(vec![Change::replace(0, old, text)], TxKind::Other, |rope| {
             let l = line.min(rope.len_lines() - 1);
@@ -143,7 +143,7 @@ impl Buffer {
         self.view.scroll_line = super::rows::Rows::new(&self.view.folds, self.len_lines()).visible(scroll);
         self.view.scroll_seg = 0;
         if shown {
-            self.view.follow_key = self.view.follow_key.map(|(_, _, w, h)| (self.view.sel().head, self.version, w, h));
+            self.view.follow_key = self.view.follow_key.map(|(_, _, w, h)| (self.view.sel().head, self.version(), w, h));
         }
     }
 }

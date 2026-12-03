@@ -19,15 +19,15 @@ impl Buffer {
                 .view
                 .sels
                 .iter()
-                .map(|s| match occurrence_target(&self.rope, s).filter(|_| s.is_empty()) {
+                .map(|s| match occurrence_target(self.rope(), s).filter(|_| s.is_empty()) {
                     Some(_) => {
                         any = true;
-                        let at = if s.head < self.rope.len_chars() && selection::is_word_char(self.rope.char(s.head)) {
+                        let at = if s.head < self.rope().len_chars() && selection::is_word_char(self.rope().char(s.head)) {
                             s.head
                         } else {
                             s.head - 1
                         };
-                        let r = word_at(&self.rope, at);
+                        let r = word_at(self.rope(), at);
                         Selection::new(r.start, r.end)
                     }
                     None => *s,
@@ -40,8 +40,8 @@ impl Buffer {
             }
             return true;
         }
-        let target = self.rope.slice(primary.range()).to_string();
-        let all = occurrences(&self.rope, 0..self.rope.len_lines(), &target, self.view.occ_whole_word);
+        let target = self.rope().slice(primary.range()).to_string();
+        let all = occurrences(self.rope(), 0..self.rope().len_lines(), &target, self.view.occ_whole_word);
         let taken = |r: &std::ops::Range<usize>| self.view.sels.iter().any(|s| s.range().start < r.end && r.start < s.range().end);
         let from = all.partition_point(|r| r.start < primary.range().end);
         let Some(next) = all[from..].iter().chain(&all[..from]).find(|r| !taken(r)) else { return false };
@@ -76,15 +76,16 @@ impl Buffer {
     /// [`MAX_CARETS`] (only that many are selected).
     pub fn select_all_occurrences(&mut self) -> Option<usize> {
         let primary = self.view.sel();
+        let (rope, version) = (self.rope().clone(), self.version());
         let all = match self.view.search.as_mut() {
             Some(s) => {
-                s.update(&self.rope, self.version);
+                s.update(&rope, version);
                 s.matches.clone()
             }
             None => {
                 let whole = self.view.occ_whole_word || primary.is_empty();
-                let (target, _) = occurrence_target(&self.rope, &primary)?;
-                occurrences(&self.rope, 0..self.rope.len_lines(), &target, whole)
+                let (target, _) = occurrence_target(self.rope(), &primary)?;
+                occurrences(self.rope(), 0..self.rope().len_lines(), &target, whole)
             }
         };
         if all.is_empty() {
@@ -112,25 +113,25 @@ impl Buffer {
         // Wrapped: the row above or below at the same row x.
         let rows = self.rows();
         if let Some(tab) = rows.wrap_tab() {
-            let (row, x) = super::view::char_to_row_x(&self.rope, &rows, s.head, s.upstream, tab);
+            let (row, x) = super::view::char_to_row_x(self.rope(), &rows, s.head, s.upstream, tab);
             let x = self.view.sels.desired_at(i).unwrap_or(x);
             let Some(target) = (if up { rows.prev_row(row) } else { rows.next_row(row) }).map(|t| rows.text_row(t, !up)) else { return };
             if target == row {
                 return;
             }
-            let (p, upstream) = super::view::row_x_to_char(&self.rope, &rows, target, x, tab);
+            let (p, upstream) = super::view::row_x_to_char(self.rope(), &rows, target, x, tab);
             if self.view.sels.push(Selection { upstream, ..Selection::point(p) }, true) {
                 self.view.sels.set_primary_desired(Some(x));
                 self.undo.break_group = true;
             }
             return;
         }
-        let (line, _) = selection::pos_to_line_col(&self.rope, s.head);
-        let col = self.view.sels.desired_at(i).unwrap_or_else(|| super::view::visual_col(&self.rope, s.head, tab_width));
-        let rows = super::rows::Rows::new(&self.view.folds, self.rope.len_lines());
+        let (line, _) = selection::pos_to_line_col(self.rope(), s.head);
+        let col = self.view.sels.desired_at(i).unwrap_or_else(|| super::view::visual_col(self.rope(), s.head, tab_width));
+        let rows = super::rows::Rows::new(&self.view.folds, self.rope().len_lines());
         let target = if up { rows.prev(line) } else { rows.next(line) };
         let Some(target) = target else { return };
-        let p = super::view::col_to_char(&self.rope, target, col, tab_width);
+        let p = super::view::col_to_char(self.rope(), target, col, tab_width);
         if self.view.sels.push(Selection::point(p), true) {
             self.view.sels.set_primary_desired(Some(col));
             self.undo.break_group = true;
@@ -147,7 +148,7 @@ mod tests {
     }
 
     fn texts(b: &Buffer) -> Vec<String> {
-        b.view.sels.iter().map(|s| b.rope.slice(s.range()).to_string()).collect()
+        b.view.sels.iter().map(|s| b.rope().slice(s.range()).to_string()).collect()
     }
 
     #[test]

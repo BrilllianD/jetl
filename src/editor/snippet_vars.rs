@@ -57,7 +57,7 @@ impl SnippetVars {
     /// text). No selection: `selected` is empty and `cursor` 0; a caller with
     /// a selection sets them.
     pub fn new(b: &Buffer, root: &Path, range: std::ops::Range<usize>, now: i64, offset: i64) -> Self {
-        let rope = &b.rope;
+        let rope = b.rope();
         let start = range.start.min(rope.len_chars());
         let line = rope.char_to_line(start);
         let line_start = rope.line_to_char(line);

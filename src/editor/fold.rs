@@ -529,13 +529,14 @@ impl Buffer {
     fn regions(&mut self) -> Vec<Fold> {
         let comment = self.language().and_then(|d| d.line_comment);
         if let Some((v, c, folds)) = &self.region_cache
-            && *v == self.version
+            && *v == self.version()
             && *c == comment
         {
             return folds.clone();
         }
-        let folds = region_folds(&self.rope, comment, fold_syntax(&mut self.syntax, &self.rope));
-        self.region_cache = Some((self.version, comment, folds.clone()));
+        let rope = self.rope().clone();
+        let folds = region_folds(&rope, comment, fold_syntax(&mut self.syntax, &rope));
+        self.region_cache = Some((self.version(), comment, folds.clone()));
         folds
     }
 
@@ -544,13 +545,13 @@ impl Buffer {
     /// is one, else from the indentation. Cached per version and lines.
     pub fn fold_candidates(&mut self, lines: Range<usize>) -> Vec<Fold> {
         if let Some((v, l, folds)) = &self.fold_cache
-            && *v == self.version
+            && *v == self.version()
             && *l == lines
         {
             return folds.clone();
         }
         let folds = self.find_candidates(&lines);
-        self.fold_cache = Some((self.version, lines, folds.clone()));
+        self.fold_cache = Some((self.version(), lines, folds.clone()));
         folds
     }
 
@@ -559,23 +560,24 @@ impl Buffer {
     /// meaningless.
     fn find_candidates(&mut self, lines: &Range<usize>) -> Vec<Fold> {
         if let Some(p) = &self.patch {
-            return per_header(p.folds(&self.rope), &self.rope, lines);
+            return per_header(p.folds(self.rope()), self.rope(), lines);
         }
         let regions = self.regions();
-        let marks = marker_lines(&regions, &self.rope);
-        match fold_syntax(&mut self.syntax, &self.rope) {
+        let rope = self.rope().clone();
+        let marks = marker_lines(&regions, &rope);
+        match fold_syntax(&mut self.syntax, &rope) {
             Some(syn) => {
                 let visit = |first: usize, last: usize| last >= lines.start && first <= lines.end;
-                let all = syn.trees().flat_map(|t| tree_folds(t, &self.rope, &marks, visit)).chain(regions).collect();
-                per_header(all, &self.rope, lines)
+                let all = syn.trees().flat_map(|t| tree_folds(t, &rope, &marks, visit)).chain(regions).collect();
+                per_header(all, &rope, lines)
             }
-            None => per_header(lines.clone().filter_map(|l| indent_fold(&self.rope, l)).chain(regions).collect(), &self.rope, lines),
+            None => per_header(lines.clone().filter_map(|l| indent_fold(&rope, l)).chain(regions).collect(), &rope, lines),
         }
     }
 
     /// The lines of every caret, each once.
     fn caret_lines(&self) -> Vec<usize> {
-        let mut lines: Vec<usize> = self.view.sels.heads().map(|h| self.rope.char_to_line(h.min(self.rope.len_chars()))).collect();
+        let mut lines: Vec<usize> = self.view.sels.heads().map(|h| self.rope().char_to_line(h.min(self.rope().len_chars()))).collect();
         lines.dedup();
         lines
     }
@@ -586,12 +588,13 @@ impl Buffer {
     pub fn fold_collapse(&mut self, recursive: bool) {
         for line in self.caret_lines() {
             let chain = self.fold_chain(line);
-            let Some(f) = chain.into_iter().find(|f| !self.view.folds.has(&self.rope, f)) else { continue };
+            let rope = self.rope().clone();
+            let Some(f) = chain.into_iter().find(|f| !self.view.folds.has(&rope, f)) else { continue };
             let mut add = vec![f];
-            if recursive && let Some((h, last)) = f.lines(&self.rope) {
+            if recursive && let Some((h, last)) = f.lines(&rope) {
                 add.extend(self.find_candidates(&(h..last + 1)).into_iter().filter(|g| f.start <= g.start && g.end <= f.end));
             }
-            self.view.folds.collapse_all(add, &self.rope);
+            self.view.folds.collapse_all(add, &rope);
         }
         self.carets_out_of_folds();
     }
@@ -601,19 +604,21 @@ impl Buffer {
     /// innermost region there).
     pub fn fold_expand(&mut self, recursive: bool) {
         for line in self.caret_lines() {
-            if self.view.folds.expand_at(line, &self.rope, recursive) || !recursive {
+            let rope = self.rope().clone();
+            if self.view.folds.expand_at(line, &rope, recursive) || !recursive {
                 continue;
             }
             if let Some(&f) = self.fold_chain(line).first() {
-                self.view.folds.expand_within(f, &self.rope);
+                self.view.folds.expand_within(f, &rope);
             }
         }
     }
 
     /// Collapse every region of the text that can fold.
     pub fn fold_collapse_all(&mut self) {
-        let all = self.find_candidates(&(0..self.rope.len_lines()));
-        self.view.folds.collapse_all(all, &self.rope);
+        let all = self.find_candidates(&(0..self.rope().len_lines()));
+        let rope = self.rope().clone();
+        self.view.folds.collapse_all(all, &rope);
         self.carets_out_of_folds();
     }
 
@@ -621,12 +626,13 @@ impl Buffer {
     /// expands the fold on its line.
     pub fn fold_selection(&mut self) {
         let sels: Vec<_> = self.view.sels.iter().copied().collect();
+        let rope = self.rope().clone();
         for s in sels {
             let r = s.range();
             if s.is_empty() {
-                self.view.folds.expand_at(self.rope.char_to_line(r.start), &self.rope, false);
+                self.view.folds.expand_at(rope.char_to_line(r.start), &rope, false);
             } else {
-                self.view.folds.collapse(Fold { start: r.start, end: r.end }, &self.rope);
+                self.view.folds.collapse(Fold { start: r.start, end: r.end }, &rope);
             }
         }
         self.carets_out_of_folds();
@@ -636,10 +642,11 @@ impl Buffer {
     /// line), innermost first.
     pub fn fold_chain(&mut self, line: usize) -> Vec<Fold> {
         let regions = if self.patch.is_some() { Vec::new() } else { self.regions() };
-        let marks = marker_lines(&regions, &self.rope);
-        let patch = self.patch.as_ref().map(|p| p.folds(&self.rope));
-        let syn = if patch.is_some() { None } else { fold_syntax(&mut self.syntax, &self.rope) };
-        let rope = &self.rope;
+        let rope = self.rope().clone();
+        let rope = &rope;
+        let marks = marker_lines(&regions, rope);
+        let patch = self.patch.as_ref().map(|p| p.folds(rope));
+        let syn = if patch.is_some() { None } else { fold_syntax(&mut self.syntax, rope) };
         let mut folds = match (patch, syn) {
             (Some(folds), _) => folds,
             (None, Some(syn)) => {
@@ -674,7 +681,8 @@ impl Buffer {
     /// Collapse `f` in the live view; carets it hides move to the end of
     /// its header line. False when it hides nothing or is collapsed.
     pub fn collapse_fold(&mut self, f: Fold) -> bool {
-        if !self.view.folds.collapse(f, &self.rope) {
+        let rope = self.rope().clone();
+        if !self.view.folds.collapse(f, &rope) {
             return false;
         }
         self.carets_out_of_folds();
@@ -684,8 +692,9 @@ impl Buffer {
     /// Move every caret end a fold hides to the end of the fold's header
     /// line.
     pub fn carets_out_of_folds(&mut self) {
-        let rows = Rows::new(&self.view.folds, self.rope.len_lines());
-        let rope = &self.rope;
+        let rope = self.rope().clone();
+        let rope = &rope;
+        let rows = Rows::new(&self.view.folds, rope.len_lines());
         let out = |p: usize| {
             let line = rope.char_to_line(p.min(rope.len_chars()));
             if !rows.is_hidden(line) {
@@ -704,13 +713,14 @@ impl Buffer {
     /// The largest region that can fold with its header on `line`.
     pub fn fold_at_header(&mut self, line: usize) -> Option<Fold> {
         let chain = self.fold_chain(line);
-        chain.into_iter().rfind(|f| f.lines(&self.rope).is_some_and(|(h, _)| h == line))
+        chain.into_iter().rfind(|f| f.lines(self.rope()).is_some_and(|(h, _)| h == line))
     }
 
     /// The gutter marker: expand the fold on `line`, else collapse the one
     /// that can fold there.
     pub fn toggle_fold(&mut self, line: usize) -> bool {
-        if self.view.folds.expand_at(line, &self.rope, false) {
+        let rope = self.rope().clone();
+        if self.view.folds.expand_at(line, &rope, false) {
             return true;
         }
         self.fold_at_header(line).is_some_and(|f| self.collapse_fold(f))
@@ -718,7 +728,8 @@ impl Buffer {
 
     /// Expand the folds of the live view that hide one of its carets.
     pub fn reveal_carets(&mut self) -> bool {
-        self.view.folds.reveal(&self.rope, &self.view.sels)
+        let rope = self.rope().clone();
+        self.view.folds.reveal(&rope, &self.view.sels)
     }
 }
 
@@ -839,7 +850,7 @@ pub(crate) mod tests {
         use crate::editor::buffer::LineEnding;
         use crate::editor::undo::{Change, TxKind};
         let mut b = Buffer::from_text(1, None, SRC, false);
-        let body = fold_of(&b.rope, "{\n    let", 7, "}");
+        let body = fold_of(b.rope(), "{\n    let", 7, "}");
         assert!(b.collapse_fold(body));
         b.convert_line_endings(LineEnding::CrLf);
         assert_eq!(spans(&b.view.folds), [(1, 8)]);
@@ -861,8 +872,8 @@ pub(crate) mod tests {
 
     /// The (header, last hidden line) of every candidate.
     fn cands(b: &mut Buffer) -> Vec<(usize, usize)> {
-        let n = b.rope.len_lines();
-        let rope = b.rope.clone();
+        let n = b.rope().len_lines();
+        let rope = b.rope().clone();
         b.fold_candidates(0..n).iter().map(|f| f.lines(&rope).unwrap()).collect()
     }
 
@@ -948,12 +959,12 @@ fn b() {
         let c = cands(&mut b);
         assert!(c.contains(&(1, 8)), "{c:?}");
         assert!(c.contains(&(2, 4)), "{c:?}");
-        b.view.sels = Selections::single(Selection::point(b.rope.line_to_char(1)));
+        b.view.sels = Selections::single(Selection::point(b.rope().line_to_char(1)));
         b.fold_collapse(false);
         let folds: Vec<_> = b.view.folds.iter().collect();
         assert_eq!(folds.len(), 1);
         assert_eq!(folds[0].1, (1, 8));
-        assert_eq!(crate::editor::view::placeholder(&b.rope, folds[0].0, 8), "…");
+        assert_eq!(crate::editor::view::placeholder(b.rope(), folds[0].0, 8), "…");
         b.view.folds = Folds::default();
         b.fold_collapse_all();
         assert!(b.view.folds.iter().any(|f| f.1 == (1, 8)));
@@ -985,7 +996,7 @@ fn b() {
         let rust = crate::editor::syntax::language_for_name("rust").unwrap();
         b.set_language(Some(rust), None);
         assert_eq!(cands(&mut b), vec![(0, 2)]);
-        let end = b.rope.line_to_char(2);
+        let end = b.rope().line_to_char(2);
         b.apply(vec![crate::editor::undo::Change::delete(end, "// endregion\n")], Selection::point(0), crate::editor::TxKind::Other);
         assert_eq!(cands(&mut b), Vec::<(usize, usize)>::new());
     }
@@ -993,7 +1004,7 @@ fn b() {
     #[cfg(feature = "lang-rust")]
     fn chain_lines(b: &mut Buffer, line: usize) -> Vec<(usize, usize)> {
         let chain = b.fold_chain(line);
-        chain.iter().filter_map(|f| f.lines(&b.rope)).collect()
+        chain.iter().filter_map(|f| f.lines(b.rope())).collect()
     }
 
     #[cfg(feature = "lang-rust")]
@@ -1072,7 +1083,7 @@ fn one() {}
         let mut b = buf("a.rs", text);
         assert_eq!(cands(&mut b), [(0, 2), (3, 4), (5, 7), (8, 20), (9, 19), (10, 13), (14, 15), (16, 18), (23, 25)]);
         // The chain at `g();`: the if block, the fn body, the impl.
-        let rope = b.rope.clone();
+        let rope = b.rope().clone();
         let chain: Vec<_> = b.fold_chain(15).iter().map(|f| f.lines(&rope).unwrap()).collect();
         assert_eq!(chain, [(14, 15), (9, 19), (8, 20)]);
         // A window only lists headers in it.
@@ -1120,7 +1131,7 @@ class A:
         let mut b = buf("a.txt", text);
         assert!(b.syntax.is_none());
         assert_eq!(cands(&mut b), [(0, 4), (3, 4), (6, 7)]);
-        let rope = b.rope.clone();
+        let rope = b.rope().clone();
         let chain: Vec<_> = b.fold_chain(4).iter().map(|f| f.lines(&rope).unwrap()).collect();
         assert_eq!(chain, [(3, 4), (0, 4)]);
     }
@@ -1138,7 +1149,7 @@ class A:
     fn patch_buffers_fold_by_section() {
         let mut b = patch_buf();
         assert_eq!(cands(&mut b), [(0, 13), (1, 9), (4, 7), (8, 9), (10, 13), (11, 13), (15, 16)]);
-        let rope = b.rope.clone();
+        let rope = b.rope().clone();
         let chain: Vec<_> = b.fold_chain(6).iter().map(|f| f.lines(&rope).unwrap()).collect();
         assert_eq!(chain, [(4, 7), (1, 9), (0, 13)]);
         assert!(b.fold_chain(14).is_empty());
@@ -1147,7 +1158,7 @@ class A:
     #[test]
     fn patch_buffers_fold_recursively_and_all() {
         let mut b = patch_buf();
-        b.view.set_sel(Selection::point(b.rope.line_to_char(1)));
+        b.view.set_sel(Selection::point(b.rope().line_to_char(1)));
         b.fold_collapse(true);
         assert_eq!(spans(&b.view.folds), [(2, 10)]);
         b.fold_expand(false);
@@ -1219,7 +1230,8 @@ class A:
         pub(crate) fn collapse(ed: &mut Editor, line: usize) {
             let b = ed.active_buffer_mut().unwrap();
             let f = b.fold_chain(line)[0];
-            assert!(b.view.folds.collapse(f, &b.rope), "{f:?} {:?} {:?}", f.lines(&b.rope), b.text());
+            let rope = b.rope().clone();
+            assert!(b.view.folds.collapse(f, &rope), "{f:?} {:?} {:?}", f.lines(b.rope()), b.text());
         }
 
         fn head(ed: &Editor) -> (usize, usize) {
@@ -1317,13 +1329,13 @@ class A:
             mouse(&mut ed, down, (x0 + 3, y0), KeyModifiers::NONE);
             mouse(&mut ed, MouseEventKind::Drag(MouseButton::Left), (x0 + 2, y0 + 2), KeyModifiers::NONE);
             let b = ed.active_buffer().unwrap();
-            assert_eq!(b.view.sel(), Selection::new(3, b.rope.line_to_char(5) + 2));
+            assert_eq!(b.view.sel(), Selection::new(3, b.rope().line_to_char(5) + 2));
             assert!(folded(&ed));
             // An Alt+drag block skips the hidden lines.
             mouse(&mut ed, down, (x0 + 1, y0), KeyModifiers::ALT);
             mouse(&mut ed, MouseEventKind::Drag(MouseButton::Left), (x0 + 2, y0 + 2), KeyModifiers::ALT);
             let b = ed.active_buffer().unwrap();
-            let lines: Vec<usize> = b.view.sels.iter().map(|s| b.rope.char_to_line(s.head)).collect();
+            let lines: Vec<usize> = b.view.sels.iter().map(|s| b.rope().char_to_line(s.head)).collect();
             assert_eq!(lines, [0, 4, 5]);
             assert!(folded(&ed));
         }
@@ -1533,7 +1545,7 @@ class A:
             let mut ed = editor(&format!("a\nb\n{TEXT}"));
             collapse(&mut ed, 2);
             let b = ed.active_buffer_mut().unwrap();
-            let caret = b.rope.line_to_char(2) + 3;
+            let caret = b.rope().line_to_char(2) + 3;
             b.view.sels = Selections::new(vec![Selection::new(0, 3), Selection::point(caret)], 1);
             act(&mut ed, E::DuplicateLine);
             let main = "fn main() {\n    let a = 1;\n    let b = 2;\n}\n";
@@ -1547,7 +1559,7 @@ class A:
             let mut ed = editor(&format!("a\n{TEXT}"));
             collapse(&mut ed, 1);
             let b = ed.active_buffer_mut().unwrap();
-            let (header, inner) = (b.rope.line_to_char(1) + 3, b.rope.line_to_char(2) + 4);
+            let (header, inner) = (b.rope().line_to_char(1) + 3, b.rope().line_to_char(2) + 4);
             b.view.sels = Selections::new(vec![Selection::point(header), Selection::new(inner, inner + 3)], 0);
             act(&mut ed, E::DuplicateLine);
             let main = "fn main() {\n    let a = 1;\n    let b = 2;\n}\n";
@@ -1641,7 +1653,7 @@ class A:
             ed.active_buffer_mut().unwrap().goto_line(0, 3);
             act(&mut ed, E::SelectLine);
             let b = ed.active_buffer().unwrap();
-            assert_eq!(b.rope.slice(b.view.sel().range()).to_string(), "fn main() {\n    let a = 1;\n    let b = 2;\n}\n");
+            assert_eq!(b.rope().slice(b.view.sel().range()).to_string(), "fn main() {\n    let a = 1;\n    let b = 2;\n}\n");
             assert!(folded(&ed));
             draw(&mut ed, 40, 6);
             assert!(folded(&ed), "drawing does not reveal it either");

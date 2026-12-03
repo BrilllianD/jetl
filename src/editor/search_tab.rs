@@ -315,7 +315,7 @@ impl Editor {
                 let mut buf = Buffer::from_text(id, None, tab.text(), false);
                 buf.name = crate::util::text::fit(&format!("Find: {}", spec.text), 30);
                 buf.read_only = true;
-                buf.indent = super::indent::FileSettings::default().indent(&buf.rope, self.tab_width);
+                buf.indent = super::indent::FileSettings::default().indent(buf.rope(), self.tab_width);
                 buf.view.wrap.on = false;
                 buf.search_tab = Some(Box::new(tab));
                 self.buffers.push(buf);
@@ -700,7 +700,7 @@ mod tests {
         // Hits in the walk's path order: a.txt, src/b.rs.
         assert_eq!(b.text(), SAMPLE_TEXT);
         // Caret on line 8 (`     2: foo(foo);`), col 12: the second match.
-        let p = ed.buffers[at].rope.line_to_char(8) + 12;
+        let p = ed.buffers[at].rope().line_to_char(8) + 12;
         ed.buffers[at].view.sels = Selection::point(p).into();
         let (_, fx) = with_root_cx(&root.0, |cx| assert!(ed.handle_action(&EditorAction::InsertNewline, cx)));
         assert_eq!(opens(&fx), [(root.0.join("src/b.rs"), 1, 4)]);

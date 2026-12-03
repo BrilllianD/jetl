@@ -412,7 +412,7 @@ pub fn block_selections(rope: &Rope, rows: &Rows, anchor: (usize, usize), head: 
 /// fold marker, space; the blame column before them when shown, and first
 /// `action_w` cells of [`LineDecor`] glyphs.
 pub fn gutter_width(buf: &Buffer, action_w: u16) -> u16 {
-    let digits = buf.rope.len_lines().max(1).to_string().len().max(3) as u16;
+    let digits = buf.rope().len_lines().max(1).to_string().len().max(3) as u16;
     let blame = if buf.blame.as_ref().is_some_and(|b| b.column) { super::blame::WIDTH } else { 0 };
     action_w + blame + digits + 4
 }
@@ -582,14 +582,15 @@ pub fn render(buf: &mut Buffer, screen: &mut Screen, area: Rect, o: &RenderOpts)
     // A caret moved into a fold from outside the editor (go to definition,
     // F2, find in files, bookmarks, back/forward) unfolds it; the top line
     // is never hidden.
+    let (rope, version) = (buf.rope().clone(), buf.version());
     let v = &mut buf.view;
-    v.folds.reveal(&buf.rope, &v.sels);
+    v.folds.reveal(&rope, &v.sels);
     // Measured before the rows are re-broken for the new width.
-    let follow_key = (buf.view.sel().head, buf.version, text_area.width, text_area.height);
+    let follow_key = (buf.view.sel().head, buf.version(), text_area.width, text_area.height);
     let was_visible = buf.view.follow_key != Some(follow_key) && buf.view.follow_key.is_some_and(|k| caret_on_screen(buf, k.2, k.3, o));
     let v = &mut buf.view;
     v.wrap.set_geometry(text_area.width, o.tab_width, o.wrap_extra_indent);
-    let top = Rows::view(&v.folds, &v.wrap, &v.fillers, &buf.rope, buf.version).with_inlays(&buf.inlays, &buf.inline_values).clamp(v.top());
+    let top = Rows::view(&v.folds, &v.wrap, &v.fillers, &rope, version).with_inlays(&buf.inlays, &buf.inline_values).clamp(v.top());
     v.set_top(top);
     if buf.view.follow_key != Some(follow_key) {
         // A resize alone re-scrolls only a caret that was on screen and is
@@ -605,12 +606,12 @@ pub fn render(buf: &mut Buffer, screen: &mut Screen, area: Rect, o: &RenderOpts)
     let window = buf.view.scroll_line..shown.last().map_or(buf.view.scroll_line, |r| r.line + 1);
     // Headers that can fold get a marker.
     let foldable: Vec<usize> =
-        buf.fold_candidates(window.clone()).iter().filter(|_| o.fold_marks).map(|f| buf.rope.char_to_line(f.start)).collect();
+        buf.fold_candidates(window.clone()).iter().filter(|_| o.fold_marks).map(|f| buf.rope().char_to_line(f.start)).collect();
 
     let theme = o.theme;
-    let rope = &buf.rope;
+    let rope = &buf.rope().clone();
     let rows =
-        Rows::view(&buf.view.folds, &buf.view.wrap, &buf.view.fillers, rope, buf.version).with_inlays(&buf.inlays, &buf.inline_values);
+        Rows::view(&buf.view.folds, &buf.view.wrap, &buf.view.fillers, rope, buf.version()).with_inlays(&buf.inlays, &buf.inline_values);
     let sels = &buf.view.sels;
     let (cur_line, _) = pos_to_line_col(rope, buf.view.sel().head);
     // The carets drawn as cells: the others, and the primary too in a view
@@ -667,7 +668,7 @@ pub fn render(buf: &mut Buffer, screen: &mut Screen, area: Rect, o: &RenderOpts)
     // holds, replaces the textual occurrences, with its own colours.
     let mut occ: Vec<(Range<usize>, Color)> = Vec::new();
     if o.occurrences && search.is_none() {
-        match buf.doc_highlights.as_ref().filter(|h| h.holds(rope, buf.version, &buf.view.sel())) {
+        match buf.doc_highlights.as_ref().filter(|h| h.holds(rope, buf.version(), &buf.view.sel())) {
             Some(h) => {
                 let last = window.end.min(rope.len_lines());
                 let lo = rope.line_to_char(window.start.min(last));
@@ -785,7 +786,7 @@ pub fn render(buf: &mut Buffer, screen: &mut Screen, area: Rect, o: &RenderOpts)
             // the lightbulb (quick fixes, `app/lightbulb.rs`) both, on the
             // caret line of the focused view.
             let git_mark = buf.gutter.get(buf.gutter.partition_point(|m| m.line < line)).filter(|m| m.line <= *span.end());
-            let bulb = o.focused && line == cur_line && buf.lightbulb == Some((buf.version, line));
+            let bulb = o.focused && line == cur_line && buf.lightbulb == Some((buf.version(), line));
             if bulb {
                 screen.set_string(gx + digits as u16 + 1, y, LIGHTBULB, theme.lightbulb);
             } else if let Some(sev) = marks.lines.range(span.clone()).map(|(_, s)| *s).min() {
@@ -1071,7 +1072,7 @@ fn draw_placeholder(
     scroll_col: usize,
     theme: &Theme,
 ) {
-    let rope = &buf.rope;
+    let rope = buf.rope();
     let (lo, hi) = (rope.line_to_char(line + 1), rope.line_to_char(last) + line_len_no_eol(rope, last));
     let mut style = theme.fold_placeholder;
     if buf.view.sels.contains(lo) {
@@ -1124,7 +1125,7 @@ fn bg_at(ranges: &[(Range<usize>, Color)], i: usize) -> Option<Color> {
 fn caret_on_screen(buf: &Buffer, w: u16, h: u16, o: &RenderOpts) -> bool {
     let r = buf.rows();
     let sel = buf.view.sel();
-    let caret = r.clamp(char_to_row_x(&buf.rope, &r, sel.head, sel.upstream, o.tab_width).0);
+    let caret = r.clamp(char_to_row_x(buf.rope(), &r, sel.head, sel.upstream, o.tab_width).0);
     let top = r.clamp(buf.view.top());
     if caret < top || r.row_distance(top, caret, h as usize) >= h as usize {
         return false;
@@ -1132,7 +1133,7 @@ fn caret_on_screen(buf: &Buffer, w: u16, h: u16, o: &RenderOpts) -> bool {
     if r.wraps() {
         return true;
     }
-    let vcol = caret_col(&buf.rope, &r, &sel, o.tab_width);
+    let vcol = caret_col(buf.rope(), &r, &sel, o.tab_width);
     (buf.view.scroll_col..buf.view.scroll_col + w as usize).contains(&vcol)
 }
 
@@ -1147,7 +1148,7 @@ pub fn ensure_visible(buf: &mut Buffer, text_area: Rect, o: &RenderOpts) {
     // one per segment.
     let r = buf.rows();
     let sel = buf.view.sel();
-    let caret = r.clamp(char_to_row_x(&buf.rope, &r, sel.head, sel.upstream, o.tab_width).0);
+    let caret = r.clamp(char_to_row_x(buf.rope(), &r, sel.head, sel.upstream, o.tab_width).0);
     let top = r.clamp(buf.view.top());
     let top = if caret < top || r.row_distance(top, caret, so) < so {
         r.step_row(caret, -(so as isize))
@@ -1157,7 +1158,7 @@ pub fn ensure_visible(buf: &mut Buffer, text_area: Rect, o: &RenderOpts) {
         top
     };
     let wraps = r.wraps();
-    let vcol = caret_col(&buf.rope, &r, &buf.view.sel(), o.tab_width);
+    let vcol = caret_col(buf.rope(), &r, &buf.view.sel(), o.tab_width);
     buf.view.set_top(top);
     if wraps {
         buf.view.scroll_col = 0;
@@ -1404,7 +1405,7 @@ mod tests {
         let mut buf = blamed("fn x() {\n    a;\n}\nz\n");
         buf.fold_collapse(false);
         let (f, last) = buf.view.folds.header_at(0).expect("folded");
-        let ph = placeholder(&buf.rope, f, last).width();
+        let ph = placeholder(buf.rope(), f, last).width();
         let (_, at, tx) = blame_col(&mut buf, &theme, 60, true);
         assert_eq!(at, Some(tx as usize + 8 + ph + 4));
     }
@@ -1559,7 +1560,7 @@ mod tests {
         assert!(bars(&screen, 4, 40).is_empty(), "min(4, 0) = 0");
         assert_eq!(screen[(x0, 2)].fg, theme.indent_guide.fg.unwrap());
         // A selection keeps its background under the guides.
-        let (a, b) = (buf.rope.line_to_char(2), buf.rope.line_to_char(3));
+        let (a, b) = (buf.rope().line_to_char(2), buf.rope().line_to_char(3));
         buf.view.sels = Selections::single(Selection::new(a, b));
         let (screen, x0) = draw_guides(&mut buf, &theme, true, 40, 8);
         assert_eq!(bars(&screen, 2, 40), [x0, x0 + 4]);
@@ -1583,7 +1584,7 @@ mod tests {
         let text = "fn a() {\n    if x {\n        y();\n\n  \n        z();\n    }\n}\n";
         let mut buf = Buffer::from_text(1, None, text, false);
         buf.indent = IndentStyle::spaces(4);
-        buf.view.sels = Selections::point(buf.rope.line_to_char(3));
+        buf.view.sels = Selections::point(buf.rope().line_to_char(3));
         let (screen, x0) = draw_guides(&mut buf, &theme, true, 40, 10);
         assert_eq!(bars(&screen, 3, 40), [x0, x0 + 4], "virtual cells of an empty line");
         assert_eq!(bars(&screen, 4, 40), [x0, x0 + 4]);
@@ -1592,7 +1593,7 @@ mod tests {
             assert_eq!(screen[(x, 3)].bg, theme.current_line_bg);
         }
         // Lines 2-4 selected whole.
-        let (a, b) = (buf.rope.line_to_char(2), buf.rope.line_to_char(5));
+        let (a, b) = (buf.rope().line_to_char(2), buf.rope().line_to_char(5));
         buf.view.sels = Selections::single(Selection::new(a, b));
         let (screen, x0) = draw_guides(&mut buf, &theme, true, 40, 10);
         for y in [3, 4] {
@@ -1610,7 +1611,7 @@ mod tests {
         let text = "fn a() {\n    if x {\n        y();\n\n        z();\n    }\n}\n";
         let mut buf = Buffer::from_text(1, None, text, false);
         buf.indent = IndentStyle::spaces(4);
-        let (a, b) = (buf.rope.line_to_char(0), buf.rope.line_to_char(3));
+        let (a, b) = (buf.rope().line_to_char(0), buf.rope().line_to_char(3));
         buf.view.sels = Selections::new(vec![Selection::point(a), Selection::point(b)], 0);
         let (screen, x0) = draw_guides(&mut buf, &theme, true, 40, 10);
         assert_eq!(bars(&screen, 3, 40), [x0, x0 + 4]);
@@ -1782,7 +1783,7 @@ mod tests {
         let mut buf = Buffer::from_text(1, None, "fn x() {\n    a;\n}\nz\n", false);
         buf.fold_collapse(false);
         let (f, last) = buf.view.folds.header_at(0).expect("folded");
-        let w = 8 + placeholder(&buf.rope, f, last).width();
+        let w = 8 + placeholder(buf.rope(), f, last).width();
         let rulers = [w - 1];
         let (screen, ta) = draw_with(&mut buf, &ruler_opts(&theme, &rulers), 60, 4);
         let x0 = ta.x;
@@ -1916,7 +1917,7 @@ mod tests {
         assert_eq!(buf.inlays.all()[0].at, 6, "the type hint moved after the typed char");
         let head = buf.view.sel().head;
         assert_eq!(head, 6);
-        assert_eq!(char_to_row_x(&buf.rope, &buf.rows(), head, false, 4).1, 6);
+        assert_eq!(char_to_row_x(buf.rope(), &buf.rows(), head, false, 4).1, 6);
         let area = Rect::new(0, 0, 60, 3);
         let mut screen = Screen::empty(area);
         let out = render(&mut buf, &mut screen, area, &resize_opts(&theme));
@@ -1925,7 +1926,7 @@ mod tests {
         assert_eq!(row, "let xy: i32 ");
         assert_eq!(out.cursor, Some((x0 + 6, 0)));
         buf.view.set_sel(Selection::point(5));
-        assert_eq!(char_to_row_x(&buf.rope, &buf.rows(), 5, false, 4).1, 5);
+        assert_eq!(char_to_row_x(buf.rope(), &buf.rows(), 5, false, 4).1, 5);
 
         // A parameter hint stays put: the typed char goes after it.
         let mut buf = Buffer::from_text(1, None, HINTED, false);
@@ -1936,7 +1937,7 @@ mod tests {
         let head = buf.view.sel().head;
         assert_eq!(head, 13);
         // `let x` + `: i32`, 7 chars to the argument, `a: `, then `z`.
-        assert_eq!(char_to_row_x(&buf.rope, &buf.rows(), head, false, 4).1, 12 + 5 + 3 + 1);
+        assert_eq!(char_to_row_x(buf.rope(), &buf.rows(), head, false, 4).1, 12 + 5 + 3 + 1);
     }
 
     #[test]
@@ -2256,7 +2257,7 @@ mod tests {
         // Unnecessary code is faded: the dim fg wins over the bracket fg.
         let mut d = diag(0, 9, 0, 13, Severity::Hint, "unused");
         d.tags = Tags { unnecessary: true, deprecated: false };
-        buf.diag_marks = DiagMarks::build(&[d], &buf.rope);
+        buf.diag_marks = DiagMarks::build(&[d], buf.rope());
         buf.view.set_sel(Selection::point(0));
         let (screen, ta) = draw_with(&mut buf, &on, 40, 3);
         assert_eq!(screen[(ta.x + 10, 0)].fg, theme.dim.fg.unwrap());
@@ -2315,7 +2316,7 @@ mod tests {
         let out = render(&mut buf, &mut Screen::empty(area), area, &o);
         assert_eq!(out.text_area.width, 20);
         let rows = buf.rows();
-        let col = caret_col(&buf.rope, &rows, &buf.view.sel(), 4);
+        let col = caret_col(buf.rope(), &rows, &buf.view.sel(), 4);
         assert_eq!(col, 25);
         assert!(buf.view.scroll_col > 0, "15 chars fit, 25 cells do not");
         assert!((buf.view.scroll_col..buf.view.scroll_col + 20).contains(&col));

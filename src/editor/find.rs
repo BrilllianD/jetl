@@ -106,6 +106,7 @@ impl Editor {
         let last = self.last_search.clone();
         let Some(b) = self.active_buffer_mut() else { return };
         let r = b.view.sel().range();
+        let (rope, version) = (b.rope().clone(), b.version());
         let mut temp = None;
         let s = match b.view.search.as_mut() {
             Some(s) => s,
@@ -117,7 +118,7 @@ impl Editor {
                 }
             },
         };
-        s.update(&b.rope, b.version);
+        s.update(&rope, version);
         if let Some(e) = &s.error {
             cx.notify(Level::Warn, e.clone());
             return;
@@ -148,25 +149,27 @@ impl Editor {
             return;
         }
         let r = b.view.sel().range();
+        let (rope, version) = (b.rope().clone(), b.version());
         let Some(s) = b.view.search.as_mut() else { return };
-        s.update(&b.rope, b.version);
+        s.update(&rope, version);
         let i = s.matches.partition_point(|m| m.start < r.start);
         if s.matches.get(i) != Some(&r) {
             self.find_step(true, cx);
             return;
         }
         let rep = if s.regex {
-            let bytes = b.rope.char_to_byte(r.start)..b.rope.char_to_byte(r.end);
-            s.replacement_at(&b.rope.to_string(), bytes)
+            let bytes = rope.char_to_byte(r.start)..rope.char_to_byte(r.end);
+            s.replacement_at(&rope.to_string(), bytes)
         } else {
             s.replace.text.clone()
         };
-        let old = b.rope.slice(r.clone()).to_string();
+        let old = rope.slice(r.clone()).to_string();
         let rep = if s.preserve_applies() { preserve_case(&old, &rep) } else { rep };
         let after = r.start + rep.chars().count();
         b.apply(vec![Change::replace(r.start, old, rep)], Selection::point(after), TxKind::Other);
+        let (rope, version) = (b.rope().clone(), b.version());
         let Some(s) = b.view.search.as_mut() else { return };
-        s.update(&b.rope, b.version);
+        s.update(&rope, version);
         if let Some(i) = s.first_from(after) {
             let m = s.select(i);
             s.origin = m.start;
@@ -181,13 +184,14 @@ impl Editor {
             cx.notify(Level::Info, "Replace needs a writable editor");
             return;
         }
+        let (rope, version) = (b.rope().clone(), b.version());
         let Some(s) = b.view.search.as_mut() else { return };
-        s.update(&b.rope, b.version);
+        s.update(&rope, version);
         if s.matches.is_empty() {
             cx.notify(Level::Info, "No matches to replace");
             return;
         }
-        let text = s.regex.then(|| b.rope.to_string());
+        let text = s.regex.then(|| rope.to_string());
         let preserve = s.preserve_applies();
         // Last to first so earlier positions stay valid.
         let changes: Vec<Change> = s
@@ -196,10 +200,10 @@ impl Editor {
             .rev()
             .map(|r| {
                 let rep = match &text {
-                    Some(t) => s.replacement_at(t, b.rope.char_to_byte(r.start)..b.rope.char_to_byte(r.end)),
+                    Some(t) => s.replacement_at(t, rope.char_to_byte(r.start)..rope.char_to_byte(r.end)),
                     None => s.replace.text.clone(),
                 };
-                let old = b.rope.slice(r.clone()).to_string();
+                let old = rope.slice(r.clone()).to_string();
                 let rep = if preserve { preserve_case(&old, &rep) } else { rep };
                 Change::replace(r.start, old, rep)
             })
@@ -207,9 +211,10 @@ impl Editor {
         let n = changes.len();
         let caret = s.matches[0].start;
         b.apply(changes, Selection::point(caret), TxKind::Other);
+        let (rope, version) = (b.rope().clone(), b.version());
         if let Some(s) = b.view.search.as_mut() {
             s.origin = caret;
-            s.update(&b.rope, b.version);
+            s.update(&rope, version);
         }
         cx.notify(Level::Info, format!("Replaced {n} occurrence{}", if n == 1 { "" } else { "s" }));
     }
@@ -307,8 +312,9 @@ impl Editor {
 
 /// Recompute matches and select the first one at or after the bar's origin.
 pub(super) fn refresh_search(b: &mut Buffer) {
+    let (rope, version) = (b.rope().clone(), b.version());
     let Some(s) = b.view.search.as_mut() else { return };
-    s.update(&b.rope, b.version);
+    s.update(&rope, version);
     match s.first_from(s.origin) {
         Some(i) => {
             let m = s.select(i);

@@ -93,7 +93,7 @@ pub fn pipe_ranges(b: &Buffer) -> Result<(Vec<Range<usize>>, bool), String> {
     let mut ranges: Vec<Range<usize>> = b.view.sels.iter().map(|s| s.range()).filter(|r| !r.is_empty()).collect();
     let line_mode = ranges.is_empty();
     if line_mode {
-        let rope = &b.rope;
+        let rope = b.rope();
         ranges = b
             .view
             .sels
@@ -109,7 +109,7 @@ pub fn pipe_ranges(b: &Buffer) -> Result<(Vec<Range<usize>>, bool), String> {
     if ranges.len() > PIPE_MAX_RANGES {
         return Err(format!("Pipe Through Command takes at most {PIPE_MAX_RANGES} selections (there are {})", ranges.len()));
     }
-    let bytes: usize = ranges.iter().map(|r| b.rope.slice(r.clone()).len_bytes()).sum();
+    let bytes: usize = ranges.iter().map(|r| b.rope().slice(r.clone()).len_bytes()).sum();
     if bytes > PIPE_MAX_BYTES {
         return Err(format!("The selection is too large to pipe (more than {} MiB)", PIPE_MAX_BYTES >> 20));
     }
@@ -143,12 +143,12 @@ impl Editor {
         let i = self.index_of_id(id).ok_or("The file is closed")?;
         let b = &self.buffers[i];
         let (ranges, line_mode) = pipe_ranges(b)?;
-        let inputs = ranges.iter().map(|r| b.rope.slice(r.clone()).to_string().replace("\r\n", "\n")).collect();
+        let inputs = ranges.iter().map(|r| b.rope().slice(r.clone()).to_string().replace("\r\n", "\n")).collect();
         Ok(PipeRequest {
             id,
             command: command.trim().to_string(),
             timeout: Duration::from_millis(self.format.timeout_ms),
-            version: b.version,
+            version: b.version(),
             path: b.path.clone(),
             ranges,
             inputs,
@@ -170,7 +170,7 @@ impl Editor {
                 }
                 cx.notify(Level::Warn, msg);
             }
-            Ok(_) if b.version != req.version || b.path != req.path => {
+            Ok(_) if b.version() != req.version || b.path != req.path => {
                 cx.notify(Level::Warn, format!("{} changed while `{cmd}` ran; nothing replaced", b.name));
             }
             Ok(outs) if outs.len() != req.ranges.len() => {
@@ -209,7 +209,7 @@ impl Editor {
         let b = &mut self.buffers[i];
         b.undo.break_group = true;
         let snapshot =
-            Snapshot { text: b.text(), version: b.version, state: b.undo.state_id(), saved: b.saved_state, path: b.path.clone() };
+            Snapshot { text: b.text(), version: b.version(), state: b.undo.state_id(), saved: b.saved_state, path: b.path.clone() };
         Some(FormatRequest { id: b.id, via, timeout: Duration::from_millis(self.format.timeout_ms), snapshot, save, range: None })
     }
 
@@ -238,7 +238,7 @@ impl Editor {
     pub fn format_done(&mut self, id: BufferId, save: bool, snap: Snapshot, result: Result<String, Failure>, cx: &mut Ctx) {
         let Some(i) = self.index_of_id(id) else { return };
         let b = &mut self.buffers[i];
-        let fresh = b.version == snap.version && b.path == snap.path;
+        let fresh = b.version() == snap.version && b.path == snap.path;
         match result {
             Ok(text) if fresh => {
                 if !b.apply_formatted(&text) && !save {
@@ -291,7 +291,7 @@ impl Buffer {
         let mut sels = Vec::with_capacity(ranges.len());
         let mut delta: isize = 0;
         for (r, out) in ranges.iter().zip(outputs) {
-            let old = self.rope.slice(r.clone()).to_string();
+            let old = self.rope().slice(r.clone()).to_string();
             let new = if crlf { out.replace('\n', "\r\n") } else { out.clone() };
             let start = (r.start as isize + delta) as usize;
             let len = new.chars().count();
@@ -342,7 +342,7 @@ impl Buffer {
         let mut sels = self.view.sels.clone();
         sels.map(map);
         let (old_line, old_scroll) = (self.cursor_line_col().0, self.view.scroll_line);
-        let shown = self.view.follow_key.filter(|k| (k.0, k.1) == (self.view.sel().head, self.version)).map(|k| k.3 as usize);
+        let shown = self.view.follow_key.filter(|k| (k.0, k.1) == (self.view.sel().head, self.version())).map(|k| k.3 as usize);
         self.apply(changes, sels, TxKind::Other);
         let new_line = self.cursor_line_col().0;
         match shown {
@@ -354,7 +354,7 @@ impl Buffer {
             // does not jump to the caret.
             Some(_) => {
                 self.view.scroll_line = map_line(&hunks, old_scroll);
-                self.view.follow_key = self.view.follow_key.map(|(_, _, w, h)| (self.view.sel().head, self.version, w, h));
+                self.view.follow_key = self.view.follow_key.map(|(_, _, w, h)| (self.view.sel().head, self.version(), w, h));
             }
             None => self.view.scroll_line = map_line(&hunks, old_scroll),
         }
@@ -513,7 +513,7 @@ mod tests {
         let mut b = buf(&"x\n".repeat(50));
         b.view.set_sel(Selection::point(60));
         b.view.scroll_line = 20;
-        b.view.follow_key = Some((60, b.version, 80, 20));
+        b.view.follow_key = Some((60, b.version(), 80, 20));
         b.apply_formatted(&format!("y\ny\n{}", "x\n".repeat(50)));
         assert_eq!((b.cursor_line_col().0, b.view.scroll_line), (32, 22));
     }

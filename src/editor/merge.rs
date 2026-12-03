@@ -297,7 +297,7 @@ impl MergeSession {
     /// edited. A whole-text replacement or lost edits leave nothing to
     /// map: every chunk counts as edited.
     pub(super) fn catch_up(&mut self, b: &Buffer) {
-        if b.version == self.version {
+        if b.version() == self.version {
             self.seq = b.edit_log.end();
             return;
         }
@@ -327,7 +327,7 @@ impl MergeSession {
                     }
                 }
                 None => {
-                    let len = b.rope.len_chars();
+                    let len = b.rope().len_chars();
                     for (a, s) in self.anchors.iter_mut().zip(&mut self.states) {
                         *a = a.start.min(len)..a.end.min(len);
                         s.edited = true;
@@ -337,7 +337,7 @@ impl MergeSession {
             self.record(state);
         }
         self.seq = b.edit_log.end();
-        self.version = b.version;
+        self.version = b.version();
     }
 
     /// The background of chunk `k`: resolved, conflicting, or the kind of
@@ -469,7 +469,7 @@ impl Editor {
             b.name = title;
             b.syntax = lang.filter(|_| text.len() <= self.max_highlight_bytes).and_then(|d| syntax::Syntax::new(d, theme));
             b.detected_language = lang;
-            b.indent = settings.indent(&b.rope, self.tab_width);
+            b.indent = settings.indent(b.rope(), self.tab_width);
             b.settings = settings;
             b.read_only = read_only;
             b.view.wrap.on = wrap;
@@ -601,7 +601,7 @@ impl Editor {
     pub(super) fn merge_decor(&self, id: BufferId, theme: &Theme) -> Option<LineDecor> {
         let m = self.merge.as_ref()?;
         let p = m.pane_of(id)?;
-        Some(m.decor(p, &self.buffers[self.merge_result_index()?].rope, theme))
+        Some(m.decor(p, self.buffers[self.merge_result_index()?].rope(), theme))
     }
 
     /// Replace the result text of the chunks in `edits` (chunk, new text)
@@ -633,13 +633,13 @@ impl Editor {
             .rev()
             .map(|(k, text)| {
                 let r = m.anchors[*k].clone();
-                Change::replace(r.start, b.rope.slice(r).to_string(), text.clone())
+                Change::replace(r.start, b.rope().slice(r).to_string(), text.clone())
             })
             .collect();
         b.apply(changes, Selection::point(anchors[edits[0].0].start), TxKind::Other);
         m.anchors = anchors;
         update(m);
-        (m.seq, m.version) = (b.edit_log.end(), b.version);
+        (m.seq, m.version) = (b.edit_log.end(), b.version());
         m.record(b.undo.state_id());
     }
 
@@ -660,7 +660,7 @@ impl Editor {
         let append = kind != ChunkKind::BothSame && kind.changes(!ours) && s.side(!ours) == Side::Applied && !s.edited;
         let mut text = m.side_text(k, ours);
         if append {
-            text = self.buffers[ri].rope.slice(m.anchors[k].clone()).to_string() + &text;
+            text = self.buffers[ri].rope().slice(m.anchors[k].clone()).to_string() + &text;
         }
         self.merge_replace(vec![(k, text)], |m| {
             let s = &mut m.states[k];
@@ -705,7 +705,7 @@ impl Editor {
                 }
             }
         }
-        (m.seq, m.version) = (b.edit_log.end(), b.version);
+        (m.seq, m.version) = (b.edit_log.end(), b.version());
         m.record(b.undo.state_id());
     }
 
@@ -740,8 +740,8 @@ impl Editor {
         let m = self.merge.as_ref()?;
         let b = self.active_buffer()?;
         let p = m.pane_of(b.id)?;
-        let line = b.rope.char_to_line(b.view.sel().head.min(b.rope.len_chars()));
-        let result = &self.buffers[self.merge_result_index()?].rope;
+        let line = b.rope().char_to_line(b.view.sel().head.min(b.rope().len_chars()));
+        let result = self.buffers[self.merge_result_index()?].rope();
         Some((p, m.chunk_on(p, result, line), line))
     }
 
@@ -750,7 +750,7 @@ impl Editor {
     fn merge_step(&mut self, forward: bool, cx: &mut Ctx) {
         let (Some((p, _, line)), Some(ri)) = (self.merge_caret(), self.merge_result_index()) else { return };
         let Some(m) = &self.merge else { return };
-        let ranges = m.ranges(p, &self.buffers[ri].rope);
+        let ranges = m.ranges(p, self.buffers[ri].rope());
         let open: Vec<usize> = (0..m.chunks.len()).filter(|k| !m.resolved(*k)).collect();
         if open.is_empty() {
             cx.notify(Level::Info, "All changes resolved; Apply (Ctrl+Enter) saves the result");
@@ -824,7 +824,7 @@ impl Editor {
     fn merge_click(&mut self, p: Pane, line: usize, glyph: char) {
         self.merge_catch_up();
         let (Some(m), Some(ri)) = (&self.merge, self.merge_result_index()) else { return };
-        let Some(k) = m.chunk_on(p, &self.buffers[ri].rope, line) else { return };
+        let Some(k) = m.chunk_on(p, self.buffers[ri].rope(), line) else { return };
         match glyph {
             '»' => {
                 self.merge_accept(k, true);
@@ -980,9 +980,9 @@ impl Editor {
     pub(super) fn merge_fill(&mut self, theme: &Theme) {
         let Some(ri) = self.merge_result_index() else { return };
         let Some(m) = &self.merge else { return };
-        let result = &self.buffers[ri].rope;
+        let result = self.buffers[ri].rope();
         let idx: Vec<Option<usize>> = Pane::ALL.iter().map(|p| self.index_of_id(m.id(*p))).collect();
-        let Some(lens) = idx.iter().map(|i| i.map(|i| self.buffers[i].rope.len_lines())).collect::<Option<Vec<_>>>() else { return };
+        let Some(lens) = idx.iter().map(|i| i.map(|i| self.buffers[i].rope().len_lines())).collect::<Option<Vec<_>>>() else { return };
         let bl: [Vec<Range<usize>>; 3] = std::array::from_fn(|p| blocks(&m.ranges(Pane::ALL[p], result), lens[p]));
         let mut fills = plan_fillers(&bl);
         for (p, list) in fills.iter_mut().enumerate() {
@@ -1022,8 +1022,8 @@ impl Editor {
         let (Some(m), Some(ri)) = (&self.merge, self.merge_result_index()) else { return };
         let Some(mp) = m.pane_of(master) else { return };
         let Some(mi) = self.index_of_id(master) else { return };
-        let result = &self.buffers[ri].rope;
-        let blocks_of = |p: Pane, i: usize| blocks(&m.ranges(p, result), self.buffers[i].rope.len_lines());
+        let result = self.buffers[ri].rope();
+        let blocks_of = |p: Pane, i: usize| blocks(&m.ranges(p, result), self.buffers[i].rope().len_lines());
         let mb = &self.buffers[mi];
         let rows = mb.rows();
         let (block, v) = block_offset(&rows, &blocks_of(mp, mi), rows.clamp(mb.view.top()));
@@ -1252,7 +1252,7 @@ mod tests {
         edit(&mut ed, EditorAction::InsertText("// top\n".into()));
         ed.merge_catch_up();
         let m = ed.merge_session().unwrap();
-        let rope = &ed.buffers[ed.merge_result_index().unwrap()].rope;
+        let rope = ed.buffers[ed.merge_result_index().unwrap()].rope();
         assert_eq!(m.ranges(Pane::Result, rope), [2..3, 4..5, 6..7]);
         assert_eq!(m.unresolved(), 1);
         // Inside the conflict: resolved by hand.
@@ -1271,7 +1271,7 @@ mod tests {
         m.states.truncate(1);
         m.history.clear();
         let mut b = Buffer::from_text(99, None, "abcd\nefgh\n", false);
-        (m.seq, m.version) = (b.edit_log.end(), b.version);
+        (m.seq, m.version) = (b.edit_log.end(), b.version());
         b.view.set_sel(Selection::point(4));
         b.insert("XY", TxKind::Other);
         m.catch_up(&b);
@@ -1492,7 +1492,7 @@ mod tests {
         ed.focus_group(yours);
         edit(&mut ed, EditorAction::Move(crate::actions::Motion::Down, false));
         let b = &ed.buffers[yi];
-        assert_eq!(b.rope.char_to_line(b.view.sel().head), 41);
+        assert_eq!(b.rope().char_to_line(b.view.sel().head), 41);
     }
 
     #[test]

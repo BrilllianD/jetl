@@ -64,7 +64,7 @@ impl Sticky {
 pub(super) fn caret_row(b: &Buffer, top: Row, height: u16, tab_width: usize) -> Option<usize> {
     let r = b.rows();
     let sel = b.view.sel();
-    let caret = r.clamp(view::char_to_row_x(&b.rope, &r, sel.head, sel.upstream, tab_width).0);
+    let caret = r.clamp(view::char_to_row_x(b.rope(), &r, sel.head, sel.upstream, tab_width).0);
     let top = r.clamp(top);
     if caret < top {
         return None;
@@ -109,8 +109,9 @@ pub(super) fn draw(
     }
     let top = b.view.top();
     let caret = caret_row(b, top, text_area.height, tab_width);
-    let syms = b.scopes.symbols(b.syntax.as_mut(), &b.rope, b.version);
-    let rows = Rows::view(&b.view.folds, &b.view.wrap, &b.view.fillers, &b.rope, b.version).with_inlays(&b.inlays, &b.inline_values);
+    let (rope, version) = (b.rope().clone(), b.version());
+    let syms = b.scopes.symbols(b.syntax.as_mut(), &rope, version);
+    let rows = Rows::view(&b.view.folds, &b.view.wrap, &b.view.fillers, &rope, version).with_inlays(&b.inlays, &b.inline_values);
     let pins = pins(syms, &rows, top, caret, text_area.height);
     st.keep_only(&pins);
     if pins.is_empty() {
@@ -118,13 +119,13 @@ pub(super) fn draw(
     }
     // Colours of the pinned lines, kept apart from the view's one-window
     // highlight cache so that is not evicted every frame.
-    if st.hl_key != Some((b.id, b.version)) {
-        st.hl_key = Some((b.id, b.version));
+    if st.hl_key != Some((b.id, b.version())) {
+        st.hl_key = Some((b.id, b.version()));
         st.hl.clear();
     }
     for p in &pins {
         if !st.hl.iter().any(|(l, _)| *l == p.line) {
-            let h = b.syntax.as_mut().map(|s| s.highlights(&b.rope, p.line, 1)).unwrap_or_default();
+            let h = b.syntax.as_mut().map(|s| s.highlights(&rope, p.line, 1)).unwrap_or_default();
             st.hl.push((p.line, h));
         }
     }
@@ -147,7 +148,7 @@ pub(super) fn draw(
             screen.set_string(text_area.x - 4 - num.len() as u16, y, &num, num_style);
         }
         let hl = st.hl.iter().find(|(l, _)| *l == p.line).map(|(_, h)| h);
-        view::layout_row(&b.rope, &rows, Row::line(p.line), tab_width, scroll_col + text_area.width as usize, &mut |g, c, rx| {
+        view::layout_row(b.rope(), &rows, Row::line(p.line), tab_width, scroll_col + text_area.width as usize, &mut |g, c, rx| {
             if rx + c.width <= scroll_col {
                 return true;
             }
@@ -163,7 +164,7 @@ pub(super) fn draw(
                 return true;
             }
             let style = hl.and_then(|h| h.style_at(c.char_idx)).unwrap_or(Style::default().fg(theme.fg)).bg(sticky_bg);
-            if crate::util::text::shown_escaped(b.rope.char(c.char_idx)) {
+            if crate::util::text::shown_escaped(b.rope().char(c.char_idx)) {
                 screen.set_stringn(x as u16, y, g, right - x, style.add_modifier(Modifier::DIM));
             } else {
                 if x + c.width > right {

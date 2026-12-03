@@ -503,7 +503,7 @@ mod editor_tests {
                         // The char after a hint has its caret drawn before the 4-cell hint.
                         let drawn = if p == 5 || p == 10 { x - 4 } else { x };
                         assert_eq!((cx, cy), (drawn, y), "a click on the text cell {sym:?}");
-                        assert_eq!(ed.active_buffer().unwrap().rope.char(p).to_string(), sym, "cell ({x}, {y}) is char {p}");
+                        assert_eq!(ed.active_buffer().unwrap().rope().char(p).to_string(), sym, "cell ({x}, {y}) is char {p}");
                     }
                 }
                 assert_eq!(after[(cx, cy)].symbol(), before[(cx, cy)].symbol());
@@ -519,7 +519,7 @@ mod editor_tests {
         let segs = |ed: &Editor| ed.active_buffer().unwrap().rows().text_segs(0);
         assert_eq!(segs(&ed), 2);
         let b = ed.active_buffer_mut().unwrap();
-        let v = b.version;
+        let v = b.version();
         b.inlays.set(vec![hint(0, &"w".repeat(30))], v, 0..1);
         draw(&mut ed, 18, 6);
         assert!(segs(&ed) > 2, "the wide hint takes cells: {} rows", segs(&ed));
@@ -665,7 +665,7 @@ mod editor_tests {
         assert_eq!(moved(&mut ed, Motion::LineEnd), 23);
         act(&mut ed, E::InsertText("x".into()));
         let b = ed.active_buffer().unwrap();
-        assert_eq!(b.rope.to_string(), ROWS.replacen("delta ", "delta x", 1));
+        assert_eq!(b.rope().to_string(), ROWS.replacen("delta ", "delta x", 1));
         assert_eq!((b.view.sel().head, b.view.sel().upstream), (24, false));
     }
 

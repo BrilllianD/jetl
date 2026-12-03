@@ -85,7 +85,7 @@ impl SnippetSession {
     /// Call right after the insertion transaction: seq, version, depth from `b`.
     pub fn attach(&mut self, b: &Buffer) {
         self.seq = b.edit_log.end();
-        self.version = b.version;
+        self.version = b.version();
         self.depth = b.undo.len();
     }
 
@@ -131,7 +131,7 @@ impl SnippetSession {
         if b.undo.len() < self.depth {
             return false;
         }
-        if b.version == self.version {
+        if b.version() == self.version {
             self.seq = b.edit_log.end();
             return true;
         }
@@ -143,7 +143,7 @@ impl SnippetSession {
             }
         }
         self.seq = b.edit_log.end();
-        self.version = b.version;
+        self.version = b.version();
         true
     }
 

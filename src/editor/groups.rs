@@ -340,7 +340,7 @@ impl Editor {
         let parked = match self.index_of_id(id) {
             Some(i) if self.view_count(id) > 0 => {
                 let b = &self.buffers[i];
-                Some(Parked::park(b.view.fork(), &b.rope, &b.edit_log, b.version))
+                Some(Parked::park(b.view.fork(), b.rope(), &b.edit_log, b.version()))
             }
             _ => None,
         };
@@ -361,8 +361,8 @@ impl Editor {
         let Some(v) = self.groups[gi].views.get_mut(slot) else { return };
         let (id, Some(incoming)) = (v.id, v.parked.take()) else { return };
         let Some(b) = self.buffers.iter_mut().find(|b| b.id == id) else { return };
-        let state = incoming.unpark(&b.rope, &b.edit_log, b.version);
-        let out = Parked::park(std::mem::replace(&mut b.view, state), &b.rope, &b.edit_log, b.version);
+        let state = incoming.unpark(b.rope(), &b.edit_log, b.version());
+        let out = Parked::park(std::mem::replace(&mut b.view, state), b.rope(), &b.edit_log, b.version());
         let owner = self.groups.iter_mut().enumerate().filter(|(i, _)| *i != gi).find_map(|(_, x)| {
             let s = x.slot_of(id)?;
             x.views[s].parked.is_none().then_some(&mut x.views[s])
@@ -384,7 +384,7 @@ impl Editor {
                 if let Some(p) = &mut v.parked
                     && let Some(b) = self.buffers.iter().find(|b| b.id == v.id)
                 {
-                    p.catch_up(&b.rope, &b.edit_log, b.version);
+                    p.catch_up(b.rope(), &b.edit_log, b.version());
                 }
             }
         }
@@ -532,7 +532,7 @@ impl Editor {
                         && let Some(p) = t.views[s].parked.take()
                         && let Some(b) = self.buffers.iter_mut().find(|b| b.id == v.id)
                     {
-                        b.view = p.unpark(&b.rope, &b.edit_log, b.version);
+                        b.view = p.unpark(b.rope(), &b.edit_log, b.version());
                     }
                 }
                 None => {
@@ -622,7 +622,7 @@ impl Editor {
                 continue;
             }
             if let Some(p) = groups.iter_mut().find_map(|g| g.slot_of(b.id).and_then(|s| g.views[s].parked.take())) {
-                b.view = p.unpark(&b.rope, &b.edit_log, b.version);
+                b.view = p.unpark(b.rope(), &b.edit_log, b.version());
             }
         }
         let leaves = tree.leaves();
@@ -653,12 +653,12 @@ impl Editor {
             if sg.active == Some(k) {
                 g.active = Some(g.views.len());
             }
-            let sel = Selection::point(line_col_to_pos(&b.rope, sv.line, sv.col));
-            let folds = super::fold::Folds::from_session(&sv.folds, &b.rope);
-            let scroll_line = super::rows::Rows::new(&folds, b.rope.len_lines()).visible(sv.scroll_line);
+            let sel = Selection::point(line_col_to_pos(b.rope(), sv.line, sv.col));
+            let folds = super::fold::Folds::from_session(&sv.folds, b.rope());
+            let scroll_line = super::rows::Rows::new(&folds, b.rope().len_lines()).visible(sv.scroll_line);
             let wrap = super::wrap::Wrap::new(sv.wrap.unwrap_or_else(|| self.soft_wrap_for(b.path.as_deref())));
             let state = ViewState { sels: sel.into(), scroll_line, scroll_col: sv.scroll_col, folds, wrap, ..Default::default() };
-            let parked = Some(Parked::park(state, &b.rope, &b.edit_log, b.version));
+            let parked = Some(Parked::park(state, b.rope(), &b.edit_log, b.version()));
             g.views.push(View { id: b.id, parked, pinned: sv.pinned });
         }
         if g.active.is_none() && !g.views.is_empty() {
@@ -756,7 +756,7 @@ impl Editor {
             && let Some(p) = self.groups.iter_mut().find_map(|x| x.slot_of(id).and_then(|s| x.views[s].parked.take()))
             && let Some(b) = self.buffers.iter_mut().find(|b| b.id == id)
         {
-            b.view = p.unpark(&b.rope, &b.edit_log, b.version);
+            b.view = p.unpark(b.rope(), &b.edit_log, b.version());
         }
         self.collapse_empty();
     }
@@ -1292,7 +1292,7 @@ mod tests {
         std::fs::write(&path, &new).unwrap();
         let mut ed = Editor::new(&Config::default());
         ed.open_text(path.clone(), &old, false, &Theme::default());
-        let at = ed.buffers[0].rope.line_to_char(10) + 2;
+        let at = ed.buffers[0].rope().line_to_char(10) + 2;
         ed.active_buffer_mut().unwrap().view.set_sel(Selection::point(at));
         let first = ed.focused;
         act(&mut ed, EditorAction::SplitRight);

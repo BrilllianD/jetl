@@ -99,8 +99,8 @@ impl Buffer {
         let mut found = false;
         self.edit_carets(|b, sel| {
             let pos = if sel.is_empty() { sel.head } else { sel.range().start };
-            let line = b.rope.char_to_line(pos);
-            let ls = b.rope.line_to_char(line);
+            let line = b.rope().char_to_line(pos);
+            let ls = b.rope().line_to_char(line);
             let text = b.line_text(line);
             let col = (pos - ls).min(text.chars().count());
             match step_number(&text, col, delta) {

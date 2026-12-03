@@ -97,7 +97,7 @@ impl Editor {
             cx.notify(Level::Info, hint);
             return;
         }
-        let lines: BTreeSet<usize> = b.view.sels.iter().map(|s| b.rope.char_to_line(s.head)).collect();
+        let lines: BTreeSet<usize> = b.view.sels.iter().map(|s| b.rope().char_to_line(s.head)).collect();
         for line in lines {
             b.toggle_breakpoint_at(line);
         }
@@ -264,7 +264,7 @@ impl Editor {
             return Err(hint);
         }
         let path = b.path.clone().ok_or("A breakpoint needs a file: this tab has none")?;
-        Ok((path, b.rope.char_to_line(b.view.sel().head)))
+        Ok((path, b.rope().char_to_line(b.view.sel().head)))
     }
 }
 
@@ -340,7 +340,7 @@ mod tests {
         let mut ed = editor("l0 abc\nl1\nl2\nl3\n");
         let b = ed.active_buffer_mut().unwrap();
         b.view.sels.push(Selection::point(2), false);
-        let p = b.rope.line_to_char(2);
+        let p = b.rope().line_to_char(2);
         b.view.sels.push(Selection::point(p), false);
         let carets = b.view.sels.len();
         assert_eq!(carets, 3);
@@ -612,10 +612,10 @@ mod tests {
     fn breakpoint_target_follows_the_primary_caret_and_refuses() {
         let mut ed = editor("l0\nl1\nl2\nl3\n");
         let b = ed.active_buffer_mut().unwrap();
-        let p = b.rope.line_to_char(2);
+        let p = b.rope().line_to_char(2);
         b.view.sels.push(Selection::point(p), false);
         let head = b.view.sel().head;
-        let line = b.rope.char_to_line(head);
+        let line = b.rope().char_to_line(head);
         assert_eq!(ed.breakpoint_target(), Ok((PathBuf::from("/tmp/a.log"), line)));
         let b = ed.active_buffer_mut().unwrap();
         b.goto_line(3, 0);
