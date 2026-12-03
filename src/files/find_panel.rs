@@ -29,6 +29,7 @@ use crate::ctx::Ctx;
 use crate::editor::search::{build_pattern, preserve_case, preserve_case_applies};
 use crate::event::{AppMsg, Effect, Level, Mouse};
 use crate::files::find::{Batch, Hit, MAX_HITS, Query, Search, SearchSpec};
+use crate::files::hit_rows::{self, Row};
 use crate::files::rename_preview::{RenamePreview, RenameSource};
 use crate::ui::dialog::{Dialog, DialogId};
 use crate::ui::focus::PanelId;
@@ -41,13 +42,6 @@ use crate::ui::widgets::text_input::TextInput;
 enum Field {
     Query,
     Replace,
-}
-
-/// A results row: a file header or one hit (index into `hits`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Row {
-    File { first: usize, count: usize },
-    Hit(usize),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -307,24 +301,9 @@ impl FindPanel {
             if let Some(keep) = &self.keep {
                 hit.excluded = !keep.get(&hit.path).is_some_and(|s| s.contains(&(hit.line, hit.col)));
             }
-            let i = self.hits.len();
-            let same_file = self.hits.last().is_some_and(|h| h.path == hit.path);
-            self.hits.push(hit);
-            if same_file {
-                if let Some(Row::File { count, .. }) = self.rows.iter_mut().rev().find(|r| matches!(r, Row::File { .. })) {
-                    *count += 1;
-                }
-            } else {
-                self.rows.push(Row::File { first: i, count: 1 });
-            }
-            self.rows.push(Row::Hit(i));
+            hit_rows::push(&mut self.hits, &mut self.rows, hit);
         }
-        let first = self.list.len == 0;
-        self.list.set_len(self.rows.len());
-        // Start on the first hit, not its file header.
-        if first && self.rows.len() > 1 {
-            self.list.select(1);
-        }
+        hit_rows::sync_list(&mut self.list, self.rows.len());
     }
 
     pub fn current_seq(&self) -> u64 {
@@ -348,7 +327,7 @@ impl FindPanel {
 
     /// Distinct files with hits, in result order.
     pub fn hit_files(&self) -> Vec<PathBuf> {
-        self.rows.iter().filter_map(|r| if let Row::File { first, .. } = r { Some(self.hits[*first].path.clone()) } else { None }).collect()
+        hit_rows::files(&self.hits, &self.rows)
     }
 
     /// Flip the selected result between included and excluded; on a file
@@ -412,10 +391,7 @@ impl FindPanel {
     }
 
     fn selected_hit(&self) -> Option<&Hit> {
-        match self.rows.get(self.list.selected)? {
-            Row::Hit(i) => self.hits.get(*i),
-            Row::File { first, .. } => self.hits.get(*first),
-        }
+        hit_rows::hit_at(&self.hits, &self.rows, self.list.selected)
     }
 
     fn open_selected(&self, cx: &mut Ctx) {
@@ -861,6 +837,31 @@ mod tests {
             capped: false,
         });
         p
+    }
+
+    #[test]
+    fn step_skips_file_rows_wraps_and_opens() {
+        let (config, theme, workspace) = (Config::default(), Theme::default(), Workspace::new(std::env::temp_dir()));
+        let mut cx = test_ctx(&config, &theme, &workspace);
+        let mut p = panel();
+        assert_eq!(p.list.selected, 1);
+        for want in [2, 4, 1] {
+            p.step(true, &mut cx);
+            assert_eq!(p.list.selected, want);
+        }
+        let Some(Effect::OpenFileAt { path, line, .. }) = cx.effects.last() else { panic!("no open effect") };
+        assert_eq!((path.as_path(), *line), (std::path::Path::new("a"), 0));
+        p.step(false, &mut cx);
+        assert_eq!(p.list.selected, 4);
+        p.list.select(3);
+        cx.effects.clear();
+        p.open_selected(&mut cx);
+        let Some(Effect::OpenFileAt { path, line, .. }) = cx.effects.last() else { panic!("no open effect") };
+        assert_eq!((path.as_path(), *line), (std::path::Path::new("b"), 0));
+        let mut empty = FindPanel::new();
+        cx.effects.clear();
+        empty.step(true, &mut cx);
+        assert!(!cx.effects.iter().any(|e| matches!(e, Effect::OpenFileAt { .. })));
     }
 
     #[test]
