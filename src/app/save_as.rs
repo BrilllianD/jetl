@@ -101,7 +101,9 @@ impl App {
     /// it that file's buffer, then go on with `then`.
     pub(super) fn save_as_write(&mut self, id: BufferId, path: PathBuf, then: AfterSave) {
         let Some(i) = self.editor.index_of_id(id) else { return };
-        if let Some(dir) = path.parent()
+        let dir = path.parent();
+        let made = dir.and_then(|d| d.ancestors().take_while(|a| !a.exists()).last().map(std::path::Path::to_path_buf));
+        if let Some(dir) = dir
             && let Err(e) = std::fs::create_dir_all(dir)
         {
             return self.notify(Level::Error, format!("Save As: cannot create {}: {e}", dir.display()));
@@ -122,6 +124,9 @@ impl App {
         let fx = cx.effects;
         self.apply_effects(fx);
         if !saved {
+            if let Some(dir) = dir {
+                remove_made(dir, made.as_deref());
+            }
             return;
         }
         self.reload_parents(&path);
@@ -203,6 +208,18 @@ impl App {
     }
 }
 
+/// Remove the folders `create_dir_all` made for a save that failed: `dir`
+/// and its ancestors up to and including `top`. Empty folders only.
+fn remove_made(dir: &std::path::Path, top: Option<&std::path::Path>) {
+    let Some(top) = top else { return };
+    for a in dir.ancestors() {
+        let _ = std::fs::remove_dir(a);
+        if a == top {
+            break;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::Path;
@@ -269,6 +286,22 @@ mod tests {
         assert_eq!(path_of(&app, id), Some(path));
         let b = app.editor.active_buffer().unwrap();
         assert!(!b.dirty() && b.name == "notes.txt");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_failed_save_as_removes_the_folders_it_made() {
+        let (mut app, dir) = fresh_app("save-as-fails");
+        let root = app.workspace.root.clone();
+        let id = untitled(&mut app, "notes", "hi\n");
+        app.save_as_write(id, root.join("made/deeper").join("x".repeat(300)), AfterSave::Nothing);
+        assert!(!root.join("made").exists());
+        assert!(!errors(&app).is_empty());
+        assert_eq!(path_of(&app, id), None);
+        std::fs::create_dir(root.join("kept")).unwrap();
+        app.save_as_write(id, root.join("kept/new").join("x".repeat(300)), AfterSave::Nothing);
+        assert!(root.join("kept").exists());
+        assert!(!root.join("kept/new").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

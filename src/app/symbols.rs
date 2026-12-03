@@ -314,6 +314,8 @@ impl App {
             matcher: Some(MatcherKind::Problems),
             origin: Origin::Detected,
         });
+        self.run.last_is_scip = true;
+        self.run.scip_run = self.run.current_id();
     }
 
     /// The build task exited 0: load the index again (or say how to use it).
@@ -714,6 +716,50 @@ mod tests {
         assert_eq!(app.scip.seq, seq);
         assert!(!app.scip.loading);
         assert_eq!(toasts(&app, crate::event::Level::Error), ["Run Build SCIP index failed with exit code 3"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn user_task_named_like_the_build(command: &str) -> crate::run::RunTask {
+        crate::run::RunTask {
+            name: super::SCIP_TASK.into(),
+            command: crate::run::TaskCommand::Shell(command.into()),
+            cwd: None,
+            env: std::collections::BTreeMap::new(),
+            args: Vec::new(),
+            matcher: None,
+            origin: crate::run::Origin::Config,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_user_task_named_like_the_scip_build_does_not_reload() {
+        let (mut app, dir, seq) = scip_app("scip-build-user", "true", "index.scip").await;
+        app.run_task(user_task_named_like_the_build("true"));
+        build_until_exit(&mut app).await;
+        assert_eq!(app.scip.seq, seq);
+        assert!(!app.scip.loading);
+        assert!(!toasts(&app, crate::event::Level::Info).iter().any(|t| t.starts_with("SCIP index built")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_rerun_of_the_scip_build_reloads() {
+        let (mut app, dir, _) = scip_app("scip-build-rerun", "touch index.scip", "index.scip").await;
+        app.perform(crate::actions::Action::Run(crate::actions::RunAction::BuildScipIndex));
+        build_until_exit(&mut app).await;
+        handle_next(&mut app, |m| matches!(m, AppMsg::Scip { .. })).await;
+        let s1 = app.scip.seq;
+        app.perform(crate::actions::Action::Run(crate::actions::RunAction::Rerun));
+        build_until_exit(&mut app).await;
+        assert_eq!(app.scip.seq, s1 + 1);
+        assert!(app.scip.loading);
+        handle_next(&mut app, |m| matches!(m, AppMsg::Scip { .. })).await;
+        let s2 = app.scip.seq;
+        app.run_task(user_task_named_like_the_build("true"));
+        build_until_exit(&mut app).await;
+        app.perform(crate::actions::Action::Run(crate::actions::RunAction::Rerun));
+        build_until_exit(&mut app).await;
+        assert_eq!(app.scip.seq, s2);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

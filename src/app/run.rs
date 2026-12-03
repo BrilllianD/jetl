@@ -62,6 +62,10 @@ pub struct RunState {
     pub(crate) last: Option<RunTask>,
     /// The bytes `last` got on stdin; Rerun sends them again.
     last_input: Option<StdinBytes>,
+    /// Run id of the SCIP build (`run.build_scip_index` or its Rerun); only its clean exit reloads the index.
+    pub(crate) scip_run: Option<u64>,
+    /// `last` is the SCIP build, so Rerun marks its run.
+    pub(crate) last_is_scip: bool,
     /// The picker's tasks from the last load, and the loads' order.
     pub(crate) tasks: Vec<RunTask>,
     tasks_requested: u64,
@@ -101,6 +105,10 @@ impl Job {
 impl RunState {
     pub fn running(&self) -> bool {
         self.job.is_some()
+    }
+
+    pub(crate) fn current_id(&self) -> Option<u64> {
+        self.job.as_ref().map(|j| j.run)
     }
 
     /// A loaded task list without the background load, for tests that draw.
@@ -181,6 +189,7 @@ impl App {
         self.run_panel.start(&task.name, &shown, task.matcher_kind() == MatcherKind::Tests);
         self.show_run_window();
         self.run.last = Some(task.clone());
+        self.run.last_is_scip = false;
         self.run.last_input = input.clone().map(StdinBytes::from);
         let matcher_kind = task.matcher_kind();
         let spec = Spec { argv, cwd: cwd.clone(), env: task.env.into_iter().collect() };
@@ -228,7 +237,12 @@ impl App {
         match self.run.last.clone() {
             Some(task) => {
                 let input = self.run.last_input.clone().map(|b| b.0);
+                let scip = self.run.last_is_scip;
                 self.run_task_with_input(task, input);
+                if scip {
+                    self.run.last_is_scip = true;
+                    self.run.scip_run = self.run.current_id();
+                }
             }
             None => self.open_palette(PaletteKind::RunTasks),
         }
@@ -369,7 +383,10 @@ impl App {
             Status::Signal(s) => self.notify(Level::Error, format!("Run {name} was killed by signal {s}")),
             Status::Failed(e) => self.notify(Level::Error, format!("Run {name}: {e}")),
         }
-        let built = job.name == super::symbols::SCIP_TASK && status == Status::Exited(0);
+        let built = self.run.scip_run == Some(run) && status == Status::Exited(0);
+        if self.run.scip_run == Some(run) {
+            self.run.scip_run = None;
+        }
         self.run_panel.finish(status);
         if built {
             self.scip_built();
