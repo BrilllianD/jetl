@@ -37,6 +37,7 @@ macro_rules! ctx {
     };
 }
 
+pub use crate::ctx::Ctx;
 pub use debug::Prepared;
 pub use lsp::LspStatus;
 pub use lsp_nav::{FallbackUsages, UsagesFor};
@@ -90,29 +91,6 @@ mod watch;
 
 #[cfg(test)]
 mod snapshot_tests;
-
-/// What panels get while handling input.
-pub struct Ctx<'a> {
-    pub effects: Vec<Effect>,
-    pub config: &'a Config,
-    pub theme: &'a Theme,
-    pub workspace: &'a Workspace,
-    /// Lets a panel start background work that reports back as an
-    /// `AppMsg`; nothing uses it yet.
-    pub bus: UnboundedSender<AppMsg>,
-}
-
-impl Ctx<'_> {
-    pub fn notify(&mut self, level: Level, text: impl Into<String>) {
-        self.effects.push(Effect::Notify(level, text.into()));
-    }
-    pub fn open_file(&mut self, p: PathBuf) {
-        self.effects.push(Effect::OpenFile(p));
-    }
-    pub fn focus(&mut self, p: PanelId) {
-        self.effects.push(Effect::Focus(p));
-    }
-}
 
 /// When the log grows past this, its older half is dropped.
 const NOTIFICATIONS_MAX: usize = 200;
