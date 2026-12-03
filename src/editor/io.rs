@@ -837,9 +837,9 @@ mod tests {
             std::fs::write(p, b"a\xff\n").unwrap();
             ed.open_text(p.clone(), "a\u{FFFD}\n", true, &Theme::default());
         }
-        for i in 0..2 {
-            ed.buffers[i].view.set_sel(Selection::point(0));
-            ed.buffers[i].insert("x", TxKind::Typing);
+        for buf in ed.buffers.iter_mut().take(2) {
+            buf.view.set_sel(Selection::point(0));
+            buf.insert("x", TxKind::Typing);
         }
         let first = ed.buffers[0].id;
         let mut ok = true;
