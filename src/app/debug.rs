@@ -54,14 +54,14 @@ use crate::util::proc::kill_group;
 use crate::util::text::quote_word;
 use crate::workspace::SavedFilter;
 
-/// The adapter of a `client-addr` transport: listens on a private unix socket, starts `adapter.command` with `${socket}` filled
-/// in, and returns a `Conn` at once. `on_timeout` gets the toast text when nobody connects within `wait` or the accept fails. A failure before the
-/// return leaves no directory and no process.
+/// The adapter of a `client-addr` transport: listens on a private unix socket, starts `adapter.command` with `${socket}`
+/// filled in, and returns a `Conn` at once. `on_fail` gets the toast text when nobody connects within `wait` or the accept
+/// fails. A failure before the return leaves no directory and no process.
 fn connect_client_addr(
     adapter: &AdapterConfig,
     root: &Path,
     wait: Duration,
-    on_timeout: impl FnOnce(String) + Send + 'static,
+    on_fail: impl FnOnce(String) + Send + 'static,
 ) -> std::io::Result<Conn> {
     if !adapter.command.iter().any(|w| w.contains(SOCKET_VAR)) {
         return Err(std::io::Error::other(format!("transport = \"client-addr\" needs {SOCKET_VAR} in the command")));
@@ -71,7 +71,7 @@ fn connect_client_addr(
     let command = fill_socket(&adapter.command, &path.to_string_lossy()).expect("the command holds the variable");
     let child = spawn_logged(&adapter.name, &command, root)?;
     let name = adapter.name.clone();
-    Ok(accept_conn(listener, dir, Some(child), wait, move |why| on_timeout(format!("Debug adapter '{name}' {why}"))))
+    Ok(accept_conn(listener, dir, Some(child), wait, move |why| on_fail(format!("Debug adapter '{name}' {why}"))))
 }
 
 /// The adapter of a `listen` transport: starts `adapter.command`, then dials `adapter.address` or the address the command prints

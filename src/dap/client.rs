@@ -155,8 +155,8 @@ fn socket_dir_name() -> String {
 }
 
 /// Make a fresh 0700 directory under the first of `bases` where the socket path fits [`MAX_SOCKET_PATH`], and listen on
-/// `<dir>/sock`. A base where `mkdir` fails (not there, not writable) is skipped unless it is the last. The exclusive `mkdir` fails on an existing file or link, so a planted name is never reused.
-/// Must run inside the runtime.
+/// `<dir>/sock`. A base where `mkdir` fails (not there, not writable) is skipped unless it is the last. The exclusive
+/// `mkdir` fails on an existing file or link, so a planted name is never reused. Must run inside the runtime.
 pub fn listen_in(bases: &[PathBuf]) -> std::io::Result<(UnixListener, SocketDir)> {
     let mut last = None;
     for (i, base) in bases.iter().enumerate() {
@@ -202,9 +202,10 @@ pub fn listen_local() -> std::io::Result<(UnixListener, SocketDir)> {
 /// One connection only: the listener and the directory go as soon as it is accepted.
 ///
 /// The task ends when the connection closes either way, when `accept` fails and when `wait` runs out (`on_fail` runs
-/// first, once, with the reason: "did not connect within {wait}" or "could not accept its connection: {error}"). Ending drops the task's end of the `duplex`, which the driver reads as EOF: the session ends
-/// as when an adapter exits, and the driver's `Group` kills the process group; this task does not kill. The listener and
-/// the directory live in the task, so the runtime's shutdown removes the directory too.
+/// first, once, with the reason: "did not connect within {wait}" or "could not accept its connection: {error}"). Ending
+/// drops the task's end of the `duplex`, which the driver reads as EOF: the session ends as when an adapter exits, and
+/// the driver's `Group` kills the process group; this task does not kill. The listener and the directory live in the
+/// task, so the runtime's shutdown removes the directory too.
 pub fn accept_conn(
     listener: UnixListener,
     dir: SocketDir,

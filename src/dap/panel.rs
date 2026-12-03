@@ -1259,8 +1259,9 @@ mod tests {
     use crate::actions::Action;
     use crate::ctx::with_cx;
 
-    const PAUSED: Option<Phase> = Some(Phase::Suspended);
     use crate::run::matcher::{Link, Severity};
+
+    const PAUSED: Option<Phase> = Some(Phase::Suspended);
 
     const PHASES: [Option<Phase>; 7] = [
         None,
