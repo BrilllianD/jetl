@@ -12,6 +12,8 @@
 //! the buffer is still at that version with the caret on that line.
 //! A diagnostic on the line while the server is not ready (no capabilities
 //! yet) forgets the key, so the next tick settles again and asks then.
+//! A client that never gets capabilities (it failed to start) is re-checked this way every
+//! [`LIGHTBULB_DELAY`] while the key holds; no request is sent.
 
 use std::time::{Duration, Instant};
 

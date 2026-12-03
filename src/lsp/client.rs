@@ -121,9 +121,10 @@ async fn pump_lines(name: &str, stream: &str, r: impl AsyncRead + Unpin, tap: Op
     let mut line = Vec::new();
     while (&mut r).take(MAX_LOG_LINE as u64).read_until(b'\n', &mut line).await.is_ok_and(|n| n > 0) {
         let text = String::from_utf8_lossy(&line);
-        tracing::debug!("{name} {stream}: {}", text.trim_end());
+        let shown = text.strip_suffix('\n').map_or(&*text, |t| t.strip_suffix('\r').unwrap_or(t));
+        tracing::debug!("{name} {stream}: {shown}");
         if let Some(tap) = &tap {
-            tap(text.trim_end());
+            tap(shown);
         }
         line.clear();
     }
@@ -1035,6 +1036,19 @@ mod tests {
         let answer = server.next().await;
         assert_eq!(answer["id"], json!("s"));
         assert_eq!(answer["error"], json!({"code": -32601, "message": "nope"}));
+    }
+
+    #[tokio::test]
+    async fn chunk_ends_keep_their_whitespace() {
+        let bytes = ["x".repeat(MAX_LOG_LINE - 1), " y\n".to_string(), "z \r\n".to_string()].concat();
+        let seen = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let tap: LineTap = {
+            let seen = seen.clone();
+            Arc::new(move |l| seen.lock().unwrap().push(l.to_string()))
+        };
+        pump_lines("t", "stderr", bytes.as_bytes(), Some(tap)).await;
+        let lines = seen.lock().unwrap().clone();
+        assert_eq!(lines, vec!["x".repeat(MAX_LOG_LINE - 1) + " ", "y".to_string(), "z ".to_string()]);
     }
 
     #[tokio::test]
