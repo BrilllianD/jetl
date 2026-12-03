@@ -1203,25 +1203,7 @@ mod tests {
                 DecorLine { lines: 3..3, bg: Some(Color::Blue), glyphs: " ×".into() },
             ],
         };
-        let o = RenderOpts {
-            focused: false,
-            tab_width: 4,
-            wrap_extra_indent: 0,
-            scrolloff: 0,
-            hscrolloff: 0,
-            occurrences: false,
-            indent_guides: false,
-            rulers: &[],
-            bracket_colours: false,
-            fold_marks: true,
-            inline_blame: false,
-            theme: &theme,
-            follow: true,
-            decor: Some(&decor),
-            execution_line: None,
-            frame_line: None,
-            coverage: None,
-        };
+        let o = RenderOpts { focused: false, decor: Some(&decor), ..resize_opts(&theme) };
         let area = Rect::new(0, 0, 20, 5);
         let mut screen = Screen::empty(area);
         let out = render(&mut buf, &mut screen, area, &o);
@@ -1245,25 +1227,7 @@ mod tests {
         let area = Rect::new(0, 0, 20, 5);
         let mut cells = Vec::new();
         for line in [1, 2] {
-            let o = RenderOpts {
-                focused: false,
-                tab_width: 4,
-                wrap_extra_indent: 0,
-                scrolloff: 0,
-                hscrolloff: 0,
-                occurrences: false,
-                indent_guides: false,
-                rulers: &[],
-                bracket_colours: false,
-                fold_marks: true,
-                inline_blame: false,
-                theme: &theme,
-                follow: true,
-                decor: Some(&decor),
-                execution_line: Some(line),
-                frame_line: None,
-                coverage: None,
-            };
+            let o = RenderOpts { focused: false, decor: Some(&decor), execution_line: Some(line), ..resize_opts(&theme) };
             let mut screen = Screen::empty(area);
             let out = render(&mut buf, &mut screen, area, &o);
             cells.push((screen[(out.text_area.x, line as u16)].bg, screen[(out.text_area.x - 4, line as u16)].symbol().to_string()));
@@ -1309,25 +1273,7 @@ mod tests {
         // Every escape is drawn dim, cell by cell, nothing raw.
         let theme = Theme::default();
         let mut buf = Buffer::from_text(1, None, "a\u{2028}b\u{c}c\u{85}d\n", false);
-        let o = RenderOpts {
-            focused: false,
-            tab_width: 4,
-            wrap_extra_indent: 0,
-            scrolloff: 0,
-            hscrolloff: 0,
-            occurrences: false,
-            indent_guides: false,
-            rulers: &[],
-            bracket_colours: false,
-            fold_marks: true,
-            inline_blame: false,
-            theme: &theme,
-            follow: true,
-            decor: None,
-            execution_line: None,
-            frame_line: None,
-            coverage: None,
-        };
+        let o = RenderOpts { focused: false, ..resize_opts(&theme) };
         let area = Rect::new(0, 0, 40, 3);
         let mut screen = Screen::empty(area);
         let out = render(&mut buf, &mut screen, area, &o);
