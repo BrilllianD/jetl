@@ -321,7 +321,7 @@ pub static SETTINGS: &[Setting] = &[
     row!(
         "files.show_ignored",
         "Show ignored files",
-        "Show files ignored by .gitignore in the Project tree and Go to File.",
+        "Show files ignored by .gitignore in the Project tree and Go to File. The tree's toggle, saved in the session, wins once a root has one.",
         Kind::Bool,
         |c| Value::Bool(c.files.show_ignored)
     ),

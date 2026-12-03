@@ -90,7 +90,7 @@ pub fn file_name(typed: &str, template: &str) -> String {
     let typed = typed.trim();
     let last = typed.rsplit('/').next().unwrap_or(typed);
     match Path::new(template).extension().and_then(|e| e.to_str()) {
-        Some(ext) if Path::new(last).extension().is_none() => format!("{typed}.{ext}"),
+        Some(ext) if !last.is_empty() && Path::new(last).extension().is_none() => format!("{typed}.{ext}"),
         _ => typed.to_string(),
     }
 }
@@ -144,6 +144,8 @@ mod tests {
         assert_eq!(file_name("a.b/c", "t.rs"), "a.b/c.rs");
         assert_eq!(file_name("x", "Makefile"), "x");
         assert_eq!(file_name("x", ".gitignore"), "x");
+        assert_eq!(file_name("src/", "test.rs"), "src/");
+        assert_eq!(file_name("", "t.rs"), "");
     }
 
     #[test]

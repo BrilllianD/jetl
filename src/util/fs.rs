@@ -65,6 +65,12 @@ fn write_and_rename(tmp: &Path, path: &Path, text: &str) -> std::io::Result<Opti
     // Preserve permissions of the original file when it exists.
     let perm_err = std::fs::metadata(path).ok().and_then(|meta| std::fs::set_permissions(tmp, meta.permissions()).err());
     std::fs::rename(tmp, path)?;
+    // Best effort: the rename already happened, and some file systems refuse a directory fsync.
+    #[cfg(unix)]
+    {
+        let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        let _ = std::fs::File::open(dir).and_then(|d| d.sync_all());
+    }
     Ok(perm_err)
 }
 
@@ -169,6 +175,15 @@ pub fn expand_tilde_in(p: &str, home: Option<&Path>) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn normalize_drops_dot_and_applies_dotdot() {
+        let n = |s: &str| normalize(Path::new(s));
+        assert_eq!(n("./src/a.rs"), PathBuf::from("src/a.rs"));
+        assert_eq!(n("a/../b"), PathBuf::from("b"));
+        assert_eq!(n("/x/./y/../z"), PathBuf::from("/x/z"));
+        assert_eq!(n("src/a.rs"), PathBuf::from("src/a.rs"));
+    }
 
     #[test]
     fn concurrent_atomic_writes_never_corrupt_the_target() {
