@@ -49,13 +49,14 @@ impl StructurePanel {
             return;
         };
         let lang = b.syntax.as_ref().map(|s| s.def.name).unwrap_or("");
-        let key = (b.id, b.version, lang);
+        let key = (b.id, b.version(), lang);
         if self.key != Some(key) {
             let same_buffer = self.key.is_some_and(|k| k.0 == b.id);
+            let rope = b.rope().clone();
             self.symbols = match &mut b.syntax {
                 Some(syn) if syn.def.tags_query().is_some() => {
-                    syn.reparse(&b.rope);
-                    syn.tree().map(|t| extract(syn.def, t, &b.rope)).unwrap_or_default()
+                    syn.reparse(&rope);
+                    syn.tree().map(|t| extract(syn.def, t, &rope)).unwrap_or_default()
                 }
                 _ => Vec::new(),
             };

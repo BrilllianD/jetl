@@ -255,10 +255,10 @@ pub struct Buffer {
     pub id: BufferId,
     pub path: Option<PathBuf>,
     pub name: String,
-    pub rope: Rope,
+    rope: Rope,
     /// Bumped on every text change (edits, undo, redo); caches such as
     /// syntax, search and gutter marks compare against it.
-    pub version: u64,
+    version: u64,
     /// `undo.state_id()` when the buffer was last saved or loaded; dirty
     /// means the undo stack is somewhere else.
     pub saved_state: u64,

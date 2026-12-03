@@ -940,7 +940,7 @@ impl App {
                 breakpoints: b.breakpoints.keys().copied().collect(),
                 breakpoint_specs: session_specs(b.breakpoints.iter().map(|(l, m)| (*l, &m.spec))),
                 pinned: pinned.contains(&b.id),
-                folds: b.view.folds.to_session(&b.rope),
+                folds: b.view.folds.to_session(b.rope()),
                 wrap: (b.view.wrap.on != self.editor.soft_wrap_for(b.path.as_deref())).then_some(b.view.wrap.on),
             });
         }
@@ -1137,11 +1137,11 @@ impl App {
                 let Some(b) = ed.index_of_id(v.id).map(|i| &ed.buffers[i]) else { continue };
                 let Some(file) = b.path.as_deref().and_then(file) else { continue };
                 let state = v.parked.as_ref().map_or(&b.view, |p| &p.state);
-                let (line, col) = crate::editor::selection::pos_to_line_col(&b.rope, state.sel().head);
+                let (line, col) = crate::editor::selection::pos_to_line_col(b.rope(), state.sel().head);
                 if group.active == Some(slot) {
                     out.active = Some(out.views.len());
                 }
-                let (scroll_line, scroll_col, folds) = (state.scroll_line, state.scroll_col, state.folds.to_session(&b.rope));
+                let (scroll_line, scroll_col, folds) = (state.scroll_line, state.scroll_col, state.folds.to_session(b.rope()));
                 let wrap = (state.wrap.on != ed.soft_wrap_for(b.path.as_deref())).then_some(state.wrap.on);
                 out.views.push(SessionView { file, line, col, scroll_line, scroll_col, pinned: v.pinned, folds, wrap });
             }
@@ -2153,8 +2153,9 @@ mod tests {
         let gone = app.workspace.root.join("gone.txt");
         app.editor.restore_closed_bookmarks(&[(gone.clone(), 4, digit(2)), (gone.clone(), 1, plain()), (gone.clone(), 7, plain())]);
         let b = &mut app.editor.buffers[0];
-        let fold = crate::editor::fold::Fold { start: 0, end: b.rope.line_to_char(2) + 3 };
-        assert!(b.view.folds.collapse(fold, &b.rope));
+        let fold = crate::editor::fold::Fold { start: 0, end: b.rope().line_to_char(2) + 3 };
+        let rope = b.rope().clone();
+        assert!(b.view.folds.collapse(fold, &rope));
         b.goto_line(3, 0);
         let session = app.session();
         assert_eq!(session.files[0].bookmarks, vec![1, 3]);
@@ -3017,8 +3018,9 @@ mod tests {
         app.editor.goto_line(40, 3);
         // A fold, which the split below copies.
         let b = app.editor.active_buffer_mut().unwrap();
-        let fold = crate::editor::fold::Fold { start: b.rope.line_to_char(10), end: b.rope.line_to_char(20) };
-        assert!(b.view.folds.collapse(fold, &b.rope));
+        let fold = crate::editor::fold::Fold { start: b.rope().line_to_char(10), end: b.rope().line_to_char(20) };
+        let rope = b.rope().clone();
+        assert!(b.view.folds.collapse(fold, &rope));
         app.perform(Action::Editor(EditorAction::SplitDown));
         crate::app::tests::load(&mut app, "c.txt", "c\n");
         app.perform(Action::Editor(EditorAction::TogglePinTab));

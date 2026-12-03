@@ -784,7 +784,7 @@ mod tests {
 
     fn run(text: &str, edits: &[CharEdit]) -> (String, Plan) {
         let mut b = Buffer::from_text(1, None, text, false);
-        let plan = plan(&b.rope, edits).unwrap();
+        let plan = plan(b.rope(), edits).unwrap();
         b.apply(plan.changes.clone(), Selection::point(0), TxKind::Other);
         (b.text(), plan)
     }

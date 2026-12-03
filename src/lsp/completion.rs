@@ -1006,7 +1006,7 @@ mod tests {
         let at = text.chars().position(|c| c == '|').unwrap();
         let mut b = Buffer::from_text(1, None, &text.replacen('|', "", 1), false);
         b.view.set_sel(Selection::point(at));
-        let origin = Origin::new(1, &b.rope, at);
+        let origin = Origin::new(1, b.rope(), at);
         for c in typed.chars() {
             if c == '<' {
                 b.backspace();
@@ -1015,8 +1015,8 @@ mod tests {
             }
         }
         let caret = b.view.sel().head;
-        assert!(origin.prefix(&b.rope, caret).is_some(), "the list applies");
-        let acc = edit_for(item, &origin, &b.rope, caret, &[], b.line_ending == crate::editor::buffer::LineEnding::CrLf, &|_| None);
+        assert!(origin.prefix(b.rope(), caret).is_some(), "the list applies");
+        let acc = edit_for(item, &origin, b.rope(), caret, &[], b.line_ending == crate::editor::buffer::LineEnding::CrLf, &|_| None);
         let before = b.text();
         b.apply(acc.changes, Selection::point(acc.caret), TxKind::Other);
         let mut out = b.text();
@@ -1284,10 +1284,10 @@ mod tests {
     fn accept_stops(text: &str, item: &CompletionItem) -> Vec<(u32, usize, String)> {
         let at = text.chars().position(|c| c == '|').unwrap();
         let mut b = Buffer::from_text(1, None, &text.replacen('|', "", 1), false);
-        let origin = Origin::new(1, &b.rope, at);
-        let acc = edit_for(item, &origin, &b.rope, at, &[], b.line_ending == crate::editor::buffer::LineEnding::CrLf, &|_| None);
+        let origin = Origin::new(1, b.rope(), at);
+        let acc = edit_for(item, &origin, b.rope(), at, &[], b.line_ending == crate::editor::buffer::LineEnding::CrLf, &|_| None);
         b.apply(acc.changes, Selection::point(acc.caret), TxKind::Other);
-        acc.stops.into_iter().map(|s| (s.n, s.range.start, b.rope.slice(s.range).to_string())).collect()
+        acc.stops.into_iter().map(|s| (s.n, s.range.start, b.rope().slice(s.range).to_string())).collect()
     }
 
     #[test]

@@ -55,7 +55,14 @@ pub struct SnapBuffer {
 
 impl SnapBuffer {
     pub fn of(b: &Buffer) -> Self {
-        Self { id: b.id, path: b.path.clone(), name: b.name.clone(), version: b.version, saved_state: b.saved_state, text: b.rope.clone() }
+        Self {
+            id: b.id,
+            path: b.path.clone(),
+            name: b.name.clone(),
+            version: b.version(),
+            saved_state: b.saved_state,
+            text: b.rope().clone(),
+        }
     }
 }
 
@@ -714,7 +721,7 @@ impl Recorder {
         loop {
             match (last.next(), dirty.next()) {
                 (None, None) => return true,
-                (Some(s), Some(b)) if s.id == b.id && s.version == b.version && s.saved_state == b.saved_state && s.path == b.path => {}
+                (Some(s), Some(b)) if s.id == b.id && s.version == b.version() && s.saved_state == b.saved_state && s.path == b.path => {}
                 _ => return false,
             }
         }
