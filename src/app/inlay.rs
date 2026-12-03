@@ -12,7 +12,7 @@
 //! arrives the old hints stay, shifted by the edits (no flicker). An error
 //! answer is logged; a timeout or content-modified answer for the current key
 //! makes the next ticks ask again (a server still loading answers that way),
-//! at most [`MAX_RETRIES`] times per buffer version, after 300, 600 and
+//! at most [`super::lsp_tick::MAX_RETRIES`] times per buffer version, after 300, 600 and
 //! 1200 ms (a good answer resets the count), and so does the end of the server's last `$/progress`.
 //! `workspace/inlayHint/refresh` forgets what was fetched, so the next ticks
 //! ask again. So does a `client/registerCapability` of `textDocument/inlayHint`.
@@ -28,7 +28,7 @@ use serde_json::{Value, json};
 
 use super::App;
 use super::lsp::Inflight;
-use crate::editor::buffer::BufferId;
+use super::lsp_tick::{Debounce, LinesKey, Retries, padded_lines};
 use crate::editor::inlay::Inlay;
 use crate::lsp::caps::INLAY_HINT;
 use crate::lsp::transport::ResponseError;
@@ -38,57 +38,14 @@ use crate::lsp::{DocTag, PendingTag, pos};
 /// server is asked.
 pub(super) const INLAY_DELAY: Duration = Duration::from_millis(300);
 
-/// The error code jetl gives a request that got no answer in time
-/// (`lsp::client`).
-pub(super) const TIMED_OUT: i64 = -32803;
-
-/// Most retries of one request kind after a not-ready answer, per buffer
-/// version.
-pub(super) const MAX_RETRIES: u32 = 3;
-
-/// Retries of one request kind after a not-ready answer, per buffer version.
-#[derive(Debug, Default)]
-pub(super) struct Retries {
-    at: Option<(BufferId, u64)>,
-    count: u32,
-}
-
-impl Retries {
-    /// A not-ready failure for `buffer` at `version`: the wait before asking
-    /// again (`base * 2^(n-1)` for retry n), or `None` once [`MAX_RETRIES`]
-    /// are used. Another (buffer, version) starts the count over.
-    pub(super) fn next(&mut self, buffer: BufferId, version: u64, base: Duration) -> Option<Duration> {
-        if self.at != Some((buffer, version)) {
-            self.at = Some((buffer, version));
-            self.count = 0;
-        }
-        if self.count >= MAX_RETRIES {
-            return None;
-        }
-        self.count += 1;
-        Some(base * 2u32.pow(self.count - 1))
-    }
-
-    /// A good answer: forget the count.
-    pub(super) fn reset(&mut self) {
-        *self = Self::default();
-    }
-}
-
 /// The hints' debounce and its request in flight (in `LspService`).
 #[derive(Debug, Default)]
 pub(super) struct InlayReqs {
-    /// Buffer, `Buffer::version`, visible lines.
-    key: Option<(BufferId, u64, Range<usize>)>,
-    /// When `key` last changed.
-    since: Option<Instant>,
-    /// How long `key` must have held since `since`: [`INLAY_DELAY`], or the
-    /// back-off after a not-ready answer.
-    wait: Duration,
+    /// Buffer, `Buffer::version`, visible lines; wait is [`INLAY_DELAY`] or
+    /// the back-off.
+    tick: Debounce<LinesKey>,
     /// Not-ready answers for the current buffer version.
     retries: Retries,
-    /// The request for `key` was made (or found pointless).
-    done: bool,
     /// The request in flight and the lines it asks for.
     req: Option<(Inflight, Range<usize>)>,
 }
@@ -101,54 +58,40 @@ impl App {
         let Some(b) = self.editor.active_buffer().filter(|_| self.lsp.inlays_shown && self.config.lsp.enabled && !visible.is_empty())
         else {
             self.inlay_cancel();
-            self.lsp.inlay.key = None;
+            self.lsp.inlay.tick.forget();
             return;
         };
         let id = b.id;
         let key = (id, b.version(), visible.clone());
-        let state = &mut self.lsp.inlay;
-        if state.key.as_ref() != Some(&key) {
+        if self.lsp.inlay.tick.settle(key, now, INLAY_DELAY) {
             self.inlay_cancel();
-            let state = &mut self.lsp.inlay;
-            state.key = Some(key);
-            state.since = Some(now);
-            state.wait = INLAY_DELAY;
-            state.done = false;
             return;
         }
-        if state.done || state.since.is_none_or(|since| now < since + state.wait) {
+        if !self.lsp.inlay.tick.due(now) {
             return;
         }
         if b.inlays.fetched().is_some_and(|(v, r)| v == b.version() && r.start <= visible.start && visible.end <= r.end) {
-            state.done = true;
+            self.lsp.inlay.tick.finish();
             return;
         }
         // Not tracked yet, or the server is still starting: try again next tick.
         let Some(caps) = self.lsp_caps(id) else { return };
         let supported = caps.has(INLAY_HINT);
-        let state = &mut self.lsp.inlay;
-        state.done = true;
+        self.lsp.inlay.tick.finish();
         if !supported {
             return;
         }
-        let rope = b.rope();
-        let h = visible.len();
-        let lo = visible.start.saturating_sub(h);
-        let hi = (visible.end + h).min(rope.len_lines());
-        let start = pos::position(rope, rope.line_to_char(lo));
-        let end = pos::position(rope, if hi < rope.len_lines() { rope.line_to_char(hi) } else { rope.len_chars() });
-        let params = json!({"range": {"start": start, "end": end}});
-        if let Ok(req) = self.lsp_send(id, start, INLAY_HINT, params, PendingTag::InlayHints, false) {
-            self.lsp.inlay.req = Some((req, lo..hi));
+        let (lines, range) = padded_lines(b.rope(), &visible);
+        let params = json!({"range": range});
+        if let Ok(req) = self.lsp_send(id, range.start, INLAY_HINT, params, PendingTag::InlayHints, false) {
+            self.lsp.inlay.req = Some((req, lines));
         }
     }
 
     /// Cancel the request in flight, if any.
     fn inlay_cancel(&mut self) {
-        if let Some((req, _)) = self.lsp.inlay.req.take()
-            && let Some(c) = self.lsp.clients.get(&req.server)
-        {
-            c.cancel(req.id);
+        if let Some((req, _)) = self.lsp.inlay.req.take() {
+            self.cancel_inflight(req);
         }
     }
 
@@ -173,16 +116,8 @@ impl App {
                 // Still the current key and the server only was not ready (timeout,
                 // content modified): ask again after a growing wait, at most
                 // `MAX_RETRIES` times per version.
-                let state = &mut self.lsp.inlay;
-                let retry = [TIMED_OUT, ResponseError::CONTENT_MODIFIED].contains(&e.code);
-                if retry
-                    && state.key.as_ref().is_some_and(|(id, v, _)| *id == t.buffer && *v == t.version)
-                    && let Some(w) = state.retries.next(t.buffer, t.version, INLAY_DELAY)
-                {
-                    state.done = false;
-                    state.since = Some(Instant::now());
-                    state.wait = w;
-                }
+                let s = &mut self.lsp.inlay;
+                s.tick.retry_not_ready(&mut s.retries, e.code, t.buffer, t.version, INLAY_DELAY, Instant::now());
                 return;
             }
         };
@@ -198,7 +133,7 @@ impl App {
     /// cancelled and every buffer's hints go; on: the next ticks ask.
     pub(super) fn set_inlays_shown(&mut self, on: bool) {
         self.lsp.inlays_shown = on;
-        self.lsp.inlay.key = None;
+        self.lsp.inlay.tick.forget();
         if !on {
             self.inlay_cancel();
             for b in &mut self.editor.buffers {
@@ -221,7 +156,7 @@ impl App {
         for b in &mut self.editor.buffers {
             b.inlays.forget_fetch();
         }
-        self.lsp.inlay.key = None;
+        self.lsp.inlay.tick.forget();
     }
 }
 
@@ -249,6 +184,7 @@ mod tests {
     use super::*;
     use crate::actions::{Action, EditorAction, LspAction, Motion};
     use crate::app::lsp::tests::{incremental, is_lsp, open_on_server, with_fake_servers};
+    use crate::app::lsp_tick::TIMED_OUT;
     use crate::app::tests::{handle_next, test_app};
     use crate::lsp::fake::FakeServer;
 
@@ -337,6 +273,21 @@ mod tests {
         assert_eq!(got.len(), 2);
         assert_eq!((got[0].at, got[0].label.as_str(), got[0].param), (char_at(&app, 1, 9), ": i32", false));
         assert_eq!((got[1].at, got[1].label.as_str(), got[1].param, got[1].pad_right), (char_at(&app, 2, 13), "a:", true, true));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn doc_end_asks_up_to_the_end_of_the_text() {
+        let (mut app, mut server, dir) = setup("inlay-end", true).await;
+        app.perform(Action::Editor(EditorAction::Move(Motion::DocEnd, false)));
+        draw(&mut app, 80, 24);
+        let v = app.editor.visible_lines();
+        let rows = v.len();
+        settle(&mut app);
+        let req = server.recv("textDocument/inlayHint").await;
+        let rope = app.editor.active_buffer().unwrap().rope();
+        assert_eq!(req["params"]["range"]["start"], json!(pos::position(rope, rope.line_to_char(v.start.saturating_sub(rows)))));
+        assert_eq!(req["params"]["range"]["end"], json!(pos::position(rope, rope.len_chars())));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -494,18 +445,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[test]
-    fn retries_back_off_and_stop() {
-        let mut r = Retries::default();
-        let b = BufferId::default();
-        let ms = |n| Some(Duration::from_millis(n));
-        assert_eq!([r.next(b, 1, INLAY_DELAY), r.next(b, 1, INLAY_DELAY), r.next(b, 1, INLAY_DELAY)], [ms(300), ms(600), ms(1200)]);
-        assert_eq!(r.next(b, 1, INLAY_DELAY), None);
-        assert_eq!(r.next(b, 2, INLAY_DELAY), ms(300));
-        r.reset();
-        assert_eq!(r.next(b, 2, INLAY_DELAY), ms(300));
-    }
-
     #[tokio::test]
     async fn other_error_does_not_retry() {
         let (mut app, mut server, dir) = setup("inlay-error", true).await;
@@ -602,7 +541,7 @@ mod tests {
     async fn dynamic_registration_asks_without_an_edit() {
         let (mut app, mut server, dir) = setup("inlay-dynreg", false).await;
         settle(&mut app);
-        assert!(app.lsp.inlay.done, "the tick looked and found no capability");
+        assert!(app.lsp.inlay.tick.is_done(), "the tick looked and found no capability");
         assert_eq!(inlay_requests(&app, &mut server).await, 0);
         server.request(
             9,

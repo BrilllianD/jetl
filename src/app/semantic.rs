@@ -31,8 +31,8 @@ use lsp_types::{Position, SemanticTokensLegend};
 use serde_json::{Value, json};
 
 use super::App;
-use super::inlay::{Retries, TIMED_OUT};
 use super::lsp::Inflight;
+use super::lsp_tick::{Retries, TIMED_OUT};
 use crate::editor::buffer::BufferId;
 use crate::lsp::caps::{SEMANTIC_TOKENS_FULL, SEMANTIC_TOKENS_RANGE};
 use crate::lsp::semantic::{decode, parse};

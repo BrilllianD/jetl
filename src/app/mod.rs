@@ -63,6 +63,7 @@ mod lightbulb;
 mod lsp;
 mod lsp_edit;
 mod lsp_nav;
+mod lsp_tick;
 mod lsp_watch;
 mod macros;
 mod main_menu;
