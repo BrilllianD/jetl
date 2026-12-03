@@ -43,6 +43,25 @@ impl App {
         Some((b.name.clone(), rel, header, text))
     }
 
+    /// Issue the seq of a compare of `key`; it supersedes the key's earlier
+    /// compares still in flight.
+    fn compare_ticket(&mut self, key: &DiffKey) -> u64 {
+        let seq = self.compare_seq.next();
+        match self.compare_latest.iter_mut().find(|(k, _)| k == key) {
+            Some(entry) => entry.1 = seq,
+            None => self.compare_latest.push((key.clone(), seq)),
+        }
+        seq
+    }
+
+    /// Whether `seq` is the latest compare issued for `key`. Then it also
+    /// removes the entry, so the table holds only compares in flight.
+    fn compare_settle(&mut self, key: &DiffKey, seq: u64) -> bool {
+        let Some(i) = self.compare_latest.iter().position(|(k, s)| k == key && *s == seq) else { return false };
+        self.compare_latest.swap_remove(i);
+        true
+    }
+
     fn compare_busy(&mut self) -> bool {
         let busy = self.editor.merge_active();
         if busy {
@@ -51,7 +70,8 @@ impl App {
         busy
     }
 
-    fn spawn_compare(&self, title: String, key: DiffKey, other: Other, old_name: String, new: String) {
+    fn spawn_compare(&mut self, title: String, key: DiffKey, other: Other, old_name: String, new: String) {
+        let seq = self.compare_ticket(&key);
         let (generation, tx) = (self.workspace.generation, self.bus_tx.clone());
         tokio::task::spawn_blocking(move || {
             let old = match other {
@@ -60,13 +80,13 @@ impl App {
                     Ok(b) => b,
                     Err(e) => {
                         let result = Err(format!("Cannot read {old_name}: {e}"));
-                        let _ = tx.send(AppMsg::Compared { generation, title, key, result });
+                        let _ = tx.send(AppMsg::Compared { generation, seq, title, key, result });
                         return;
                     }
                 },
             };
             let result = Ok(compare(&old, new.as_bytes()));
-            let _ = tx.send(AppMsg::Compared { generation, title, key, result });
+            let _ = tx.send(AppMsg::Compared { generation, seq, title, key, result });
         });
     }
 
@@ -81,12 +101,13 @@ impl App {
         let title = format!("{name} vs Clipboard");
         let key = DiffKey::Text { rel, old_name: "Clipboard".into(), new_name };
         let register = self.clipboard.register.clone();
+        let seq = self.compare_ticket(&key);
         match self.clipboard_tools().paste.clone() {
             Paste::Command(argv) => {
                 let (generation, tx) = (self.workspace.generation, self.bus_tx.clone());
                 tokio::spawn(async move {
                     let send = |result| {
-                        let _ = tx.send(AppMsg::Compared { generation, title: title.clone(), key: key.clone(), result });
+                        let _ = tx.send(AppMsg::Compared { generation, seq, title: title.clone(), key: key.clone(), result });
                     };
                     let text = match clipboard::read(&argv).await {
                         Ok(t) => t,
@@ -142,9 +163,10 @@ impl App {
     }
 
     /// A compare finished: open its diff tab, or give the hint.
-    pub(super) fn compared(&mut self, generation: u64, title: String, key: DiffKey, result: Result<Compared, String>) {
-        if generation != self.workspace.generation {
-            tracing::debug!("dropping a compare of a previous root");
+    pub(super) fn compared(&mut self, generation: u64, seq: u64, title: String, key: DiffKey, result: Result<Compared, String>) {
+        let latest = self.compare_settle(&key, seq);
+        if generation != self.workspace.generation || !latest {
+            tracing::debug!("dropping a stale compare");
             return;
         }
         match result {
@@ -368,13 +390,59 @@ mod tests {
         let (mut app, dir) = test_app("cmp-stale");
         load(&mut app, "a.txt", "a\n");
         let g = app.workspace.generation;
+        let key = DiffKey::Text { rel: "a.txt".into(), old_name: "Clipboard".into(), new_name: "a.txt".into() };
+        let seq = app.compare_ticket(&key);
         app.handle_msg(AppMsg::Compared {
             generation: g + 1,
+            seq,
             title: "x vs Clipboard".into(),
-            key: DiffKey::Text { rel: "a.txt".into(), old_name: "Clipboard".into(), new_name: "a.txt".into() },
+            key,
             result: Ok(Compared::Doc(DiffDoc::build(b"a\n", b"b\n", 4))),
         });
         assert_eq!(app.editor.buffers.len(), 1);
+        assert!(app.compare_latest.is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn reply(app: &mut App, seq: u64, key: &DiffKey) {
+        app.handle_msg(AppMsg::Compared {
+            generation: app.workspace.generation,
+            seq,
+            title: "x vs y".into(),
+            key: key.clone(),
+            result: Ok(Compared::Doc(DiffDoc::build(b"a\n", b"b\n", 4))),
+        });
+    }
+
+    fn key(old_name: &str) -> DiffKey {
+        DiffKey::Text { rel: "a.txt".into(), old_name: old_name.into(), new_name: "a.txt".into() }
+    }
+
+    #[tokio::test]
+    async fn an_older_compare_of_the_same_tab_is_dropped() {
+        let (mut app, dir) = test_app("cmp-older");
+        load(&mut app, "a.txt", "a\n");
+        let ka = key("Clipboard");
+        let (s1, s2) = (app.compare_ticket(&ka), app.compare_ticket(&ka));
+        reply(&mut app, s1, &ka);
+        assert_eq!(app.editor.buffers.len(), 1);
+        assert_eq!(app.compare_latest, vec![(ka.clone(), s2)]);
+        reply(&mut app, s2, &ka);
+        assert_eq!(app.editor.buffers.len(), 2);
+        assert!(app.compare_latest.is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn compares_of_two_tabs_both_land() {
+        let (mut app, dir) = test_app("cmp-two");
+        load(&mut app, "a.txt", "a\n");
+        let (ka, kb) = (key("Clipboard"), key("b.txt"));
+        let (sa, sb) = (app.compare_ticket(&ka), app.compare_ticket(&kb));
+        reply(&mut app, sb, &kb);
+        reply(&mut app, sa, &ka);
+        assert_eq!(app.editor.buffers.len(), 3);
+        assert!(app.compare_latest.is_empty());
         let _ = std::fs::remove_dir_all(dir);
     }
 }

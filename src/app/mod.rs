@@ -175,6 +175,10 @@ pub struct App {
     pub switcher: Option<crate::ui::switcher::Switcher>,
     /// App-wide palette filter seq, see `FilterBus`.
     palette_seq: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// Seqs of compares (`compare_ticket`).
+    compare_seq: crate::util::seq::SeqSource,
+    /// The latest compare seq per diff key, only while in flight.
+    compare_latest: Vec<(crate::git::model::DiffKey, u64)>,
     /// Context menu overlay (right click, Shift+F10); takes input like a
     /// dialog, below dialogs.
     pub menu: Option<crate::ui::menu::ContextMenu>,
@@ -420,6 +424,8 @@ impl App {
             palette: None,
             switcher: None,
             palette_seq: Default::default(),
+            compare_seq: Default::default(),
+            compare_latest: Vec::new(),
             menu: None,
             menu_bar: None,
             settings: None,
