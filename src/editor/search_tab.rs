@@ -22,8 +22,8 @@ use super::buffer::BufferId;
 use super::syntax::Highlights;
 use super::{Buffer, Editor};
 use crate::actions::EditorAction;
-use crate::app::Ctx;
 use crate::config::theme::Theme;
+use crate::ctx::Ctx;
 use crate::event::{Effect, Level, Mouse};
 use crate::files::find::{Batch, Hit, MAX_HITS, Search, SearchSpec};
 

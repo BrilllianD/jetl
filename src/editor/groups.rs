@@ -11,7 +11,7 @@ use super::split::{Axis, MIN_GROUP_H, MIN_GROUP_W, SplitNode};
 use super::view_state::{Parked, ViewState};
 use super::{Editor, nav_pos};
 use crate::actions::{Action, EditorAction};
-use crate::app::Ctx;
+use crate::ctx::Ctx;
 use crate::event::{Effect, Level};
 use crate::ui::dialog::{Dialog, DialogId};
 use crate::ui::menu::{ContextMenu, MenuItem};

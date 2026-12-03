@@ -12,8 +12,8 @@ use super::search::{Field, SearchState, preserve_case};
 use super::selection::Selection;
 use super::undo::{Change, TxKind};
 use crate::actions::EditorAction;
-use crate::app::Ctx;
 use crate::config::theme::Theme;
+use crate::ctx::Ctx;
 use crate::event::{Level, Mouse};
 use crate::ui::widgets::text_input::TextInput;
 

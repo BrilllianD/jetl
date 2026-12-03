@@ -1175,9 +1175,9 @@ class A:
         use ratatui::layout::Rect;
 
         use crate::actions::{EditorAction as E, Motion};
-        use crate::app::Ctx;
         use crate::config::Config;
         use crate::config::theme::Theme;
+        use crate::ctx::Ctx;
         use crate::editor::Editor;
         use crate::editor::selection::Selection;
         use crate::event::{Effect, Mouse};

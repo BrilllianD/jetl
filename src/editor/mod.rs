@@ -51,9 +51,10 @@ use ratatui::style::Style;
 use unicode_width::UnicodeWidthStr;
 
 use crate::actions::EditorAction;
-use crate::app::{AfterSave, Ctx};
+use crate::app::AfterSave;
 use crate::config::theme::Theme;
 use crate::config::{Autosave, Config, FileIcons};
+use crate::ctx::Ctx;
 use crate::event::{Effect, Level, Mouse};
 use crate::ui::dialog::{Dialog, DialogId};
 use buffer::{BreakpointMark, Buffer, BufferId, CaseChange, LineOrder};

@@ -527,7 +527,7 @@ mod editor_tests {
 
     /// A press with `clicks` clicks, like a double click.
     fn press(ed: &mut Editor, (x, y): (u16, u16), clicks: u8, mods: KeyModifiers) -> Vec<crate::event::Effect> {
-        use crate::app::Ctx;
+        use crate::ctx::Ctx;
         use crate::editor::Mouse;
         use crate::workspace::Workspace;
         let (config, theme, workspace) = (Config::default(), Theme::default(), Workspace::new(PathBuf::from("/tmp")));

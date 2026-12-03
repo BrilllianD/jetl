@@ -12,8 +12,8 @@ use ratatui::style::Style;
 
 use super::Editor;
 use super::buffer::{BpState, BreakpointMark, BreakpointSpec, Buffer};
-use crate::app::Ctx;
 use crate::config::theme::Theme;
+use crate::ctx::Ctx;
 use crate::event::Level;
 
 /// The line a paused debug session is on; 0-based, as the marks.

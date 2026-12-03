@@ -16,7 +16,7 @@ use super::Editor;
 use super::buffer::{Buffer, BufferId, LineEnding};
 use super::selection::{Selection, Selections};
 use super::undo::{Change, TxKind};
-use crate::app::Ctx;
+use crate::ctx::Ctx;
 use crate::event::{Effect, Level};
 use crate::util::format::{Failure, PIPE_MAX_BYTES, PIPE_MAX_RANGES};
 

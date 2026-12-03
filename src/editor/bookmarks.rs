@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use super::Editor;
 use super::buffer::BufferId;
 use super::nav::PendingAt;
-use crate::app::Ctx;
+use crate::ctx::Ctx;
 use crate::event::{Effect, Level};
 use crate::ui::dialog::{Dialog, DialogId, DialogKind};
 

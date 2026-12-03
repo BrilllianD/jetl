@@ -12,8 +12,8 @@ use ratatui::layout::Rect;
 
 use super::{Buffer, Editor};
 use crate::actions::{EditorAction, Motion};
-use crate::app::Ctx;
 use crate::config::theme::Theme;
+use crate::ctx::Ctx;
 use crate::event::{Level, Mouse};
 use crate::git::diff::DiffDoc;
 use crate::git::model::{DiffKey, Section};
