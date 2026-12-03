@@ -81,13 +81,32 @@ impl Incoming {
 impl Response {
     /// What to show for a failed request: the message, else the body's error format, else a fallback.
     pub fn error_text(&self) -> String {
-        self.message
-            .as_deref()
-            .filter(|m| !m.is_empty())
-            .or_else(|| self.body.pointer("/error/format").and_then(Value::as_str))
-            .map(str::to_string)
-            .unwrap_or_else(|| format!("{} failed", self.command))
+        if let Some(m) = self.message.as_deref().filter(|m| !m.is_empty()) {
+            return m.to_string();
+        }
+        match self.body.pointer("/error/format").and_then(Value::as_str) {
+            Some(format) => fill_format(format, self.body.pointer("/error/variables").and_then(Value::as_object)),
+            None => format!("{} failed", self.command),
+        }
     }
+}
+
+/// `format` with each `{key}` replaced by the string `vars[key]`; any other brace text stays as written.
+fn fill_format(format: &str, vars: Option<&Map<String, Value>>) -> String {
+    let mut out = String::with_capacity(format.len());
+    let mut rest = format;
+    while let Some(open) = rest.find('{') {
+        out.push_str(&rest[..open]);
+        rest = &rest[open..];
+        let Some(close) = rest.find('}') else { break };
+        match vars.and_then(|v| v.get(&rest[1..close])).and_then(Value::as_str) {
+            Some(value) => out.push_str(value),
+            None => out.push_str(&rest[..=close]),
+        }
+        rest = &rest[close + 1..];
+    }
+    out.push_str(rest);
+    out
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -672,6 +691,19 @@ mod tests {
         };
         assert_eq!(r.to_json()["message"], json!("not supported"));
         assert_eq!(r.command(), "runInTerminal");
+    }
+
+    #[test]
+    fn error_text_fills_the_format_variables() {
+        let r = Response {
+            request_seq: 1,
+            success: false,
+            command: "evaluate".into(),
+            message: None,
+            body: json!({"error":{"id":1,"format":"Cannot evaluate {expr}: {_why} {missing} {open",
+                "variables":{"expr":"x","_why":"gone","n":1}}}),
+        };
+        assert_eq!(r.error_text(), "Cannot evaluate x: gone {missing} {open");
     }
 
     #[test]

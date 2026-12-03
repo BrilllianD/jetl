@@ -19,12 +19,14 @@ pub(crate) struct ConsoleFeed {
     out: LineSplitter,
     err: LineSplitter,
     other: LineSplitter,
+    /// Whether the partial line in `other` came from an `important` event.
+    other_important: bool,
     matcher: Matcher,
 }
 
 impl ConsoleFeed {
     pub(crate) fn new(matcher: Matcher) -> Self {
-        Self { out: LineSplitter::default(), err: LineSplitter::default(), other: LineSplitter::default(), matcher }
+        Self { out: LineSplitter::default(), err: LineSplitter::default(), other: LineSplitter::default(), other_important: false, matcher }
     }
 
     /// The lines `e` completes. `stderr` lines are errors and `important` ones warnings; a held partial line takes
@@ -34,7 +36,10 @@ impl ConsoleFeed {
         let splitter = match category {
             Some("stderr") => &mut self.err,
             Some("stdout") => &mut self.out,
-            _ => &mut self.other,
+            _ => {
+                self.other_important = category == Some("important");
+                &mut self.other
+            }
         };
         let lines = splitter.push(e.output.as_bytes());
         lines.into_iter().map(|text| style(self.matcher.line(text), category)).collect()
@@ -50,7 +55,7 @@ impl ConsoleFeed {
             lines.push(style(self.matcher.line(t), Some("stderr")));
         }
         if let Some(t) = self.other.finish() {
-            lines.push(self.matcher.line(t));
+            lines.push(style(self.matcher.line(t), self.other_important.then_some("important")));
         }
         lines
     }
@@ -246,6 +251,17 @@ mod tests {
         // The matcher's own verdict outranks `important`'s default.
         let lines = feed().feed(&out(Some("important"), "error: broken\n"));
         assert_eq!(lines[0].severity, Some(Severity::Error));
+    }
+
+    #[test]
+    fn a_partial_important_line_finishes_as_a_warning() {
+        let mut f = feed();
+        assert!(f.feed(&out(Some("important"), "half")).is_empty());
+        let lines = f.finish();
+        assert_eq!(texts(&lines), ["half"]);
+        assert_eq!(lines[0].severity, Some(Severity::Warning));
+        assert!(f.feed(&out(Some("console"), "part")).is_empty());
+        assert_eq!(f.finish()[0].severity, None);
     }
 
     #[test]

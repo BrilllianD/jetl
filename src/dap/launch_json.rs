@@ -153,8 +153,8 @@ pub fn parse(text: &str, env: &dyn Fn(&str) -> Option<String>) -> Imported {
             continue;
         };
         match map_entry(name, obj, env) {
-            Ok((entry, warning)) => {
-                out.warnings.extend(warning);
+            Ok((entry, warnings)) => {
+                out.warnings.extend(warnings);
                 out.entries.push(entry);
             }
             Err(w) => out.warnings.push(w),
@@ -262,13 +262,13 @@ fn task_of(name: &str, command: String, cwd: Option<String>, env: BTreeMap<Strin
 }
 
 /// One configuration: the entry and its warning, or the warning that says it was skipped.
-fn map_entry(name: &str, obj: &Map<String, Value>, env: &dyn Fn(&str) -> Option<String>) -> Result<(Entry, Option<String>), String> {
+fn map_entry(name: &str, obj: &Map<String, Value>, env: &dyn Fn(&str) -> Option<String>) -> Result<(Entry, Vec<String>), String> {
     if let Err(kind) = kind_of(obj) {
         let task = task_of(name, format!("{kind} (not supported)"), None, BTreeMap::new());
         let why = format!(
             "Cannot debug '{name}': launch.json type {kind} is not supported; jetl debugs type cppdbg (MIMode gdb) and type gdb with gdb"
         );
-        return Ok((Entry { task, debug: Err(why) }, None));
+        return Ok((Entry { task, debug: Err(why) }, Vec::new()));
     }
     let request = match obj.get("request").and_then(Value::as_str) {
         Some("launch") => StartRequest::Launch,
@@ -280,9 +280,16 @@ fn map_entry(name: &str, obj: &Map<String, Value>, env: &dyn Fn(&str) -> Option<
         StartRequest::Attach => map_attach(name, obj, env)?,
     };
     let block = DebugBlock { adapter: Some("gdb".into()), request, launch: Value::Object(launch), ..DebugBlock::default() };
-    let warning =
-        obj.contains_key("preLaunchTask").then(|| format!("{PREFIX}: '{name}': preLaunchTask is not run by jetl; build before debugging"));
-    Ok((Entry { task, debug: Ok(block) }, warning))
+    let mut warnings = Vec::new();
+    if obj.contains_key("preLaunchTask") {
+        warnings.push(format!("{PREFIX}: '{name}': preLaunchTask is not run by jetl; build before debugging"));
+    }
+    for key in ["miDebuggerPath", "setupCommands"] {
+        if obj.contains_key(key) {
+            warnings.push(format!("{PREFIX}: '{name}': {key} is not used by jetl"));
+        }
+    }
+    Ok((Entry { task, debug: Ok(block) }, warnings))
 }
 
 fn map_launch(name: &str, obj: &Map<String, Value>, env: &dyn Fn(&str) -> Option<String>) -> Result<(RunTask, Map<String, Value>), String> {
@@ -460,7 +467,16 @@ mod tests {
         },
     ]
 }"#;
-        let e = one(text);
+        let i = read(text);
+        assert_eq!(
+            i.warnings,
+            vec![
+                ".vscode/launch.json: '(gdb) Launch': miDebuggerPath is not used by jetl".to_string(),
+                ".vscode/launch.json: '(gdb) Launch': setupCommands is not used by jetl".to_string(),
+            ]
+        );
+        assert_eq!(i.entries.len(), 1);
+        let e = i.entries.into_iter().next().unwrap();
         assert_eq!(e.task.name, "(gdb) Launch");
         assert_eq!(e.task.origin, Origin::LaunchJson);
         assert_eq!(e.task.cwd.as_deref(), Some("${workspaceFolder}"));
@@ -581,6 +597,22 @@ mod tests {
         let i = read(&cfg(r#""name": "p", "type": "cppdbg", "request": "launch", "preLaunchTask": "build""#));
         assert_eq!(i.entries.len(), 1);
         assert_eq!(i.warnings, vec![".vscode/launch.json: 'p': preLaunchTask is not run by jetl; build before debugging".to_string()]);
+    }
+
+    #[test]
+    fn ignored_cppdbg_keys_warn_in_order() {
+        let i = read(&cfg(
+            r#""name": "p", "type": "cppdbg", "request": "launch", "setupCommands": [], "miDebuggerPath": "/x/gdb", "preLaunchTask": "build""#,
+        ));
+        assert_eq!(i.entries.len(), 1);
+        assert_eq!(
+            i.warnings,
+            vec![
+                ".vscode/launch.json: 'p': preLaunchTask is not run by jetl; build before debugging".to_string(),
+                ".vscode/launch.json: 'p': miDebuggerPath is not used by jetl".to_string(),
+                ".vscode/launch.json: 'p': setupCommands is not used by jetl".to_string(),
+            ]
+        );
     }
 
     #[test]
