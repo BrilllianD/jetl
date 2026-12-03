@@ -132,7 +132,7 @@ Files in a language whose grammar is not compiled in open as plain text.
 ## Usage
 
 ```
-Usage: jetl [PATH[:LINE[:COL]]]
+Usage: jetl [--] [PATH[:LINE[:COL]]]
        jetl --query [--root DIR] REQUEST...
 
 Opens a terminal IDE rooted at PATH (default: current directory). A file
@@ -143,7 +143,7 @@ Options:
   -h, --help         Show this help
   -V, --version      Show the version
       --dump-keymap  Print the default key bindings as Markdown (docs/KEYMAP.md)
-      --doctor       Check the optional tools jetl uses (language servers, debug adapters, formatters, clipboard, grammars, terminal)
+      --doctor [DIR] Check the optional tools jetl uses in DIR (language servers, debug adapters, formatters, clipboard, grammars, terminal); exits 1 when one is missing
       --query REQ... Answer code-reading requests without the TUI: outline, body, defs, refs, grep (docs/AGENT_QUERY.md)
 
 Config: $XDG_CONFIG_HOME/jetl/{config,keymap,theme}.toml (see docs/CONFIG.md)

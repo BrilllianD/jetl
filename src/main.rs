@@ -1,3 +1,4 @@
+use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -20,6 +21,38 @@ fn main() -> Result<()> {
     run_bounded(app_main(), QUIT_GRACE)?
 }
 
+/// Options `app_main` handles itself; skipped when the positional is read.
+const FLAGS: [&str; 6] = ["-h", "--help", "-V", "--version", "--dump-keymap", "--doctor"];
+
+/// Whether one of `names` is given before any `--`.
+fn flag(args: &[String], names: &[&str]) -> bool {
+    args.iter().take_while(|a| *a != "--").any(|a| names.contains(&a.as_str()))
+}
+
+/// The `PATH[:LINE[:COL]]` argument, if any. Options end at `--`; `-` alone is a path;
+/// an option not in `FLAGS` or a second positional is an error.
+fn positional(args: &[String]) -> Result<Option<&str>> {
+    let mut found = None;
+    let mut options = true;
+    for a in args {
+        if options && a == "--" {
+            options = false;
+            continue;
+        }
+        if options && FLAGS.contains(&a.as_str()) {
+            continue;
+        }
+        if options && a.starts_with('-') && a.len() > 1 {
+            anyhow::bail!("unknown option {a} (see jetl --help)");
+        }
+        if found.is_some() {
+            anyhow::bail!("unexpected argument {a} (see jetl --help)");
+        }
+        found = Some(a.as_str());
+    }
+    Ok(found)
+}
+
 async fn app_main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let Some(i) = args.iter().position(|a| a == "--query") {
@@ -33,38 +66,48 @@ async fn app_main() -> Result<()> {
     if let Some(i) = args.iter().position(|a| a == "--mcp") {
         std::process::exit(jetl::ipc::mcp::run(&args[i + 1..]));
     }
-    if args.iter().any(|a| a == "--help" || a == "-h") {
+    if flag(&args, &["--help", "-h"]) {
         println!(
-            "jetl {}\n\nUsage: jetl [PATH[:LINE[:COL]]]\n       jetl --query [--root DIR] REQUEST...\n       jetl --serve [ROOT]\n       jetl --mcp\n\nOpens a terminal IDE rooted at PATH (default: current directory). A file\nopens at LINE and COL, rooted at its git repository (else its directory).\nStarted without PATH outside a git repository, it offers the recent projects.\n\nOptions:\n  -h, --help         Show this help\n  -V, --version      Show the version\n      --dump-keymap  Print the default key bindings as Markdown (docs/KEYMAP.md)\n      --doctor       Check the optional tools jetl uses (language servers, debug adapters, formatters, clipboard, grammars, terminal)\n      --query REQ... Answer code-reading requests without the TUI: outline, body, defs, refs, grep (docs/AGENT_QUERY.md)\n      --serve [ROOT] Answer --query requests for ROOT from a live index over a per-project socket\n      --mcp          Serve the query tool to coding agents over MCP on stdin/stdout\n\nConfig: $XDG_CONFIG_HOME/jetl/{{config,keymap,theme}}.toml (see docs/CONFIG.md)\nLog:    $XDG_STATE_HOME/jetl/jetl.log",
+            "jetl {}\n\nUsage: jetl [--] [PATH[:LINE[:COL]]]\n       jetl --query [--root DIR] REQUEST...\n       jetl --serve [ROOT]\n       jetl --mcp\n\nOpens a terminal IDE rooted at PATH (default: current directory). A file\nopens at LINE and COL, rooted at its git repository (else its directory).\nStarted without PATH outside a git repository, it offers the recent projects.\n\nOptions:\n  -h, --help         Show this help\n  -V, --version      Show the version\n      --dump-keymap  Print the default key bindings as Markdown (docs/KEYMAP.md)\n      --doctor [DIR] Check the optional tools jetl uses in DIR (language servers, debug adapters, formatters, clipboard, grammars, terminal); exits 1 when one is missing\n      --query REQ... Answer code-reading requests without the TUI: outline, body, defs, refs, grep (docs/AGENT_QUERY.md)\n      --serve [ROOT] Answer --query requests for ROOT from a live index over a per-project socket\n      --mcp          Serve the query tool to coding agents over MCP on stdin/stdout\n\nConfig: $XDG_CONFIG_HOME/jetl/{{config,keymap,theme}}.toml (see docs/CONFIG.md)\nLog:    $XDG_STATE_HOME/jetl/jetl.log",
             env!("CARGO_PKG_VERSION")
         );
         return Ok(());
     }
-    if args.iter().any(|a| a == "--dump-keymap") {
+    if flag(&args, &["--dump-keymap"]) {
         print!("{}", config::keymap::default_keymap().markdown());
         return Ok(());
     }
-    if args.iter().any(|a| a == "--doctor") {
+    if flag(&args, &["--doctor"]) {
         let paths = config::Paths::new()?;
         let (cfg, cfg_error) = config::Config::load(&paths);
         if let Some(e) = cfg_error {
             eprintln!("config: {e}");
         }
-        let root = std::env::current_dir()?;
-        print!("{}", jetl::doctor::probe(&cfg, &root, &jetl::doctor::TermCaps::query()).table());
+        let root = match positional(&args)? {
+            Some(p) => resolve_target(p)?.0,
+            None => std::env::current_dir()?,
+        };
+        let report = jetl::doctor::probe(&cfg, &root, &jetl::doctor::TermCaps::query());
+        print!("{}", report.table());
+        if report.missing() > 0 {
+            // `process::exit` skips the buffered stdout.
+            std::io::stdout().flush()?;
+            std::process::exit(1);
+        }
         return Ok(());
     }
-    if args.iter().any(|a| a == "--version" || a == "-V") {
+    if flag(&args, &["--version", "-V"]) {
         println!("jetl {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
-    if let Some(bad) = args.iter().find(|a| a.starts_with('-') && a.len() > 1) {
-        anyhow::bail!("unknown option {bad} (see jetl --help)");
-    }
-    let arg = args.iter().find(|a| !a.starts_with('-')).map(String::as_str);
+    let arg = positional(&args)?;
     let (root, open) = resolve_target(arg.unwrap_or("."))?;
     // Started bare outside a repository: likely not in a project yet.
     let pick_project = arg.is_none() && git2::Repository::discover(&root).is_err();
+    // Stdout only: crossterm reads keys from /dev/tty when stdin is not a terminal.
+    if !std::io::stdout().is_terminal() {
+        anyhow::bail!("stdout is not a terminal (see jetl --help)");
+    }
 
     let paths = config::Paths::new()?;
     let _log_guard = config::init_logging(&paths)?;
@@ -200,6 +243,33 @@ mod tests {
         )
         .unwrap();
         assert!(t.elapsed() < Duration::from_secs(3), "quit waited {:?}", t.elapsed());
+    }
+
+    fn s(a: &[&str]) -> Vec<String> {
+        a.iter().map(|x| x.to_string()).collect()
+    }
+
+    #[test]
+    fn positional_picks_the_path() {
+        assert_eq!(positional(&s(&[])).unwrap(), None);
+        assert_eq!(positional(&s(&["a"])).unwrap(), Some("a"));
+        assert_eq!(positional(&s(&["--", "-x"])).unwrap(), Some("-x"));
+        assert_eq!(positional(&s(&["-"])).unwrap(), Some("-"));
+        assert_eq!(positional(&s(&["--doctor", "d"])).unwrap(), Some("d"));
+    }
+
+    #[test]
+    fn positional_rejects_unknown_options_and_extra_arguments() {
+        let err = |a: &[&str]| positional(&s(a)).unwrap_err().to_string();
+        assert_eq!(err(&["-x"]), "unknown option -x (see jetl --help)");
+        assert_eq!(err(&["a", "b"]), "unexpected argument b (see jetl --help)");
+        assert_eq!(err(&["--", "a", "--"]), "unexpected argument -- (see jetl --help)");
+    }
+
+    #[test]
+    fn flag_stops_at_double_dash() {
+        assert!(flag(&s(&["--help"]), &["-h", "--help"]));
+        assert!(!flag(&s(&["--", "--help"]), &["-h", "--help"]));
     }
 
     fn parse(arg: &str, existing: &[&str]) -> (PathBuf, Option<usize>, Option<usize>) {

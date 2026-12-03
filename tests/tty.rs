@@ -6,9 +6,9 @@ use std::time::Duration;
 
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
 
-/// `tui::init` fails when stdout is `/dev/full`; the terminal must be back in cooked mode afterwards.
+/// Stdout `/dev/full` is no terminal, so jetl stops before raw mode and the terminal stays cooked.
 #[test]
-fn failed_init_restores_the_tty() {
+fn no_terminal_on_stdout_fails_and_leaves_the_tty_cooked() {
     let dir = std::env::temp_dir().join(format!("jetl-tty-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     for d in ["root", "home/config", "home/cache", "home/state"] {
@@ -44,4 +44,38 @@ fn failed_init_restores_the_tty() {
     let text = String::from_utf8_lossy(&out).into_owned();
     let tokens: Vec<&str> = text.split(|c: char| c.is_whitespace() || c == ';').collect();
     assert!(tokens.contains(&"icanon") && tokens.contains(&"echo"), "terminal left raw: {text:?}");
+    assert!(text.contains("stdout is not a terminal"), "no message: {text:?}");
+}
+
+/// `--doctor DIR` probes DIR's root and exits 1 when a tool is missing; a bad DIR fails.
+#[test]
+fn doctor_takes_a_root_and_exits_1_when_a_tool_is_missing() {
+    use std::process::{Command, Stdio};
+    let dir = std::env::temp_dir().join(format!("jetl-doctor-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    for d in ["root", "home/config", "home/cache", "home/state"] {
+        std::fs::create_dir_all(dir.join(d)).unwrap();
+    }
+    let run = |target: &std::path::Path| {
+        Command::new(env!("CARGO_BIN_EXE_jetl"))
+            .arg("--doctor")
+            .arg(target)
+            .env("PATH", "")
+            .env("XDG_CONFIG_HOME", dir.join("home/config"))
+            .env("XDG_CACHE_HOME", dir.join("home/cache"))
+            .env("XDG_STATE_HOME", dir.join("home/state"))
+            .env("JETL_NO_DAEMON", "1")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    };
+    let ok = run(&dir.join("root"));
+    let stdout = String::from_utf8_lossy(&ok.stdout).into_owned();
+    assert_eq!(ok.status.code(), Some(1), "{stdout}");
+    assert!(stdout.contains(" missing."), "{stdout}");
+    let bad = run(&dir.join("nope"));
+    let stderr = String::from_utf8_lossy(&bad.stderr).into_owned();
+    assert!(!bad.status.success(), "{stderr}");
+    assert!(stderr.contains("cannot open"), "{stderr}");
+    let _ = std::fs::remove_dir_all(&dir);
 }
