@@ -10,6 +10,8 @@
 //! it. The answer counts only for its seq and the buffer version it was
 //! sent at, and lands in `Buffer::lightbulb`, which the view draws while
 //! the buffer is still at that version with the caret on that line.
+//! A diagnostic on the line while the server is not ready (no capabilities
+//! yet) forgets the key, so the next tick settles again and asks then.
 
 use std::time::{Duration, Instant};
 
@@ -82,6 +84,10 @@ impl App {
                 && b.lightbulb.take().is_some()
             {
                 self.dirty_frame = true;
+            }
+            // A diagnostic but no capabilities: the server is not ready, ask again once it is.
+            if !diags.is_empty() && self.lsp_caps(id).is_none() {
+                self.lsp.lightbulb.tick.forget();
             }
             return;
         }
@@ -221,6 +227,23 @@ mod tests {
         // The same key asks once.
         app.lightbulb_tick(t0 + LIGHTBULB_DELAY * 4);
         assert!(bulb_requests(&mut app, &mut server).await.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_server_not_ready_yet_is_asked_once_it_is() {
+        let (mut app, mut server, dir) = setup("lightbulb-not-ready", json!(true)).await;
+        let client = app.lsp.clients.get_mut("rust-analyzer").unwrap();
+        let ready = std::mem::replace(&mut client.state, crate::lsp::client::State::Starting);
+        let t0 = Instant::now();
+        app.lightbulb_tick(t0);
+        app.lightbulb_tick(t0 + LIGHTBULB_DELAY);
+        assert!(app.lsp.lightbulb.req.is_none());
+        assert!(!app.lsp.lightbulb.tick.is_done(), "the key is forgotten, so it settles again");
+        app.lsp.clients.get_mut("rust-analyzer").unwrap().state = ready;
+        app.lightbulb_tick(t0 + 2 * LIGHTBULB_DELAY);
+        app.lightbulb_tick(t0 + 3 * LIGHTBULB_DELAY);
+        server.recv("textDocument/codeAction").await;
         let _ = std::fs::remove_dir_all(&dir);
     }
 

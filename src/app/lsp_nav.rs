@@ -1002,11 +1002,7 @@ impl App {
         };
         let (tx, generation) = (self.bus_tx.clone(), self.workspace.generation);
         tokio::task::spawn_blocking(move || {
-            let text = match rope {
-                Some(r) => Ok(r.to_string()),
-                None => std::fs::read_to_string(&target.path).map_err(|e| format!("Cannot read {shown}: {e}")),
-            };
-            let (code, lang) = match text {
+            let (code, lang) = match quick_definition_text(&target.path, rope, &shown) {
                 Ok(text) => {
                     let def = def.or_else(|| syntax::detect_text(&target.path, &text));
                     (Ok(definition_snippet(&text, def, line)), def.map(|d| d.name))
@@ -1178,10 +1174,26 @@ pub(super) fn definition_lines(heading: &str, code: &str, def: Option<&'static L
     lines
 }
 
+/// Largest file on disk the quick definition reads (an open buffer is used as is).
+const QUICK_DEFINITION_MAX_READ: u64 = 16 << 20;
+
+/// The blocking body of the quick definition read: the open buffer's text, else
+/// the file on disk when it is at most `QUICK_DEFINITION_MAX_READ`.
+fn quick_definition_text(path: &Path, rope: Option<ropey::Rope>, shown: &str) -> Result<String, String> {
+    if let Some(r) = rope {
+        return Ok(r.to_string());
+    }
+    if std::fs::metadata(path).is_ok_and(|m| m.len() > QUICK_DEFINITION_MAX_READ) {
+        return Err(format!("Cannot show {shown}: over 16 MiB"));
+    }
+    std::fs::read_to_string(path).map_err(|e| format!("Cannot read {shown}: {e}"))
+}
+
 /// The lines of `text` from `line` to the end of the definition named there
-/// (its tags symbol's last line), else 15 lines; at most 200.
+/// (its tags symbol's last line), else 15 lines; at most 200. A text over
+/// `MAX_FILE_BYTES` is not parsed, so it gets the 15 lines.
 fn definition_snippet(text: &str, def: Option<&'static LanguageDef>, line: usize) -> String {
-    let symbols = match def {
+    let symbols = match def.filter(|_| text.len() as u64 <= crate::symbols::index::MAX_FILE_BYTES) {
         Some(def) => crate::symbols::extract_text(def, &mut tree_sitter::Parser::new(), text),
         None => Vec::new(),
     };
@@ -2332,6 +2344,24 @@ mod tests {
         assert_eq!(definition_snippet(&long, rust, 0).lines().count(), 200);
         assert_eq!(definition_snippet("a\nb\nc\nd\ne\n", None, 99), "");
         assert_eq!(definition_snippet(text, rust, 2), "    1;\n}\nfn b() {}");
+    }
+
+    #[test]
+    fn definition_snippet_skips_the_parse_of_a_big_file() {
+        let mut text = format!("fn big() {{\n{}}}\n", "    x;\n".repeat(30));
+        text.push_str("//");
+        text.push_str(&"c".repeat(300 << 10));
+        text.push('\n');
+        assert_eq!(definition_snippet(&text, syntax::language_for_name("rust"), 0).lines().count(), 15);
+    }
+
+    #[test]
+    fn quick_definition_refuses_a_huge_file() {
+        let path = std::env::temp_dir().join(format!("jetl-quickdef-huge-{}", std::process::id()));
+        std::fs::File::create(&path).unwrap().set_len(17 << 20).unwrap();
+        let got = quick_definition_text(&path, None, "huge.rs");
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(got, Err("Cannot show huge.rs: over 16 MiB".to_string()));
     }
 
     // ---- exact rename from the SCIP index ----

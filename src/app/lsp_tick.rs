@@ -104,6 +104,7 @@ impl<K: PartialEq> Debounce<K> {
     /// Forget the key: the next tick starts the debounce over.
     pub(super) fn forget(&mut self) {
         self.key = None;
+        self.done = false;
     }
 }
 
