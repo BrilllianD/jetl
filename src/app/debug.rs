@@ -54,9 +54,9 @@ use crate::util::proc::kill_group;
 use crate::util::text::quote_word;
 use crate::workspace::SavedFilter;
 
-/// The adapter of a `client-addr` transport: listens on a private unix socket, starts `adapter.command` with `${socket}`
-/// filled in, and returns a `Conn` at once. `on_fail` gets the toast text when nobody connects within `wait` or the accept
-/// fails. A failure before the return leaves no directory and no process.
+/// The adapter of a `client-addr` transport: listens on a private unix socket, starts `adapter.command` with
+/// `${socket}` filled in, and returns a `Conn` at once. `on_fail` gets the toast text when nobody connects within
+/// `wait` or the accept fails. A failure before the return leaves no directory and no process.
 fn connect_client_addr(
     adapter: &AdapterConfig,
     root: &Path,
