@@ -427,6 +427,17 @@ and a root switch resets it. A long run that reports in batches calls
 its busy id before the generation check, so the spinner never sticks, and, when
 it failed for a previous root, still reports.
 
+A shown tool window starts its work when it is drawn. Some windows start
+their work from the render path, so "shown" means "drawn": the Terminal starts
+its shell in `App::render_terminal` (`app/terminal.rs`) on a frame whose text
+area is not empty and whose session is idle; the Tasks window's arm of
+`ui::render_tool_window` calls `App::sync_tasks` and the TODO window's calls
+`App::sync_todo`. A window that is open but not drawn (a zero-sized area, a
+covered slot) starts nothing. Until yman 619 moves these starts to an on-shown
+hook, a new window that does the same keeps the start idempotent (a repeat
+draw does not restart it) and non-blocking (spawn, never wait), and follows the
+generation and seq rules above.
+
 
 The daemon (`jetl --serve`) has no `AppMsg` and no generations. Every index run is
 synchronous inside the `LiveSource` lock, so there is no stale result to drop. Gate runs (`gates`) also happen inside the `Ask`'s busy guard but outside the `LiveSource` lock, one at a time.
@@ -443,7 +454,8 @@ config edit until the daemon exits (idle, signal, or a new build).
 
 - All buffer mutation goes through `Buffer::apply(changes, selections,
   kind)` (or `apply_then`), which records undo with the carets before and
-  after. `rope` is a public field for reading only. Reloading from disk is
+  after. The text is read through `Buffer::rope()` and `Buffer::version()`;
+  both fields are private. Reloading from disk is
   an `apply` too, so it can be undone. An edit made at every caret goes
   through `Buffer::edit_carets` (see Carets).
 - Rendering and mouse mapping in the editor share one `layout_line()` walk
@@ -521,6 +533,17 @@ config edit until the daemon exits (idle, signal, or a new build).
 - `impl App` blocks may live outside `app/` when they belong to a feature
   (`workspace.rs`, `worktree/flow.rs`). Methods only the app uses are
   `pub(super)`.
+- A new service (the state and background work of one feature) lives in its
+  feature module as one struct, not in `app/`. The struct owns its state, its
+  generation copy and seqs and its bus sender, starts work through methods, and
+  has a `set_root(root, generation)` for a root switch. `App` holds it as one
+  field, and the `impl App` glue in `app/<feature>.rs` stays thin: routing
+  messages, effects, toasts. The shape is `GitService` (`git/mod.rs`) and
+  `YmanService` (`yman/mod.rs`, which applies its results in its own `on_msg`);
+  `history::Handle` (`history/mod.rs`) owns its worker and bus sender the same
+  way. `LspService` (`app/lsp.rs`), `DebugState` (`app/debug.rs`), `RunState`
+  (`app/run.rs`) and `FormatState` (`app/format.rs`) still live in `app/`: they
+  are to move out (yman 621) and are not a pattern to copy.
 - Saves are synchronous and atomic (`write_atomic`: temp file beside the
   target, fsync, rename, permissions kept; a symlink is resolved first and
   stays a link). An explicit save of a file changed on disk asks
@@ -762,6 +785,11 @@ fails until it matches).
 **A raw-key path that runs actions** without `App::perform` must report them
 to the macro recorder, as the find bar does (`Editor::find_action`).
 
+**A new service.** Write one struct in the feature module, as the Conventions
+bullet on services says. `App` gets one field and `App::new` constructs it. Its
+bus messages are routed from `App::handle_msg`, and a root switch calls its
+`set_root(root, generation)`.
+
 **A new tool window.** In `ui/focus.rs` add a `ToolWindowId` at the end
 (sessions store it; also to `ALL`, `panel`, `default_side`, `title`, `number`) and
 a `PanelId` (`tool_window`, `context`). Add the panel to `App` and construct it in `App::new`; render it
@@ -772,7 +800,9 @@ keymap and a `tool_window.<name>` registry entry
 key; `number` is then `None`). `PanelId::Debug` and `ToolWindowId::Debug` are the Debug window (Alt+F5, last in `ALL`); with it focused or the editor focused, the `debug.suspended` context is searched before the panel's, so F7, F8, F9 and Shift+F8 step in both. A window with inner tabs also adds an arm to
 `App::cycle_tool_window_tab`, binds `alt-right` / `alt-left` to
 `tool_window.next_tab` / `tool_window.prev_tab` in its table, and adds the
-table to those actions' arm in `Action::contexts`.
+table to those actions' arm in `Action::contexts`. Work the window needs
+starts on its first draw, under the rule in "Background work and stale
+results".
 
 **A new dialog.** Add a `DialogId` variant (carry a `BufferId` or path,
 never a tab index), open it with `Effect::Dialog(Dialog::confirm|input|choice
