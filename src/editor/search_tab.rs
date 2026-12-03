@@ -543,7 +543,7 @@ mod tests {
         let mut t = SearchTab::new(spec("foo"), PathBuf::from("/r"));
         t.begin(PathBuf::from("/r"), false, false);
         let seq = t.seq;
-        assert!(t.on_batch(Batch { seq, hits: sample(), files_searched: 3, done: true, capped: false }));
+        assert!(t.on_batch(Batch { seq, hits: sample(), files_searched: 3, done: true, capped: false, pattern_error: None }));
         t
     }
 
@@ -569,7 +569,7 @@ mod tests {
         t.begin(PathBuf::from("/r"), false, false);
         let first = t.seq;
         t.begin(PathBuf::from("/r"), false, false);
-        assert!(!t.on_batch(Batch { seq: first, hits: sample(), files_searched: 3, done: true, capped: false }));
+        assert!(!t.on_batch(Batch { seq: first, hits: sample(), files_searched: 3, done: true, capped: false, pattern_error: None }));
         assert!(t.shown.is_empty() && t.pending.is_empty());
         assert!(matches!(t.state, RunState::Searching));
     }
@@ -582,7 +582,7 @@ mod tests {
         assert!(t.text().ends_with("     2: foo(foo);\n"), "old rows stay");
         let seq = t.seq;
         let before = t.text().to_string();
-        let batch = |hits, files_searched, done| Batch { seq, hits, files_searched, done, capped: false };
+        let batch = |hits, files_searched, done| Batch { seq, hits, files_searched, done, capped: false, pattern_error: None };
         assert!(!t.on_batch(batch(vec![hit("/r/z.txt", 0, 0, "foo")], 1, false)));
         assert_eq!(t.text(), before, "pending hits are not shown yet");
         assert!(t.on_batch(batch(Vec::new(), 5, true)));
@@ -590,7 +590,7 @@ mod tests {
         // A run with no hits at all empties the rows.
         t.begin(PathBuf::from("/r"), false, false);
         let seq = t.seq;
-        assert!(t.on_batch(Batch { seq, hits: Vec::new(), files_searched: 5, done: true, capped: false }));
+        assert!(t.on_batch(Batch { seq, hits: Vec::new(), files_searched: 5, done: true, capped: false, pattern_error: None }));
         assert!(t.shown.is_empty());
         assert_eq!(t.text(), "Find in Files: foo\nNo matches (5 files searched); F5 searches again\n\n");
     }
@@ -727,7 +727,7 @@ mod tests {
         with_root_cx(&root.0, |cx| ed.handle_action(&EditorAction::CloseTab, cx));
         assert!(ed.index_of_id(id).is_none());
         assert_ne!(search.cancel.load(Ordering::Relaxed), search.seq, "closing stops the walk");
-        let batch = Batch { seq: search.seq, hits: Vec::new(), files_searched: 0, done: true, capped: false };
+        let batch = Batch { seq: search.seq, hits: Vec::new(), files_searched: 0, done: true, capped: false, pattern_error: None };
         assert!(!ed.search_tab_batch(id, batch));
     }
 

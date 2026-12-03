@@ -55,6 +55,9 @@ pub struct Batch {
     pub done: bool,
     /// Stopped at `MAX_HITS`.
     pub capped: bool,
+    /// Set on the final batch of a structural search when the pattern did not build
+    /// for some file's language: why, for the status line.
+    pub pattern_error: Option<String>,
 }
 
 /// What a search looks for. `Structural` holds an ast-grep pattern source and
@@ -150,12 +153,23 @@ impl Search {
                 break;
             }
             if pending.len() >= BATCH_HITS || (!pending.is_empty() && last_send.elapsed() >= BATCH_EVERY) {
-                send(Batch { seq: self.seq, hits: std::mem::take(&mut pending), files_searched: files, done: false, capped: false });
+                send(Batch {
+                    seq: self.seq,
+                    hits: std::mem::take(&mut pending),
+                    files_searched: files,
+                    done: false,
+                    capped: false,
+                    pattern_error: None,
+                });
                 last_send = Instant::now();
             }
         }
         if !cancelled() {
-            send(Batch { seq: self.seq, hits: pending, files_searched: files, done: true, capped });
+            #[cfg(feature = "structural")]
+            let pattern_error = patterns.error().map(str::to_string);
+            #[cfg(not(feature = "structural"))]
+            let pattern_error = None;
+            send(Batch { seq: self.seq, hits: pending, files_searched: files, done: true, capped, pattern_error });
         }
     }
 }

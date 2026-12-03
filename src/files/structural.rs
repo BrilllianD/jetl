@@ -84,22 +84,32 @@ fn expando(name: &str) -> char {
 pub struct Patterns {
     src: String,
     by_lang: HashMap<&'static str, Option<Pattern>>,
+    /// Why the pattern failed to build, for the first language it failed in.
+    error: Option<String>,
 }
 
 impl Patterns {
     pub fn new(src: &str) -> Self {
-        Self { src: src.to_string(), by_lang: HashMap::new() }
+        Self { src: src.to_string(), by_lang: HashMap::new(), error: None }
+    }
+
+    /// The first pattern build failure, `does not parse as <language>: <reason>`.
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
     }
 
     fn get(&mut self, def: &'static LanguageDef) -> Option<(Lang, &Pattern)> {
         let lang = Lang { def, expando: expando(def.name) };
-        let src = &self.src;
+        let (src, first) = (&self.src, &mut self.error);
         let entry = self.by_lang.entry(def.name).or_insert_with(|| {
-            let p = Pattern::try_new(src, lang).ok().filter(|p| !p.has_error());
-            if p.is_none() {
-                tracing::debug!("structural pattern does not parse as {}", def.name);
-            }
-            p
+            let reason = match Pattern::try_new(src, lang) {
+                Ok(p) if !p.has_error() => return Some(p),
+                Ok(_) => "syntax error".to_string(),
+                Err(e) => crate::files::find::pattern_error(&e.to_string()),
+            };
+            tracing::debug!("structural pattern does not parse as {}", def.name);
+            first.get_or_insert_with(|| format!("does not parse as {}: {reason}", def.name));
+            None
         });
         entry.as_ref().map(|p| (lang, p))
     }
@@ -178,6 +188,18 @@ mod tests {
         assert!(find("a.rs", "fn f() {}\n", "fn (", 100).is_empty());
         assert!(find("notes.txt", "x.unwrap()\n", "$A.unwrap()", 100).is_empty());
         assert!(search_file(Path::new("a.rs"), b"x.unwrap()\0", &mut Patterns::new("$A.unwrap()"), 100).is_empty());
+    }
+
+    #[cfg(feature = "lang-rust")]
+    #[test]
+    fn bad_pattern_error_is_kept() {
+        let mut ps = Patterns::new("fn (");
+        search_file(Path::new("a.rs"), b"fn f() {}\n", &mut ps, 10);
+        let e = ps.error().expect("error recorded");
+        assert!(e.starts_with("does not parse as ") && e.contains("rust"), "{e}");
+        let mut ok = Patterns::new("$A.unwrap()");
+        search_file(Path::new("a.rs"), b"x.unwrap()\n", &mut ok, 10);
+        assert_eq!(ok.error(), None);
     }
 
     #[cfg(feature = "lang-rust")]

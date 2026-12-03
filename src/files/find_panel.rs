@@ -94,6 +94,8 @@ pub struct FindPanel {
     searching: bool,
     capped: bool,
     files_searched: usize,
+    /// Why the structural pattern built for no file, from the final batch.
+    pattern_error: Option<String>,
     error: Option<String>,
     root: PathBuf,
     btns: Vec<(Btn, Rect)>,
@@ -130,6 +132,7 @@ impl FindPanel {
             searching: false,
             capped: false,
             files_searched: 0,
+            pattern_error: None,
             error: None,
             root: PathBuf::new(),
             btns: Vec::new(),
@@ -201,7 +204,7 @@ impl FindPanel {
         self.searching = false;
         let files = preview.stamps.len();
         self.preview = Some(preview);
-        self.on_batch(Batch { seq: self.seq, hits, files_searched: files, done: true, capped: false });
+        self.on_batch(Batch { seq: self.seq, hits, files_searched: files, done: true, capped: false, pattern_error: None });
     }
 
     /// The rename under review, if any.
@@ -277,6 +280,7 @@ impl FindPanel {
         self.searching = true;
         self.capped = false;
         self.files_searched = 0;
+        self.pattern_error = None;
         let search = Search {
             root: self.root.clone(),
             show_hidden: cx.config.files.show_hidden,
@@ -295,6 +299,9 @@ impl FindPanel {
             return;
         }
         self.files_searched = batch.files_searched;
+        if batch.pattern_error.is_some() {
+            self.pattern_error = batch.pattern_error;
+        }
         self.searching = !batch.done;
         self.capped |= batch.capped;
         for mut hit in batch.hits {
@@ -649,7 +656,9 @@ impl FindPanel {
         if self.searching {
             (format!("Searching… {found} ({} files)", self.files_searched), None)
         } else if n == 0 {
-            let msg = if self.structural {
+            let msg = if let (true, Some(e)) = (self.structural, &self.pattern_error) {
+                format!("No matches ({} files searched; the pattern {e})", self.files_searched)
+            } else if self.structural {
                 format!("No matches ({} files searched; the pattern must parse as code in each file's language)", self.files_searched)
             } else {
                 format!("No matches ({} files searched)", self.files_searched)
@@ -834,6 +843,7 @@ mod tests {
             files_searched: 2,
             done: true,
             capped: false,
+            pattern_error: None,
         });
         p
     }
@@ -926,6 +936,7 @@ mod tests {
             files_searched: 2,
             done: true,
             capped: false,
+            pattern_error: None,
         };
         let b = batch(&p);
         p.on_batch(b);
@@ -1252,6 +1263,7 @@ mod tests {
             files_searched: 1,
             done: true,
             capped: false,
+            pattern_error: None,
         });
         let mut term = Terminal::new(TestBackend::new(60, 10)).unwrap();
         term.draw(|f| p.render(f, f.area(), true, &theme)).unwrap();
@@ -1283,7 +1295,7 @@ mod tests {
             p.query.set_text("old");
             p.preview = Some(preview_of(1));
             p.show_replace = true;
-            p.on_batch(Batch { seq: p.current_seq(), hits: rows(1).1, files_searched: 2, done: true, capped: false });
+            p.on_batch(Batch { seq: p.current_seq(), hits: rows(1).1, files_searched: 2, done: true, capped: false, pattern_error: None });
             p.list.select(1);
             p.toggle_exclude();
             let lines = drawn(&mut p, w, 10);
@@ -1308,6 +1320,7 @@ mod tests {
             files_searched: 1,
             done: true,
             capped: false,
+            pattern_error: None,
         });
         let lines = drawn(&mut p, 60, 10);
         assert!(lines[2].contains("2 matches in 1 file"), "{:?}", lines[2]);
@@ -1315,6 +1328,21 @@ mod tests {
         assert_eq!(p.list_rect.y, 3);
         assert_eq!(p.list.hit(p.list_rect, 5, 2), None);
         assert_eq!(p.list.hit(p.list_rect, 5, 3), Some(0));
+    }
+
+    #[test]
+    fn no_match_status_names_the_pattern_error() {
+        let mut p = FindPanel::new();
+        p.structural = true;
+        p.query.set_text("fn (");
+        let seq = p.current_seq();
+        let batch = |pattern_error| Batch { seq, hits: vec![], files_searched: 3, done: true, capped: false, pattern_error };
+        let b = batch(None);
+        p.on_batch(b);
+        assert_eq!(p.status().0, "No matches (3 files searched; the pattern must parse as code in each file's language)");
+        let b = batch(Some("does not parse as rust: x".into()));
+        p.on_batch(b);
+        assert_eq!(p.status(), ("No matches (3 files searched; the pattern does not parse as rust: x)".into(), Some(Level::Warn)));
     }
 
     #[test]
@@ -1333,6 +1361,7 @@ mod tests {
                 files_searched: 1,
                 done: true,
                 capped: false,
+                pattern_error: None,
             });
             let lines = drawn(&mut p, 60, h);
             let at: Vec<usize> = (0..lines.len()).filter(|&y| lines[y].contains("matches in")).collect();
@@ -1373,7 +1402,7 @@ mod tests {
         let mut p = FindPanel::new();
         p.query.set_text("old");
         p.preview = Some(preview_of(0));
-        p.on_batch(Batch { seq: p.current_seq(), hits, files_searched: 1, done: true, capped: false });
+        p.on_batch(Batch { seq: p.current_seq(), hits, files_searched: 1, done: true, capped: false, pattern_error: None });
         p
     }
 

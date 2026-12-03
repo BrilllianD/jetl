@@ -3261,7 +3261,7 @@ pub(crate) mod tests {
             rename: None,
         };
         let seq = app.editor.search_tab_search(id).unwrap().seq;
-        let batch = |seq| Batch { seq, hits: vec![hit.clone()], files_searched: 1, done: true, capped: false };
+        let batch = |seq| Batch { seq, hits: vec![hit.clone()], files_searched: 1, done: true, capped: false, pattern_error: None };
         app.handle_msg(AppMsg::SearchTab { generation: g, tab: id, batch: batch(0) });
         assert_eq!(app.editor.active_buffer().unwrap().text(), text, "an older run's batch");
         app.handle_msg(AppMsg::SearchTab { generation: g + 1, tab: id, batch: batch(seq) });

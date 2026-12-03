@@ -241,7 +241,7 @@ mod tests {
     use crate::files::find::search_text;
 
     fn batch(seq: u64, hits: Vec<Hit>, done: bool) -> Batch {
-        Batch { seq, hits, files_searched: 1, done, capped: false }
+        Batch { seq, hits, files_searched: 1, done, capped: false, pattern_error: None }
     }
 
     #[test]
@@ -260,7 +260,7 @@ mod tests {
         assert_eq!(p.title(), " TODO (0) ");
         p.on_batch(batch(p.seq, search_text(Path::new("/r/a.txt"), b"TODO\n", &re, 10), false));
         assert_eq!(p.title(), " TODO (1) ");
-        p.on_batch(Batch { seq: p.seq, hits: Vec::new(), files_searched: 1, done: true, capped: true });
+        p.on_batch(Batch { seq: p.seq, hits: Vec::new(), files_searched: 1, done: true, capped: true, pattern_error: None });
         assert_eq!(p.title(), " TODO (1+) ");
         assert!(!p.scanning());
         p.search(Path::new("/r"), false, false);
