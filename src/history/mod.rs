@@ -1040,7 +1040,14 @@ mod tests {
             Entry { v: 1, path: "/a".into(), at: 1, blob: String::new(), len: 0, lines: 0, kind: Kind::Label, detail: None, since: None };
         h.remove_label("v1".into(), vec![(PathBuf::from("/a"), label)]);
         h.recent(Path::new("/"));
-        h.flush(Duration::from_millis(10));
+        // `capture`, `rename`, `remove_label` and `recent` have no observable effect without a worker; they are called to prove they do not panic.
+        assert!(h.flush(Duration::from_millis(10)));
+        assert!(!h.settings().enabled);
+        assert_eq!(h.dir(), Path::new(""));
+        h.set_settings(LocalHistoryConfig::default());
+        assert!(!h.enabled());
+        assert!(h.before_delete(Path::new("/")).is_none());
+        assert!(!h.put_label_dir(PathBuf::from("/"), Vec::new(), "v1".into(), PathBuf::from("/")));
     }
 
     /// The next `Labelled` / `LabelRemoved` answer, after a flush.

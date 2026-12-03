@@ -1080,6 +1080,10 @@ pub fn prune(dir: &Path, now_ms: u64, keep_ms: u64, max_bytes: u64) -> io::Resul
     if let Some(rd) = rd {
         for e in rd {
             let file = e?.path();
+            if stale_index_temp(&file) {
+                let _ = std::fs::remove_file(&file);
+                continue;
+            }
             if file.extension().is_none_or(|x| x != "jsonl") {
                 continue;
             }
@@ -1245,11 +1249,21 @@ fn rewrite_index(file: &Path, entries: &[Entry], foreign: &[(u64, String)]) -> i
     write_index(file, &text)
 }
 
+/// A `write_index` temp (`<stem>.tmp.<pid>`) older than [`BLOB_GRACE`]:
+/// the writer is gone.
+fn stale_index_temp(path: &Path) -> bool {
+    let pid = path.extension().and_then(|x| x.to_str()).is_some_and(|x| !x.is_empty() && x.bytes().all(|b| b.is_ascii_digit()));
+    pid && path.file_stem().and_then(|s| Path::new(s).extension()).is_some_and(|x| x == "tmp")
+        && path.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|a| a > BLOB_GRACE)
+}
+
 /// Replace index file `file` by `text` through a temp file and a rename.
 /// Only under `prune.lock`: the temp name is the pid's.
 fn write_index(file: &Path, text: &str) -> io::Result<()> {
     let tmp = file.with_extension(format!("tmp.{}", std::process::id()));
-    std::fs::write(&tmp, text)?;
+    std::fs::write(&tmp, text).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })?;
     std::fs::rename(&tmp, file).inspect_err(|_| {
         let _ = std::fs::remove_file(&tmp);
     })
@@ -1452,6 +1466,23 @@ mod tests {
         let none = temp("grace-none");
         assert_eq!(prune(&none, 1, 0, 0).unwrap(), PruneStats::default());
         assert!(!none.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn prune_removes_old_index_temps() {
+        let dir = temp("index-temps");
+        rec(&dir, "/p/a.txt", "a", crate::history::now_ms());
+        let (old, young) = (index_dir(&dir).join("x.tmp.4242"), index_dir(&dir).join("y.tmp.4343"));
+        std::fs::write(&old, "x").unwrap();
+        std::fs::write(&young, "y").unwrap();
+        let aged = SystemTime::now() - BLOB_GRACE - Duration::from_secs(60);
+        std::fs::File::options().write(true).open(&old).unwrap().set_modified(aged).unwrap();
+        let s = prune(&dir, crate::history::now_ms(), 1_000_000, MB).unwrap();
+        assert_eq!(s.entries, 0, "the entry is inside keep_ms");
+        assert!(!old.exists());
+        assert!(young.exists());
+        assert!(std::fs::read_dir(index_dir(&dir)).unwrap().flatten().any(|e| e.path().extension().is_some_and(|x| x == "jsonl")));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
