@@ -7948,14 +7948,7 @@ pub(crate) mod tests {
         let req = fake.recv("scopes").await;
         fake.respond(&req, gdb_scopes());
         pump_until(app, |a| a.debug_panel.var_count() == 3).await;
-        let mut refs = Vec::new();
-        for _ in 0..2 {
-            let req = fake.recv("variables").await;
-            let reference = req["arguments"]["variablesReference"].as_i64().unwrap();
-            refs.push(reference);
-            fake.respond(&req, gdb_children(reference));
-        }
-        refs.sort();
+        let refs = answer_scopes(fake, gdb_children).await;
         assert_eq!(refs, [1, 2], "Registers (3) stays closed");
         pump_until(app, |a| a.debug_panel.var_count() == 7).await;
     }
@@ -8811,24 +8804,29 @@ pub(crate) mod tests {
         let req = fake.recv("scopes").await;
         fake.respond(&req, new_scopes());
         pump_until(app, |a| a.debug_panel.var_count() == 3).await;
-        let mut refs = Vec::new();
-        for _ in 0..2 {
-            let req = fake.recv("variables").await;
-            let reference = req["arguments"]["variablesReference"].as_i64().unwrap();
-            refs.push(reference);
-            fake.respond(&req, new_children(reference));
-        }
-        refs.sort();
+        let refs = answer_scopes(fake, new_children).await;
         assert_eq!(refs, [11, 12], "never the first stop's 1 and 2");
         pump_until(app, |a| a.debug_panel.var_count() == 7).await;
     }
 
-    /// The next `variables` request is answered from `new_children`; its reference.
-    async fn answer_next(fake: &mut FakeAdapter) -> i64 {
+    /// The next `variables` request is answered from `children`; its reference.
+    async fn answer_with(fake: &mut FakeAdapter, children: impl Fn(i64) -> Value) -> i64 {
         let req = fake.recv("variables").await;
         let reference = req["arguments"]["variablesReference"].as_i64().unwrap();
-        fake.respond(&req, new_children(reference));
+        fake.respond(&req, children(reference));
         reference
+    }
+
+    /// The next two `variables` requests are answered from `children`; their references, sorted.
+    async fn answer_scopes(fake: &mut FakeAdapter, children: impl Fn(i64) -> Value) -> Vec<i64> {
+        let mut refs = vec![answer_with(fake, &children).await, answer_with(fake, &children).await];
+        refs.sort();
+        refs
+    }
+
+    /// The next `variables` request is answered from `new_children`; its reference.
+    async fn answer_next(fake: &mut FakeAdapter) -> i64 {
+        answer_with(fake, new_children).await
     }
 
     /// The commands of the requests the client sends within a moment.
@@ -9096,18 +9094,14 @@ pub(crate) mod tests {
         let req = fake.recv("scopes").await;
         fake.respond(&req, new_scopes());
         pump_until(&mut app, |a| a.debug_panel.var_count() == 3).await;
-        for _ in 0..2 {
-            let req = fake.recv("variables").await;
-            let reference = req["arguments"]["variablesReference"].as_i64().unwrap();
-            let body = match reference {
-                12 => json!({"variables": [
-                    {"name": "p", "value": "", "type": "struct inner", "variablesReference": 15, "namedVariables": 2},
-                    {"name": "p #2", "value": "", "type": "struct point", "variablesReference": 18, "namedVariables": 2},
-                    {"name": "arr", "value": "", "type": "int [3]", "variablesReference": 16, "indexedVariables": 3}]}),
-                r => new_children(r),
-            };
-            fake.respond(&req, body);
-        }
+        answer_scopes(&mut fake, |r| match r {
+            12 => json!({"variables": [
+                {"name": "p", "value": "", "type": "struct inner", "variablesReference": 15, "namedVariables": 2},
+                {"name": "p #2", "value": "", "type": "struct point", "variablesReference": 18, "namedVariables": 2},
+                {"name": "arr", "value": "", "type": "int [3]", "variablesReference": 16, "indexedVariables": 3}]}),
+            r => new_children(r),
+        })
+        .await;
         pump_until(&mut app, |a| a.debug_panel.var_count() == 8).await;
         let rows = var_rows(&mut app);
         assert!(rows[4].starts_with("  ▸ p  ") && rows[5].starts_with("  ▸ p #2"), "both closed: {rows:?}");
@@ -9337,11 +9331,7 @@ pub(crate) mod tests {
         }
         fake.respond(&scopes, new_scopes());
         pump_until(app, |a| a.debug_panel.var_count() == 3 + watches).await;
-        for _ in 0..2 {
-            let req = fake.recv("variables").await;
-            let reference = req["arguments"]["variablesReference"].as_i64().unwrap();
-            fake.respond(&req, new_children(reference));
-        }
+        answer_scopes(fake, new_children).await;
         pump_until(app, |a| a.debug_panel.var_count() == 7 + watches).await;
         evaluates
     }
@@ -11513,14 +11503,7 @@ pub(crate) mod tests {
         let req = fake.recv("scopes").await;
         fake.respond(&req, gdb_scopes());
         pump_until(app, |a| a.debug_panel.var_count() >= 3).await;
-        let mut refs = Vec::new();
-        for _ in 0..2 {
-            let req = fake.recv("variables").await;
-            let reference = req["arguments"]["variablesReference"].as_i64().unwrap();
-            refs.push(reference);
-            fake.respond(&req, children(reference));
-        }
-        refs.sort();
+        let refs = answer_scopes(fake, children).await;
         assert_eq!(refs, [1, 2], "Registers (3) is not read");
         pump_until(app, |a| a.debug_panel.auto_loaded() == 3).await;
     }
@@ -11534,14 +11517,7 @@ pub(crate) mod tests {
         assert_eq!(req["arguments"], json!({"frameId": 0}), "asked with the window hidden");
         fake.respond(&req, gdb_scopes());
         pump_until(&mut app, |a| a.debug_panel.var_count() >= 3).await;
-        let mut refs = Vec::new();
-        for _ in 0..2 {
-            let req = fake.recv("variables").await;
-            let reference = req["arguments"]["variablesReference"].as_i64().unwrap();
-            refs.push(reference);
-            fake.respond(&req, inline_children(reference));
-        }
-        refs.sort();
+        let refs = answer_scopes(&mut fake, inline_children).await;
         assert_eq!(refs, [1, 2]);
         pump_until(&mut app, |a| a.debug_panel.auto_loaded() == 3).await;
         assert_eq!(values(&app, i), pairs(&[(0, "a = 1, b = 2"), (1, "sum = 3, a = 1, b = 2"), (2, "sum = 3")]));
@@ -11613,11 +11589,7 @@ pub(crate) mod tests {
         let req = fake.recv("scopes").await;
         fake.respond(&req, gdb_scopes());
         pump_until(&mut app, |a| a.debug_panel.var_count() >= 3).await;
-        for _ in 0..2 {
-            let req = fake.recv("variables").await;
-            let reference = req["arguments"]["variablesReference"].as_i64().unwrap();
-            fake.respond(&req, shadowed(reference));
-        }
+        answer_scopes(&mut fake, shadowed).await;
         pump_until(&mut app, |a| a.debug_panel.auto_loaded() == 4).await;
         assert_eq!(values(&app, i), pairs(&[(0, "a = 1, b = 2"), (1, "a = 1, b = 2"), (2, "sum = 7")]));
         let _ = std::fs::remove_dir_all(&dir);
@@ -11678,11 +11650,7 @@ pub(crate) mod tests {
         let req = fake.recv("scopes").await;
         fake.respond(&req, gdb_scopes());
         pump_until(app, |a| a.debug_panel.var_count() >= 3).await;
-        for _ in 0..2 {
-            let req = fake.recv("variables").await;
-            let reference = req["arguments"]["variablesReference"].as_i64().unwrap();
-            fake.respond(&req, cpp_children(reference));
-        }
+        answer_scopes(fake, cpp_children).await;
         pump_until(app, |a| a.debug_panel.auto_loaded() == 4).await;
     }
 
@@ -11773,11 +11741,7 @@ pub(crate) mod tests {
         fake.respond(&reqs[1], json!({"result": "4", "variablesReference": 0}));
         fake.respond(&scopes, gdb_scopes());
         pump_until(&mut app, |a| a.debug_panel.var_count() >= 3).await;
-        for _ in 0..2 {
-            let req = fake.recv("variables").await;
-            let reference = req["arguments"]["variablesReference"].as_i64().unwrap();
-            fake.respond(&req, cpp_children(reference));
-        }
+        answer_scopes(&mut fake, cpp_children).await;
         pump_until(&mut app, |a| a.debug_panel.auto_loaded() == 4).await;
         let this = fake.recv("evaluate").await;
         assert_eq!(this["arguments"], json!({"expression": "*this", "frameId": 0, "context": "hover"}));
