@@ -11,7 +11,7 @@ directory, `$XDG_CONFIG_HOME/jetl/` (usually `~/.config/jetl/`):
 | `snippets/` | Your live templates (see [Live templates](#live-templates-snippets)) |
 | `templates/` | Your file templates (see [File templates](#file-templates)) |
 
-jetl watches the three files while it runs and applies a change when a file is
+jetl watches `config.toml`, `keymap.toml`, the theme's files and the `snippets/` folder while it runs and applies a change when a file is
 saved (after a 150 ms pause, like the project watcher; see
 [Reloading](#reloading)). If the watch cannot start (for example the
 system's inotify limit is reached), a warning says so once and changes apply

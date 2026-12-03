@@ -542,11 +542,13 @@ config edit until the daemon exits (idle, signal, or a new build).
   `handle_mouse(&Mouse, Rect, &mut Ctx) -> bool` and `render(&mut Frame,
   Rect, focused, &Theme)`, but not every panel has it: the `Rect` of
   `handle_mouse` is missing in the Todo, Run, Local History, Debug, Problems,
-  Event Log and Hierarchy windows, and the Terminal's takes only the `&Mouse`
-  (its `render` adds `tab_row` and `truecolor`, and it has no `handle_action`).
+  Event Log, Hierarchy and Tasks windows, and the Terminal window's panel
+  (`TerminalTabs`, `terminal/tabs.rs`) keeps the `Ctx` but its `render` adds
+  `truecolor`, and it has no `handle_action`.
   A panel takes what the app owns as an extra argument: Run's `render` the
   selected configuration name; Debug's three the `Option<Phase>`; Problems'
-  `handle_action` and `handle_mouse` the `DiagnosticStore` and the active path;
+  `handle_action` and `handle_mouse` the `DiagnosticStore` and the active path,
+  and its `render` those two with the project root and a hint text;
   Event Log's three the notifications; Hierarchy's `handle_mouse` and `render`
   the tree (it has no `handle_action`); Tasks' three the `&YmanService`, and its
   `handle_action` returns nothing. The Project tree (no `Ctx`), Find, Local
@@ -565,8 +567,8 @@ config edit until the daemon exits (idle, signal, or a new build).
   field, and the `impl App` glue in `app/<feature>.rs` stays thin: routing
   messages, effects, toasts. The shape is `GitService` (`git/mod.rs`) and
   `YmanService` (`yman/mod.rs`, which applies its results in its own `on_msg`);
-  `history::Handle` (`history/mod.rs`) owns its worker and bus sender the same
-  way. `LspService` (`app/lsp.rs`), `DebugState` (`app/debug.rs`), `RunState`
+  `history::Handle` (`history/mod.rs`) holds the job sender, the settings and the directory (the bus sender
+  belongs to its worker thread), the same way. `LspService` (`app/lsp.rs`), `DebugState` (`app/debug.rs`), `RunState`
   (`app/run.rs`) and `FormatState` (`app/format.rs`) still live in `app/`: they
   are to move out (yman 621) and are not a pattern to copy.
 - Saves are synchronous and atomic (`write_atomic`: temp file beside the

@@ -67,7 +67,7 @@ Effort: S = hours to a day, M = 1-3 days, L = about a week, XL = multiple weeks.
 | Auto-close brackets/quotes, skip-over on closing char, delete pair on Backspace | S | Done. Pure `Buffer` transaction, config `editor.auto_close` |
 | Language-aware indent on Enter (after `{`, `:`, `(`; dedent on `}`) | M | Done. tree-sitter node kinds per `LanguageDef`; copy-indent stays as fallback |
 | Tab / Shift+Tab indent and dedent a multi-line selection | S | Done. |
-| Move line/selection up/down, join lines, toggle case, delete word forward | S | One transaction each; Sort Lines, Reverse Lines, To Upper/Lower Case (Edit menu, unbound) done |
+| Move line/selection up/down, join lines, toggle case, delete word forward | S | Done. One transaction each; Sort Lines, Reverse Lines, To Upper/Lower Case (Edit menu, unbound) done |
 | Expand/shrink selection by syntax node (Ctrl+Alt+W / Ctrl+Alt+Shift+W) | S | Done. tree-sitter node ancestors; Ctrl+W is close tab here |
 | Highlight other occurrences of the word under the caret | S | Done. Reuse `search.rs` matcher on the visible range only |
 | Indent guides | S-M | Done: │ at indent stops in leading whitespace (editor/view.rs render callback), continued through blank lines (min of the neighbours' indent, 100-line scan), theme style indent_guide, editor.indent_guides (Live) |
@@ -89,7 +89,7 @@ Effort: S = hours to a day, M = 1-3 days, L = about a week, XL = multiple weeks.
 
 | Feature | Effort | Notes |
 |---|---|---|
-| Grammars: C#, YAML, HTML, CSS, SCSS, XML, then Go, C, C++, Java, PHP, Lua, Dockerfile, Vue | S each | One `LanguageDef` + `lang-*` feature each; Vue uses the HTML grammar with injections (`<script>`, `<style>`, `lang` attribute) |
+| Grammars: C#, YAML, HTML, CSS, SCSS, XML, then Go, C, C++, Java, PHP, Lua, Dockerfile, Vue | S each | Done: one `LanguageDef` + `lang-*` feature each (all on by default, Cargo.toml); Vue uses the HTML grammar with injections (`<script>`, `<style>`, `lang` attribute) |
 | Injections (Markdown code blocks, `<script>`/`<style>` in Vue/HTML) | M | Done: `editor/syntax.rs` injections, a second parser over included ranges; folds and brackets from the inner tree; only edited blocks re-parse |
 | Shebang / modeline detection | S | Done: `detect_text()` falls back to the shebang, then a vim or emacs modeline |
 
@@ -141,10 +141,10 @@ All of section E shipped in Phase 9 except split editor panes, which shipped in 
 | Test runner tree | M | Done: tests matcher for libtest, pytest -v, flat TAP (vitest) and jest --verbose, Tests view with counts, failed tests expanded and linked, Rerun Failed per runner, Ctrl+Shift+F10 runs the test at the caret (Rust, Python, JS/TS) |
 | Format on save via external formatter | S-M | Done (Phase 9). `[format]` config per language |
 | Split editor panes | L | Done (Phase 11): tab groups with independent views over shared buffers |
-| Zen / maximize editor | S | Done (Phase 9) |
+| Zen / maximize editor | S | Done (Phase 9). |
 | Event Log tool window | S | Done (Phase 9). Keeps the last 200 entries of `App.notifications` |
-| Tab reorder, pin, limit | S | Done (Phase 9) |
-| Keyboard resize of tool windows | S | Done (Phase 9) |
+| Tab reorder, pin, limit | S | Done (Phase 9). |
+| Keyboard resize of tool windows | S | Done (Phase 9). |
 | Wayland clipboard paste fallback | S | Done (Phase 9). `wl-paste` / `xclip` / `xsel` |
 
 ### F. Language intelligence (LSP)

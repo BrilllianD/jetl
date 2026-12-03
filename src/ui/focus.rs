@@ -23,7 +23,9 @@ pub enum PanelId {
     Debug,
 }
 
-/// Stored in sessions and saved layouts by variant name: never rename one (an older file loses it); the order does not matter.
+/// Stored in sessions and saved layouts by variant name: never rename one; the order does not matter. A session skips
+/// a name it does not know field by field, but a saved layout reads `left`, `bottom`, `right`, `left2`, `bottom2`,
+/// `right2` and `sides` without that filter, so one unknown name makes the whole named layout unreadable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ToolWindowId {
     Project,
@@ -42,8 +44,9 @@ pub enum ToolWindowId {
     Debug,
 }
 
-/// Stored in sessions and saved layouts by variant name: never rename one (an older file loses the pair that names it;
-/// `known_sides` skips it); the order does not matter.
+/// Stored in sessions and saved layouts by variant name: never rename one; the order does not matter. A session
+/// drops a `sides` pair that names an unknown value (`known_sides`), but a saved layout's `sides` has no such filter,
+/// so the whole named layout becomes unreadable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Side {
     Left,
