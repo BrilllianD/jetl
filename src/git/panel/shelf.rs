@@ -8,8 +8,8 @@ use ratatui::layout::{Position, Rect};
 use ratatui::style::Style;
 
 use super::{Area, Btn, GitPanel, put};
-use crate::app::Ctx;
 use crate::config::theme::Theme;
+use crate::ctx::Ctx;
 use crate::event::{Effect, Level, Mouse};
 use crate::git::GitRequest;
 use crate::git::shelf::ShelfEntry;

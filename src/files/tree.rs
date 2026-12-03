@@ -9,9 +9,9 @@ use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 
 use crate::actions::{Action, TreeAction};
-use crate::app::Ctx;
 use crate::config::FileIcons;
 use crate::config::theme::Theme;
+use crate::ctx::Ctx;
 use crate::event::{Effect, Level, Mouse};
 use crate::git::model::FileStatus;
 use crate::ui::dialog::{Dialog, DialogId};

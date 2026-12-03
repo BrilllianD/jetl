@@ -12,8 +12,8 @@ use unicode_width::UnicodeWidthStr;
 use super::file_tree::{FileTree, TreeNode};
 use super::{Area, Btn, GitPanel, GitTab, put, render_diff, render_diff_header};
 use crate::actions::{Action, GitAction};
-use crate::app::Ctx;
 use crate::config::theme::Theme;
+use crate::ctx::Ctx;
 use crate::event::{Effect, Level, Mouse};
 use crate::git::GitRequest;
 use crate::git::graph::LogGraph;
@@ -1133,9 +1133,9 @@ mod tests {
 
     use super::{author_fits, branches_at, checkout_candidates, ref_labels, refs_cap, row_refs_cap};
     use crate::actions::{Action, GitAction};
-    use crate::app::Ctx;
     use crate::config::Config;
     use crate::config::theme::Theme;
+    use crate::ctx::Ctx;
     use crate::event::{Effect, Level};
     use crate::git::GitRequest;
     use crate::git::model::{

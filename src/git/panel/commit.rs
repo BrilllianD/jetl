@@ -8,8 +8,8 @@ use ratatui::layout::{Position, Rect};
 use ratatui::style::{Modifier, Style};
 
 use super::{Area, Btn, GitPanel, GitTab, ListRow, put, render_diff, render_diff_header};
-use crate::app::Ctx;
 use crate::config::theme::Theme;
+use crate::ctx::Ctx;
 use crate::event::{Effect, Level, Mouse};
 use crate::git::model::{ChangeEntry, DiffKey, FileStatus, Section, StatusSnapshot};
 use crate::git::{GitOp, GitRequest};

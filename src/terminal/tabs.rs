@@ -11,8 +11,8 @@ use unicode_width::UnicodeWidthStr;
 
 use super::panel::TerminalPanel;
 use crate::actions::{Action, AppAction};
-use crate::app::Ctx;
 use crate::config::theme::Theme;
+use crate::ctx::Ctx;
 use crate::event::{Effect, Mouse};
 
 pub struct TerminalTab {

@@ -37,7 +37,7 @@ macro_rules! ctx {
     };
 }
 
-pub use crate::ctx::Ctx;
+use crate::ctx::Ctx;
 pub use debug::Prepared;
 pub use lsp::LspStatus;
 pub use lsp_nav::{FallbackUsages, UsagesFor};

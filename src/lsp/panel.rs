@@ -16,9 +16,9 @@ use ratatui::style::Style;
 
 use super::diagnostics::{Counts, Diagnostic, DiagnosticStore, Related, display_pos};
 use crate::actions::{Action, ProblemsAction};
-use crate::app::Ctx;
 use crate::config::FileIcons;
 use crate::config::theme::Theme;
+use crate::ctx::Ctx;
 use crate::event::{Effect, Level, Mouse};
 use crate::ui::menu::{ContextMenu, MenuItem};
 use crate::ui::tool_window_block;

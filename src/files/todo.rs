@@ -15,9 +15,9 @@ use regex::Regex;
 use unicode_width::UnicodeWidthStr;
 
 use crate::actions::TodoAction;
-use crate::app::Ctx;
 use crate::config::FileIcons;
 use crate::config::theme::Theme;
+use crate::ctx::Ctx;
 use crate::event::{AppMsg, Effect, Mouse};
 use crate::files::find::{Batch, Hit, Query, Search};
 use crate::ui::tool_window_block;

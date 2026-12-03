@@ -28,9 +28,9 @@ use super::model::{
     StatusSnapshot,
 };
 use crate::actions::{Action, GitAction};
-use crate::app::Ctx;
 use crate::config::FileIcons;
 use crate::config::theme::Theme;
+use crate::ctx::Ctx;
 use crate::event::{Effect, Level, Mouse};
 use crate::ui::focus::PanelId;
 use crate::ui::menu::MenuItem;

@@ -7,8 +7,8 @@ use ratatui::layout::{Position, Rect};
 use ratatui::style::Style;
 
 use super::{Area, Btn, GitPanel, put, render_diff, render_diff_header};
-use crate::app::Ctx;
 use crate::config::theme::Theme;
+use crate::ctx::Ctx;
 use crate::event::{Effect, Level, Mouse};
 use crate::git::GitRequest;
 use crate::git::model::{CommitDetails, DiffKey, StashEntry};
@@ -282,9 +282,9 @@ impl GitPanel {
 mod tests {
     use std::path::PathBuf;
 
-    use crate::app::Ctx;
     use crate::config::Config;
     use crate::config::theme::Theme;
+    use crate::ctx::Ctx;
     use crate::event::Effect;
     use crate::git::GitRequest;
     use crate::git::model::{CommitDetails, CommitFile, StashEntry};

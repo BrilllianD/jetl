@@ -23,9 +23,9 @@ use regex::Regex;
 use unicode_width::UnicodeWidthStr;
 
 use crate::actions::FindAction;
-use crate::app::Ctx;
 use crate::config::FileIcons;
 use crate::config::theme::Theme;
+use crate::ctx::Ctx;
 use crate::editor::search::{build_pattern, preserve_case, preserve_case_applies};
 use crate::event::{AppMsg, Effect, Level, Mouse};
 use crate::files::find::{Batch, Hit, MAX_HITS, Query, Search, SearchSpec};

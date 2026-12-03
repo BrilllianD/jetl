@@ -14,8 +14,8 @@ use ratatui::style::{Color, Modifier, Style};
 use unicode_width::UnicodeWidthChar;
 
 use super::put;
-use crate::app::Ctx;
 use crate::config::theme::Theme;
+use crate::ctx::Ctx;
 use crate::event::Effect;
 use crate::git::GitRequest;
 use crate::git::diff::{DiffDoc, DiffRow, RowKind, strip_eol};

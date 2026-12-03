@@ -11,8 +11,8 @@ use ratatui::style::{Modifier, Style};
 use unicode_width::UnicodeWidthStr;
 
 use crate::actions::WorktreeAction;
-use crate::app::Ctx;
 use crate::config::theme::Theme;
+use crate::ctx::Ctx;
 use crate::event::{Effect, Level, Mouse};
 use crate::git::GitRequest;
 use crate::ui::dialog::{Dialog, DialogId};

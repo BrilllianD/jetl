@@ -10,8 +10,8 @@ use ratatui::style::Style;
 use unicode_width::UnicodeWidthStr;
 
 use crate::actions::{Action, HierarchyAction};
-use crate::app::Ctx;
 use crate::config::theme::Theme;
+use crate::ctx::Ctx;
 use crate::event::{Effect, Mouse};
 use crate::lsp::hierarchy::{HierarchyTree, Node};
 use crate::ui::tool_window_block;

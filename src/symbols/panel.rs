@@ -14,8 +14,8 @@ use unicode_width::UnicodeWidthStr;
 
 use super::{Symbol, extract};
 use crate::actions::StructureAction;
-use crate::app::Ctx;
 use crate::config::theme::Theme;
+use crate::ctx::Ctx;
 use crate::editor::buffer::{Buffer, BufferId};
 use crate::event::{Effect, Mouse};
 use crate::ui::tool_window_block;

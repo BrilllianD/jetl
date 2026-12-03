@@ -13,8 +13,9 @@ use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 
 use crate::actions::{Action, EventLogAction};
-use crate::app::{Ctx, Notification};
+use crate::app::Notification;
 use crate::config::theme::Theme;
+use crate::ctx::Ctx;
 use crate::event::{Effect, Level, Mouse};
 use crate::ui::dialog::Dialog;
 use crate::ui::menu::{ContextMenu, MenuItem};
