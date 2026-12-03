@@ -157,6 +157,69 @@ pub fn python_test_at(tree: &Tree, rope: &Rope, byte: usize) -> Option<Found> {
     Some(Found { names, leaf: false })
 }
 
+/// The value of a JS/TS string literal body: `\'` gives `'`, `\n` a newline, `\x41`, `\u0041`
+/// and `\u{41}` their char. An invalid escape keeps its text as typed.
+fn js_unescape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut it = s.chars().peekable();
+    while let Some(c) = it.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        let Some(e) = it.next() else {
+            out.push('\\');
+            break;
+        };
+        match e {
+            'n' => out.push('\n'),
+            't' => out.push('\t'),
+            'r' => out.push('\r'),
+            'b' => out.push('\u{8}'),
+            'f' => out.push('\u{c}'),
+            'v' => out.push('\u{b}'),
+            '0' if !it.peek().is_some_and(char::is_ascii_digit) => out.push('\0'),
+            'x' | 'u' => {
+                let rest: String = it.clone().collect();
+                let (digits, used) = if e == 'u' && rest.starts_with('{') {
+                    match rest.find('}') {
+                        Some(end) => (&rest[1..end], end + 1),
+                        None => ("", 0),
+                    }
+                } else {
+                    let n = if e == 'x' { 2 } else { 4 };
+                    match rest.get(..n) {
+                        Some(d) => (d, n),
+                        None => ("", 0),
+                    }
+                };
+                let ch = (!digits.is_empty() && digits.chars().all(|d| d.is_ascii_hexdigit()))
+                    .then(|| u32::from_str_radix(digits, 16).ok().and_then(char::from_u32))
+                    .flatten();
+                match ch {
+                    Some(ch) => {
+                        out.push(ch);
+                        // `used` counts bytes of ASCII, so it equals the chars to skip.
+                        for _ in 0..used {
+                            it.next();
+                        }
+                    }
+                    None => {
+                        out.push('\\');
+                        out.push(e);
+                    }
+                }
+            }
+            '\r' => {
+                it.next_if_eq(&'\n');
+            }
+            '\n' | '\u{2028}' | '\u{2029}' => {}
+            other => out.push(other),
+        }
+    }
+    out
+}
+
 /// `it('x', ..)`, `test.only(`x`, ..)`, `describe('x', ..)`: (is a test, the title).
 fn js_call(n: Node, rope: &Rope) -> Option<(bool, String)> {
     if n.kind() != "call_expression" {
@@ -194,7 +257,7 @@ fn js_call(n: Node, rope: &Rope) -> Option<(bool, String)> {
     }
     let raw = text(first, rope);
     let inner = raw.get(1..raw.len().saturating_sub(1)).unwrap_or("");
-    Some((leaf, inner.to_string()))
+    Some((leaf, js_unescape(inner)))
 }
 
 pub fn js_test_at(tree: &Tree, rope: &Rope, byte: usize) -> Option<Found> {
@@ -457,11 +520,19 @@ mod tests {
         assert_eq!(f("const a", 0), Some(found(&["math"], false)), "{lang}");
         assert_eq!(f("`nested", 0), Some(found(&["math", "nested"], false)), "{lang}");
         assert_eq!(js_test_at(&tree, &rope, 0).map(|f| f.names), Some(vec!["math".to_string()]));
+        let (tree, rope) = parse(lang, "it('it\\'s', () => { z() })\n");
+        let src = rope.to_string();
+        assert_eq!(js_test_at(&tree, &rope, src.find("z()").unwrap()), Some(found(&["it's"], true)), "{lang}: escaped quote");
         let (tree, rope) = parse(lang, "it(`a ${b}`, () => { x() })\nit(name, () => { y() })\nfoo('z', () => { w() })\n");
         for needle in ["x()", "y()", "w()"] {
             let src = rope.to_string();
             assert_eq!(js_test_at(&tree, &rope, src.find(needle).unwrap()), None, "{lang}: {needle}");
         }
+    }
+
+    #[test]
+    fn js_titles_unescape() {
+        assert_eq!(js_unescape(r#"it\'s \"q\" a\\b \n \x41 B \u{43} \z"#), "it's \"q\" a\\b \n A B C z");
     }
 
     #[cfg(feature = "lang-js")]

@@ -372,8 +372,8 @@ impl TestRun {
         let parts: Vec<&str> = name.split(" > ").collect();
         let (suite, group, leaf, id) = match parts.as_slice() {
             [only] => ("tests".to_string(), String::new(), only.to_string(), only.to_string()),
-            [file, mid @ .., leaf] => (file.to_string(), mid.join(" > "), leaf.to_string(), parts[1..].join(" > ")),
-            [] => unreachable!("split yields one part"),
+            [file, mid @ .., leaf] if tap_file(file) => (file.to_string(), mid.join(" > "), leaf.to_string(), parts[1..].join(" > ")),
+            _ => ("tests".to_string(), String::new(), name.clone(), name.clone()),
         };
         let case = TestCase { suite, group, name: leaf, id, status, format: Format::Tap, output: Vec::new() };
         self.upsert(case, Some(status))
@@ -383,6 +383,17 @@ impl TestRun {
 /// The header pytest prints over a failure: classes and test joined by dots.
 fn pytest_header(c: &TestCase) -> String {
     if c.group.is_empty() { c.name.clone() } else { format!("{}.{}", c.group.replace("::", "."), c.name) }
+}
+
+/// Whether the first ` > ` part of a flat TAP name looks like a file: no whitespace, and a `/` or a
+/// letter-led alphanumeric extension (`a.test.ts`, `src/a`; not `compare a`, `v1.2`, `math`).
+fn tap_file(s: &str) -> bool {
+    if s.is_empty() || s.contains(char::is_whitespace) {
+        return false;
+    }
+    s.contains('/')
+        || s.rsplit_once('.')
+            .is_some_and(|(_, ext)| ext.starts_with(|c: char| c.is_ascii_alphabetic()) && ext.chars().all(|c| c.is_ascii_alphanumeric()))
 }
 
 /// A TAP result's text after the number: the unescaped name and the directive after the first unescaped ` # `.
@@ -820,6 +831,20 @@ mod tests {
         ]);
         assert_eq!(run.cases()[0].name, "has # hash");
         assert_eq!(run.cases()[1].status, TestStatus::Ignored);
+    }
+
+    #[test]
+    fn tap_name_with_gt_but_no_file_is_one_case() {
+        let mut run = TestRun::default();
+        run.feed(&[RunLine::plain("ok 1 - compare a > b")]);
+        assert_eq!(run.cases().len(), 1);
+        let c = &run.cases()[0];
+        assert_eq!((c.suite.as_str(), c.group.as_str(), c.name.as_str(), c.id.as_str()), ("tests", "", "compare a > b", "compare a > b"));
+        for (line, suite, name) in [("ok 1 - a.test.ts > x", "a.test.ts", "x"), ("ok 1 - src/a > x", "src/a", "x")] {
+            let mut run = TestRun::default();
+            run.feed(&[RunLine::plain(line)]);
+            assert_eq!((run.cases()[0].suite.as_str(), run.cases()[0].name.as_str()), (suite, name), "{line}");
+        }
     }
 
     #[test]
