@@ -1,7 +1,7 @@
 //! The main menu bar (`app.main_menu`, F10): building it from
 //! `ui::menu_bar::MAIN_MENU`, its keys and mouse, running the chosen row.
 
-use crossterm::event::{KeyEvent, MouseEvent};
+use crossterm::event::KeyEvent;
 
 use super::App;
 use crate::actions::{Action, AppAction};
@@ -66,10 +66,7 @@ impl App {
         self.finish_main_menu(res);
     }
 
-    pub(super) fn main_menu_mouse(&mut self, m: &MouseEvent, mouse: &Mouse) {
-        if matches!(m.kind, crossterm::event::MouseEventKind::Up(_)) {
-            self.drag = None;
-        }
+    pub(super) fn main_menu_mouse(&mut self, mouse: &Mouse) {
         let res = self.menu_bar.as_mut().and_then(|b| b.handle_mouse(mouse));
         self.finish_main_menu(res);
     }

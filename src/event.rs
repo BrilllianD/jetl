@@ -424,9 +424,11 @@ pub enum AppMsg {
         lang: Option<&'static str>,
     },
     /// The caret history's rows with their line text, the ones in files that
-    /// are not open read from disk (`App::show_recent_locations`).
+    /// are not open read from disk (`App::show_recent_locations`). Only the
+    /// newest request's reply applies.
     RecentLocations {
         generation: u64,
+        seq: u64,
         items: Vec<crate::lsp::locations::LocationItem>,
     },
     /// A workspace edit's disk steps (files that were not open edited,

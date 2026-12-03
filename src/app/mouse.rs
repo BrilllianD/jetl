@@ -119,10 +119,19 @@ impl App {
                 _ => {}
             }
         }
+        // A release ends a drag under any overlay (one may have opened mid-drag).
+        if matches!(m.kind, MouseEventKind::Up(_))
+            && (self.palette.is_some()
+                || self.switcher.is_some()
+                || self.dialog.is_some()
+                || self.settings.is_some()
+                || self.run_configs.is_some()
+                || self.menu_bar.is_some()
+                || self.menu.is_some())
+        {
+            self.drag = None;
+        }
         if self.palette.is_some() && self.dialog.is_none() && self.menu.is_none() && self.menu_bar.is_none() {
-            if matches!(m.kind, MouseEventKind::Up(_)) {
-                self.drag = None;
-            }
             if let Some(res) = self.palette.as_mut().and_then(|p| p.handle_mouse(&mouse)) {
                 self.finish_palette(res);
             }
@@ -130,18 +139,10 @@ impl App {
             return;
         }
         if self.switcher.is_some() && self.dialog.is_none() && self.menu.is_none() && self.menu_bar.is_none() {
-            if matches!(m.kind, MouseEventKind::Up(_)) {
-                self.drag = None;
-            }
             self.switcher_mouse(&mouse);
             return;
         }
         if let Some(d) = &mut self.dialog {
-            // A dialog that opened mid-drag (e.g. from a background result)
-            // receives the release; end the drag too.
-            if matches!(m.kind, MouseEventKind::Up(_)) {
-                self.drag = None;
-            }
             if let Some(res) = d.handle_mouse(&mouse) {
                 let d = self.dialog.take().unwrap();
                 self.finish_dialog(d.id, res);
@@ -149,27 +150,18 @@ impl App {
             return;
         }
         if self.settings.is_some() {
-            if matches!(m.kind, MouseEventKind::Up(_)) {
-                self.drag = None;
-            }
             self.settings_mouse(&mouse);
             return;
         }
         if self.run_configs.is_some() {
-            if matches!(m.kind, MouseEventKind::Up(_)) {
-                self.drag = None;
-            }
             self.run_configs_mouse(&mouse);
             return;
         }
         if self.menu_bar.is_some() {
-            self.main_menu_mouse(&m, &mouse);
+            self.main_menu_mouse(&mouse);
             return;
         }
         if let Some(menu) = &mut self.menu {
-            if matches!(m.kind, MouseEventKind::Up(_)) {
-                self.drag = None;
-            }
             match menu.handle_mouse(&mouse) {
                 Some(crate::ui::menu::MenuResult::Run(a)) => {
                     self.menu = None;

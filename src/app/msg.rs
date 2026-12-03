@@ -141,7 +141,7 @@ impl App {
             AppMsg::QuickDefinition { generation, tag, heading, code, lang } => {
                 self.quick_definition_loaded(generation, tag, heading, code, lang)
             }
-            AppMsg::RecentLocations { generation, items } => self.recent_locations_loaded(generation, items),
+            AppMsg::RecentLocations { generation, seq, items } => self.recent_locations_loaded(generation, seq, items),
             AppMsg::EditsApplied { generation, origin, done, errors, ops, failed, open, then }
                 if generation == self.workspace.generation =>
             {

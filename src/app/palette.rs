@@ -12,6 +12,7 @@ use crate::event::{AppMsg, Effect, Level};
 use crate::git::GitRequest;
 use crate::lsp::locations::LocationItem;
 use crate::ui::palette::{Accept, ActionEntry, FilterBus, Palette, PaletteResult, Source};
+use crate::util::seq::is_newest;
 
 impl App {
     /// Open (or switch) the palette. Candidates come from the caches (file
@@ -368,6 +369,7 @@ impl App {
     /// open buffers' lines now, closed files read off the main thread
     /// (`AppMsg::RecentLocations`).
     pub(super) fn show_recent_locations(&mut self) {
+        let seq = self.recent_locations_seq.next();
         let mut slots = Vec::new();
         for p in self.editor.recent_positions() {
             let found = self.editor.index_of_id(p.id).or_else(|| p.path.as_deref().and_then(|path| self.editor.index_of(path)));
@@ -387,13 +389,13 @@ impl App {
         }
         let (tx, generation) = (self.bus_tx.clone(), self.workspace.generation);
         tokio::task::spawn_blocking(move || {
-            let _ = tx.send(AppMsg::RecentLocations { generation, items: recent_items(slots) });
+            let _ = tx.send(AppMsg::RecentLocations { generation, seq, items: recent_items(slots) });
         });
     }
 
     /// `AppMsg::RecentLocations`: shown unless the root changed meanwhile.
-    pub(super) fn recent_locations_loaded(&mut self, generation: u64, items: Vec<LocationItem>) {
-        if generation != self.workspace.generation {
+    pub(super) fn recent_locations_loaded(&mut self, generation: u64, seq: u64, items: Vec<LocationItem>) {
+        if generation != self.workspace.generation || !is_newest(seq, self.recent_locations_seq.current()) {
             return tracing::debug!("dropping stale recent locations");
         }
         self.finish_recent(items);
@@ -576,6 +578,24 @@ mod tests {
         }
         app.perform(Action::App(AppAction::RecentLocations));
         assert!(app.palette.is_none());
+        assert!(app.notifications.iter().any(|n| n.text.contains("No recent locations")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn an_older_recent_locations_reply_is_dropped() {
+        let (mut app, dir) = test_app("palette-recent-stale");
+        while app.editor.active_buffer().is_some() {
+            app.editor.force_close(0);
+        }
+        app.notifications.clear();
+        app.recent_locations_seq.next();
+        app.recent_locations_seq.next();
+        let generation = app.workspace.generation;
+        app.handle_msg(AppMsg::RecentLocations { generation, seq: 1, items: Vec::new() });
+        assert!(app.palette.is_none());
+        assert!(!app.notifications.iter().any(|n| n.text.contains("No recent locations")));
+        app.handle_msg(AppMsg::RecentLocations { generation, seq: 2, items: Vec::new() });
         assert!(app.notifications.iter().any(|n| n.text.contains("No recent locations")));
         let _ = std::fs::remove_dir_all(&dir);
     }

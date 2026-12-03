@@ -177,6 +177,8 @@ pub struct App {
     palette_seq: std::sync::Arc<std::sync::atomic::AtomicU64>,
     /// Seqs of compares (`compare_ticket`).
     compare_seq: crate::util::seq::SeqSource,
+    /// Seqs of Recent Locations requests (`show_recent_locations`).
+    recent_locations_seq: crate::util::seq::SeqSource,
     /// The latest compare seq per diff key, only while in flight.
     compare_latest: Vec<(crate::git::model::DiffKey, u64)>,
     /// Context menu overlay (right click, Shift+F10); takes input like a
@@ -425,6 +427,7 @@ impl App {
             switcher: None,
             palette_seq: Default::default(),
             compare_seq: Default::default(),
+            recent_locations_seq: Default::default(),
             compare_latest: Vec::new(),
             menu: None,
             menu_bar: None,
@@ -6408,6 +6411,28 @@ mod strip_tests {
 
     fn draw(app: &mut super::App) -> ratatui::buffer::Buffer {
         draw_at(app, 100, 24)
+    }
+
+    #[tokio::test]
+    async fn drag_ends_on_release_under_every_overlay() {
+        use crate::actions::PaletteKind;
+        let (mut app, dir) = test_app("drag-ends-overlay");
+        type Open = fn(&mut super::App);
+        let open: [(&str, Open); 3] = [
+            ("palette", |a| a.open_palette(PaletteKind::Actions)),
+            ("dialog", |a| a.dialog = Some(crate::ui::dialog::Dialog::info("t", "x"))),
+            ("menu bar", |a| a.toggle_main_menu()),
+        ];
+        for (name, f) in open {
+            f(&mut app);
+            app.drag = Some(super::Drag::GroupSplitter(0));
+            app.handle_mouse(ev(MouseEventKind::Up(MouseButton::Left), 1, 1));
+            assert!(app.drag.is_none(), "{name}");
+            app.palette = None;
+            app.dialog = None;
+            app.menu_bar = None;
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
