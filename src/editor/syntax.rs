@@ -17,7 +17,10 @@ pub struct LanguageDef {
     pub extensions: &'static [&'static str],
     pub filenames: &'static [&'static str],
     pub language: Language,
-    pub query: Query,
+    /// Highlight query parts, tried longest prefix first.
+    highlight_parts: Vec<&'static str>,
+    /// `highlight_parts` compiled on first use, with its part count.
+    highlight_query: OnceLock<Option<(Query, usize)>>,
     /// Line comment token for "comment with line comment".
     pub line_comment: Option<&'static str>,
     /// Block comment delimiters for "comment with block comment".
@@ -39,9 +42,6 @@ pub struct LanguageDef {
     pub injections: Option<&'static str>,
     /// `injections` compiled on first use.
     injections_query: OnceLock<Option<Query>>,
-    /// Whether every query part compiled (no fallback to a partial set).
-    #[cfg(test)]
-    full_query: bool,
 }
 
 impl std::fmt::Debug for LanguageDef {
@@ -57,38 +57,27 @@ fn make(
     extensions: &'static [&'static str],
     filenames: &'static [&'static str],
     language: Language,
-    queries: &[&str],
+    queries: &[&'static str],
     line_comment: Option<&'static str>,
 ) -> Option<LanguageDef> {
-    // Try the full set first; some grammars ship queries that reference
-    // nodes only present in a sibling grammar, so fall back progressively.
-    for n in (1..=queries.len()).rev() {
-        let src: String = queries[..n].join("\n");
-        match Query::new(&language, &src) {
-            Ok(query) => {
-                return Some(LanguageDef {
-                    name,
-                    extensions,
-                    filenames,
-                    language: language.clone(),
-                    query,
-                    line_comment,
-                    block_comment: block_comment(name),
-                    indent_after_colon: matches!(name, "python" | "yaml"),
-                    tags: None,
-                    tags_query: OnceLock::new(),
-                    imports: None,
-                    imports_query: OnceLock::new(),
-                    injections: None,
-                    injections_query: OnceLock::new(),
-                    #[cfg(test)]
-                    full_query: n == queries.len(),
-                });
-            }
-            Err(e) => tracing::warn!("highlight query for {name} ({n} parts): {e}"),
-        }
-    }
-    None
+    // Always `Some`; the `Option` stays for the call sites that map over it.
+    Some(LanguageDef {
+        name,
+        extensions,
+        filenames,
+        language,
+        highlight_parts: queries.to_vec(),
+        highlight_query: OnceLock::new(),
+        line_comment,
+        block_comment: block_comment(name),
+        indent_after_colon: matches!(name, "python" | "yaml"),
+        tags: None,
+        tags_query: OnceLock::new(),
+        imports: None,
+        imports_query: OnceLock::new(),
+        injections: None,
+        injections_query: OnceLock::new(),
+    })
 }
 
 impl LanguageDef {
@@ -162,6 +151,32 @@ impl LanguageDef {
                 Query::new(&self.language, src).map_err(|e| tracing::warn!("imports query for {}: {e}", self.name)).ok()
             })
             .as_ref()
+    }
+
+    /// The compiled highlight query; `None` when no prefix of the parts
+    /// compiles (logged). Tries the full set first; some grammars ship
+    /// queries that reference nodes only present in a sibling grammar, so it
+    /// falls back progressively.
+    pub fn highlight_query(&self) -> Option<&Query> {
+        self.highlight_query
+            .get_or_init(|| {
+                for n in (1..=self.highlight_parts.len()).rev() {
+                    match Query::new(&self.language, &self.highlight_parts[..n].join("\n")) {
+                        Ok(q) => return Some((q, n)),
+                        Err(e) => tracing::warn!("highlight query for {} ({n} parts): {e}", self.name),
+                    }
+                }
+                None
+            })
+            .as_ref()
+            .map(|(q, _)| q)
+    }
+
+    /// Whether every highlight query part compiled (no fallback to a partial set).
+    #[cfg(test)]
+    fn full_query(&self) -> bool {
+        self.highlight_query();
+        matches!(self.highlight_query.get(), Some(Some((_, n))) if *n == self.highlight_parts.len())
     }
 
     #[cfg(any(feature = "lang-md", feature = "lang-html"))]
@@ -980,7 +995,7 @@ impl Highlights {
 /// The theme's style for each capture of the language's query, by capture
 /// index.
 fn styles_for(def: &LanguageDef, theme: &Theme) -> Vec<Option<Style>> {
-    def.query.capture_names().iter().map(|n| theme.capture_style(n)).collect()
+    def.highlight_query().map(|q| q.capture_names().iter().map(|n| theme.capture_style(n)).collect()).unwrap_or_default()
 }
 
 /// Most injections one buffer keeps; further embedded blocks keep the
@@ -1305,6 +1320,8 @@ impl std::fmt::Debug for Syntax {
 
 impl Syntax {
     pub fn new(def: &'static LanguageDef, theme: &Theme) -> Option<Self> {
+        // No highlight query, no Syntax (the language stays detected).
+        def.highlight_query()?;
         let mut parser = Parser::new();
         parser.set_language(&def.language).map_err(|e| tracing::error!("set_language {}: {e}", def.name)).ok()?;
         Some(Self {
@@ -1533,21 +1550,16 @@ impl Syntax {
         self.reparse(rope);
         let Some(tree) = &self.tree else { return Highlights::default() };
         let Range { start: start_byte, end: end_byte } = window_bytes(rope, first_line, rows);
-        let mut spans = query_spans(&self.def.query, &self.styles, tree, rope, start_byte..end_byte, None);
+        let Some(query) = self.def.highlight_query() else { return Highlights::default() };
+        let mut spans = query_spans(query, &self.styles, tree, rope, start_byte..end_byte, None);
         for inj in &self.injections {
             let s = span(&inj.bytes);
             if s.end <= start_byte || s.start >= end_byte {
                 continue;
             }
             let Some(styles) = self.inner_styles.get(inj.lang) else { continue };
-            spans.extend(query_spans(
-                &LANGUAGES[inj.lang].query,
-                styles,
-                &inj.tree,
-                rope,
-                s.start.max(start_byte)..s.end.min(end_byte),
-                Some(&inj.bytes),
-            ));
+            let Some(query) = LANGUAGES[inj.lang].highlight_query() else { continue };
+            spans.extend(query_spans(query, styles, &inj.tree, rope, s.start.max(start_byte)..s.end.min(end_byte), Some(&inj.bytes)));
         }
         let h = Highlights::flatten(spans);
         self.cache = Some((key, h.clone()));
@@ -1777,8 +1789,10 @@ mod tests {
         let names: Vec<&str> = LANGUAGES.iter().map(|l| l.name).collect();
         assert_eq!(names.len(), enabled.iter().filter(|e| **e).count(), "loaded: {names:?}");
         // A loaded grammar may still have dropped query parts; that is a bug too.
-        let partial: Vec<&str> = LANGUAGES.iter().filter(|l| !l.full_query).map(|l| l.name).collect();
+        let partial: Vec<&str> = LANGUAGES.iter().filter(|l| !l.full_query()).map(|l| l.name).collect();
         assert!(partial.is_empty(), "query fell back to a partial set for {partial:?}");
+        let none: Vec<&str> = LANGUAGES.iter().filter(|l| l.highlight_query().is_none()).map(|l| l.name).collect();
+        assert!(none.is_empty(), "highlight query does not compile for {none:?}");
         let tagged: Vec<&str> = LANGUAGES.iter().filter(|l| l.tags.is_some()).map(|l| l.name).collect();
         let broken: Vec<&str> = LANGUAGES.iter().filter(|l| l.tags.is_some() && l.tags_query().is_none()).map(|l| l.name).collect();
         assert!(broken.is_empty(), "tags query does not compile for {broken:?}");
@@ -1850,7 +1864,8 @@ mod tests {
         let theme = Theme::default();
         let def = language_for_name(name).unwrap_or_else(|| panic!("grammar {name}"));
         let mut v: Vec<String> = def
-            .query
+            .highlight_query()
+            .unwrap_or_else(|| panic!("highlight query {name}"))
             .capture_names()
             .iter()
             .filter(|n| !n.starts_with('_') && theme.capture_style(n).is_none())
