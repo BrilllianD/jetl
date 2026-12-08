@@ -48,16 +48,16 @@ fn stamp(file: &Path) -> Option<Stamp> {
 /// Watches `config.toml` for the running daemon.
 struct Reload {
     paths: crate::config::Paths,
-    /// `None` until the first ask, which always reloads: the start-time `Settings::load` may be older than the file.
-    stamp: Option<Stamp>,
+    /// `None` until the first ask, which always reloads (also when `config.toml` is missing then): the start-time `Settings::load` may be older than the file.
+    stamp: Option<Option<Stamp>>,
 }
 
 impl Reload {
     /// Call under the `live` lock, before `begin_request`.
     fn check(&mut self, live: &mut LiveSource) {
         let now = stamp(&self.paths.config_file());
-        if now != self.stamp {
-            self.stamp = now;
+        if self.stamp != Some(now) {
+            self.stamp = Some(now);
             let s = Settings::from_paths(&self.paths);
             live.set_files(s.show_hidden, s.show_ignored);
             tracing::debug!(show_hidden = s.show_hidden, show_ignored = s.show_ignored, "config.toml changed, [files] reloaded");
@@ -853,6 +853,37 @@ pub(crate) mod tests {
         let first = tokio::task::spawn_blocking(move || exchange(&sock, hello("b"), &[lines(&["grep alpha"])]).1.remove(0)).await.unwrap();
         assert!(!first.out.contains(".h.txt"), "{}", first.out);
         assert!(first.out.contains("a.txt"), "{}", first.out);
+        handle.abort();
+        for d in [&root, &cfg, &rt] {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
+
+    /// The config was deleted after the start-time `Settings::load`: the first ask uses the defaults.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn daemon_reloads_files_when_config_is_gone_at_the_first_ask() {
+        let root = tmp("rg");
+        std::fs::write(root.join("a.txt"), "alpha\n").unwrap();
+        std::fs::write(root.join(".h.txt"), "alpha\n").unwrap();
+        let cfg = tmp("rg-cfg");
+        let paths =
+            crate::config::Paths { config_dir: cfg.clone(), state_dir: cfg.join("state"), cache_dir: cfg.join("cache"), omarchy_dir: None };
+        std::fs::write(paths.config_file(), "[files]\nshow_hidden = false\n").unwrap();
+        let rt = tmp("rg-rt");
+        let mut o = opts(&root, &rt, "b");
+        o.settings.show_hidden = false;
+        o.config = Some(paths.clone());
+        let (handle, sock) = start(o).await;
+        std::fs::remove_file(paths.config_file()).unwrap();
+        let first = tokio::task::spawn_blocking(move || exchange(&sock, hello("b"), &[lines(&["grep alpha"])]).1.remove(0)).await.unwrap();
+        assert!(first.out.contains(".h.txt"), "{}", first.out);
+        assert!(first.out.contains("a.txt"), "{}", first.out);
+        let want = crate::query::cli::headless(
+            &root,
+            &lines(&["grep alpha"]),
+            &Settings { show_hidden: true, show_ignored: false, cache_dir: None },
+        );
+        assert_eq!(first.out, want.out);
         handle.abort();
         for d in [&root, &cfg, &rt] {
             let _ = std::fs::remove_dir_all(d);
