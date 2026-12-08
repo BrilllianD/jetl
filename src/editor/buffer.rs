@@ -4163,6 +4163,43 @@ g()
     }
 
     #[test]
+    fn undo_of_clamped_transactions_restores_the_exact_rope() {
+        let mut seed = 586u64;
+        let mut next = move |n: usize| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((seed >> 33) as usize) % n
+        };
+        let start = "aé\nβγ\nδ".repeat(3);
+        for case in 0..300 {
+            let mut reference: Vec<char> = start.chars().collect();
+            let mut changes = Vec::new();
+            for _ in 0..1 + next(4) {
+                let len = reference.len();
+                let at = next(len + 4);
+                let k = next(4);
+                let real: String = reference[at.min(len)..(at + k).min(len)].iter().collect();
+                let real_len = real.chars().count();
+                let old = real + &"~".repeat((at + k).saturating_sub(len.max(at)));
+                let new: String = (0..next(3)).map(|_| ['x', 'é', '\n'][next(3)]).collect();
+                let a = at.min(len);
+                reference.splice(a..a + real_len, new.chars());
+                changes.push(Change { at, old, new });
+            }
+            let want: String = reference.iter().collect();
+            let mut buf = b(&start);
+            buf.apply(changes.clone(), Selection::point(0), TxKind::Other);
+            assert_eq!(buf.text(), want, "apply text, case {case}: {changes:?}");
+            assert!(buf.undo(), "undo, case {case}: {changes:?}");
+            assert_eq!(buf.text(), start, "undo text, case {case}: {changes:?}");
+            assert_eq!(buf.len_chars(), start.chars().count(), "undo len, case {case}: {changes:?}");
+            assert!(buf.redo(), "redo, case {case}: {changes:?}");
+            assert_eq!(buf.text(), want, "redo text, case {case}: {changes:?}");
+            assert!(buf.undo(), "second undo, case {case}: {changes:?}");
+            assert_eq!(buf.text(), start, "second undo text, case {case}: {changes:?}");
+        }
+    }
+
+    #[test]
     fn back_to_front_transactions_map_like_one_change_at_a_time() {
         use crate::editor::inlay::Inlay;
         let mut seed = 99u64;
