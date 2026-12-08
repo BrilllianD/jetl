@@ -744,6 +744,9 @@ mod tests {
         /// A second dispatcher that is never dropped. While at most one dispatcher is registered, tracing-core
         /// (`Rebuilder::JustOne`) asks only the registering thread's default about a new callsite, so a test on
         /// another thread without a subscriber can cache `Interest::never` for the argv line (yman 622).
+        /// A registration that began before `SECOND` existed can still store `never` after that registration's
+        /// rebuild; the rebuild below, run with this test's subscriber live, sets the combined interest again
+        /// (tracing-core 0.1.36 `callsite.rs:316-320`).
         static SECOND: std::sync::OnceLock<tracing::Dispatch> = std::sync::OnceLock::new();
         SECOND.get_or_init(|| tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default()));
         let buf = LogBuf::default();
@@ -755,7 +758,9 @@ mod tests {
                 move || buf.clone()
             })
             .finish();
-        (buf, tracing::subscriber::set_default(sub))
+        let guard = tracing::subscriber::set_default(sub);
+        tracing::callsite::rebuild_interest_cache();
+        (buf, guard)
     }
 
     #[cfg(unix)]
