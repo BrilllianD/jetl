@@ -320,7 +320,9 @@ const GITCOMMIT_QUERY_FIXES: &str = "(subject) @text.title";
 #[cfg(feature = "lang-hcl")]
 const HCL_QUERY_FIXES: &str = "(attribute (identifier) @property) (object_elem key: (expression (variable_expr (identifier) @property)))";
 
-pub static LANGUAGES: LazyLock<Vec<LanguageDef>> = LazyLock::new(|| {
+pub static LANGUAGES: LazyLock<Vec<LanguageDef>> = LazyLock::new(build_languages);
+
+fn build_languages() -> Vec<LanguageDef> {
     #[allow(unused_mut)]
     let mut v = Vec::new();
     #[cfg(feature = "lang-rust")]
@@ -690,7 +692,7 @@ pub static LANGUAGES: LazyLock<Vec<LanguageDef>> = LazyLock::new(|| {
         Some("#"),
     ));
     v
-});
+}
 
 /// File name patterns for names no fixed list can hold: (prefix, suffix, language name).
 const NAME_PATTERNS: &[(&str, &str, &str)] = &[(".env.", "", "bash"), ("requirements", ".txt", "requirements")];
@@ -1741,6 +1743,24 @@ mod tests {
         syn.restyle(&theme);
         // Same window as before: the cache must not serve the old style.
         assert_eq!(syn.highlights(&rope, 0, 1).style_at(0).unwrap().fg, Some(Color::Rgb(1, 2, 3)));
+    }
+
+    #[cfg(feature = "lang-rust")]
+    #[test]
+    fn building_languages_compiles_no_query() {
+        let langs = build_languages();
+        assert!(!langs.is_empty());
+        for def in &langs {
+            assert!(def.highlight_query.get().is_none(), "{} compiled highlight at build", def.name);
+            assert!(def.tags_query.get().is_none(), "{} compiled tags at build", def.name);
+            assert!(def.imports_query.get().is_none(), "{} compiled imports at build", def.name);
+            assert!(def.injections_query.get().is_none(), "{} compiled injections at build", def.name);
+        }
+        for def in &langs {
+            def.highlight_query();
+            assert!(def.full_query(), "{} highlight query is partial", def.name);
+            assert!(def.highlight_query.get().is_some(), "{} highlight not cached", def.name);
+        }
     }
 
     #[test]
