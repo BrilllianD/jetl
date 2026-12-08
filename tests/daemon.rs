@@ -163,3 +163,38 @@ fn other_build_is_replaced() {
     e.stop();
     let _ = std::fs::remove_dir_all(&e.dir);
 }
+
+#[test]
+fn two_binaries_keep_their_own_daemons() {
+    let mut e = env("two");
+    let b = e.exe.clone();
+    let a = e.dir.join("a/jetl");
+    std::fs::create_dir_all(a.parent().unwrap()).unwrap();
+    std::fs::copy(env!("CARGO_BIN_EXE_jetl"), &a).unwrap();
+    std::fs::File::options().write(true).open(&a).unwrap().set_modified(UNIX_EPOCH + Duration::from_secs(1)).unwrap();
+    let a = std::fs::canonicalize(&a).unwrap();
+    e.exe = a.clone();
+    let want = e.query(true).stdout;
+    let sock_of = |e: &mut Env, exe: &Path| {
+        e.exe = exe.to_path_buf();
+        e.sock()
+    };
+    let (sa, sb) = (sock_of(&mut e, &a), sock_of(&mut e, &b));
+    assert_ne!(sa, sb, "one socket per binary path");
+    for exe in [&a, &b] {
+        e.exe = exe.clone();
+        assert_eq!(e.query(false).stdout, want);
+        assert!(e.connects(5), "no daemon for {}", exe.display());
+    }
+    let inodes = (std::fs::metadata(&sa).unwrap().ino(), std::fs::metadata(&sb).unwrap().ino());
+    for exe in [&a, &b, &a, &b] {
+        e.exe = exe.clone();
+        assert_eq!(e.query(false).stdout, want);
+    }
+    assert_eq!((std::fs::metadata(&sa).unwrap().ino(), std::fs::metadata(&sb).unwrap().ino()), inodes, "no daemon was replaced");
+    for exe in [&a, &b] {
+        e.exe = exe.clone();
+        e.stop();
+    }
+    let _ = std::fs::remove_dir_all(&e.dir);
+}
