@@ -264,7 +264,7 @@ fn parse_diff(out: &str) -> Vec<FileDiff> {
                 c.path = Some(p);
             }
         } else if let Some(p) = line.strip_prefix("rename to ") {
-            c.rename_to = Some(p.to_string());
+            c.rename_to = Some(unquote(p));
         } else if line.starts_with("Binary files ") || line == "GIT binary patch" {
             c.binary = true;
         }
@@ -540,6 +540,18 @@ Binary files \"a/b\\\\n.bin\" and \"b/b\\\\n.bin\" differ
 ";
         let got: Vec<_> = parse_diff(out).into_iter().map(|f| (f.path, f.kind)).collect();
         assert_eq!(got, [("x\"y".to_string(), Kind::Text), ("t\tab".to_string(), Kind::Deleted), ("b\\n.bin".to_string(), Kind::Binary)]);
+    }
+
+    #[test]
+    fn parse_diff_quoted_rename() {
+        let out = "\
+diff --git \"a/old\\\"q\\\".rs\" \"b/new\\tx.rs\"
+similarity index 100%
+rename from \"old\\\"q\\\".rs\"
+rename to \"new\\tx.rs\"
+";
+        let got: Vec<_> = parse_diff(out).into_iter().map(|f| (f.path, f.kind)).collect();
+        assert_eq!(got, [("new\tx.rs".to_string(), Kind::Text)]);
     }
 
     fn texts(rows: Vec<(String, String)>) -> Vec<String> {
