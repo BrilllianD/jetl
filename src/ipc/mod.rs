@@ -1,4 +1,4 @@
-//! Per-root daemon wire contract: one Unix socket per project root under the runtime dir,
+//! Per-root daemon wire contract: one Unix socket per project root and binary under the runtime dir,
 //! line-delimited JSON frames. The client sends a [`Hello`], the daemon answers with its own,
 //! then each [`Ask`] gets one [`crate::query::cli::Reply`]. `mcp` serves the same answers to MCP
 //! clients over stdio.
@@ -52,9 +52,22 @@ fn runtime_dir_from(var: Option<OsString>) -> Option<PathBuf> {
     var.filter(|v| !v.is_empty()).map(|v| PathBuf::from(v).join("jetl"))
 }
 
-/// The socket of the daemon for `root` (canonical); same hash as the symbol cache file name.
-pub fn socket_path(runtime_dir: &Path, root: &Path) -> PathBuf {
-    runtime_dir.join(format!("{:016x}.sock", fnv1a64(root.as_os_str().as_encoded_bytes())))
+/// The canonical path of the running binary; the raw `current_exe` when it cannot be
+/// canonicalized, an empty path when even that fails. Compute it once per process side: a rebuilt
+/// binary makes a running daemon's `/proc/self/exe` read `... (deleted)`.
+pub fn exe_path() -> PathBuf {
+    let exe = std::env::current_exe().unwrap_or_default();
+    std::fs::canonicalize(&exe).unwrap_or(exe)
+}
+
+/// The socket of the daemon for `root` (canonical) run by the binary `exe`: the name hashes the
+/// root, a NUL and the binary path, so two binaries on one root (a dev build and an installed
+/// copy) keep separate daemons. A rebuild at the same path is told apart by `build_id`.
+pub fn socket_path(runtime_dir: &Path, root: &Path, exe: &Path) -> PathBuf {
+    let mut key = root.as_os_str().as_encoded_bytes().to_vec();
+    key.push(0);
+    key.extend_from_slice(exe.as_os_str().as_encoded_bytes());
+    runtime_dir.join(format!("{:016x}.sock", fnv1a64(&key)))
 }
 
 /// Creates the runtime dir and sets it to `0o700`, also when it already existed.
@@ -109,11 +122,16 @@ mod tests {
     }
 
     #[test]
-    fn socket_path_shares_the_cache_hash() {
+    fn socket_path_hashes_root_and_binary() {
+        let rt = Path::new("/rt");
         let root = Path::new("/some/root");
-        let sock = socket_path(Path::new("/rt"), root);
-        let cache = crate::symbols::cache::file(Path::new("/c"), root);
-        assert_eq!(sock.file_stem(), cache.file_stem());
+        let exe = Path::new("/bin/jetl");
+        let sock = socket_path(rt, root, exe);
+        assert_eq!(sock, socket_path(rt, root, exe));
+        assert_ne!(sock, socket_path(rt, root, Path::new("/bin/jetl-agent")));
+        assert_ne!(sock, socket_path(rt, Path::new("/other/root"), exe));
+        let want = format!("{:016x}", fnv1a64(b"/some/root\0/bin/jetl"));
+        assert_eq!(sock.file_stem().and_then(|s| s.to_str()), Some(want.as_str()));
         assert_eq!(sock.extension().and_then(|e| e.to_str()), Some("sock"));
     }
 

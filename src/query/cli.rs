@@ -621,7 +621,7 @@ mod tests {
         std::fs::write(root.join("a.rs"), "fn alpha() {}\n").unwrap();
         let rt = root.join("rt");
         crate::ipc::ensure_dir(&rt).unwrap();
-        drop(std::os::unix::net::UnixListener::bind(crate::ipc::socket_path(&rt, &root)).unwrap());
+        drop(std::os::unix::net::UnixListener::bind(crate::ipc::socket_path(&rt, &root, &crate::ipc::exe_path())).unwrap());
         let st = Settings { show_hidden: false, show_ignored: false, cache_dir: None };
         let lines = vec!["grep alpha".to_string()];
         let want = headless(&root, &lines, &st);

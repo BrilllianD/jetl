@@ -9,10 +9,25 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use jetl::ipc::{Hello, PROTOCOL, read_frame, socket_path, write_frame};
 
+/// Runs `f` again for up to a second while it fails with `ETXTBSY`: a freshly written binary
+/// cannot be executed while another thread's fork still holds its write fd.
+fn retry_busy<T>(what: &str, mut f: impl FnMut() -> std::io::Result<T>) -> T {
+    let end = Instant::now() + Duration::from_secs(1);
+    loop {
+        match f() {
+            Ok(v) => return v,
+            Err(err) if err.raw_os_error() == Some(libc::ETXTBSY) && Instant::now() < end => std::thread::sleep(Duration::from_millis(20)),
+            Err(err) => panic!("{what}: {err}"),
+        }
+    }
+}
+
 struct Env {
     dir: PathBuf,
     rt: PathBuf,
     root: PathBuf,
+    /// The binary whose daemon the helpers name: canonical, as the daemon hashes it.
+    exe: PathBuf,
 }
 
 fn env(name: &str) -> Env {
@@ -23,12 +38,13 @@ fn env(name: &str) -> Env {
     std::fs::write(dir.join("root/a.rs"), "fn alpha() {}\n").unwrap();
     std::fs::write(dir.join("root/.h.rs"), "fn alpha() {}\n").unwrap();
     let dir = std::fs::canonicalize(&dir).unwrap();
-    Env { rt: dir.join("rt"), root: dir.join("root"), dir }
+    let exe = std::fs::canonicalize(env!("CARGO_BIN_EXE_jetl")).unwrap();
+    Env { rt: dir.join("rt"), root: dir.join("root"), exe, dir }
 }
 
 impl Env {
     fn sock(&self) -> PathBuf {
-        socket_path(&self.rt.join("jetl"), &self.root)
+        socket_path(&self.rt.join("jetl"), &self.root, &self.exe)
     }
 
     fn jetl(&self, exe: &Path) -> Command {
@@ -42,11 +58,12 @@ impl Env {
     }
 
     fn query(&self, no_daemon: bool) -> Output {
-        let mut c = self.jetl(Path::new(env!("CARGO_BIN_EXE_jetl")));
+        let mut c = self.jetl(&self.exe);
         if no_daemon {
             c.env("JETL_NO_DAEMON", "1");
         }
-        c.args(["--query", "--root"]).arg(&self.root).arg("grep alpha").output().unwrap()
+        c.args(["--query", "--root"]).arg(&self.root).arg("grep alpha");
+        retry_busy("run query", || c.output())
     }
 
     /// The config is re-read by a headless query per process and by a running daemon at its next
@@ -112,19 +129,20 @@ fn query_spawns_a_daemon() {
 
 #[test]
 fn other_build_is_replaced() {
-    let e = env("replace");
-    let old_exe = e.dir.join("old-jetl");
-    std::fs::copy(env!("CARGO_BIN_EXE_jetl"), &old_exe).unwrap();
-    std::fs::File::options().write(true).open(&old_exe).unwrap().set_modified(UNIX_EPOCH + Duration::from_secs(1)).unwrap();
-    let end = Instant::now() + Duration::from_secs(1);
-    let mut old: Child = loop {
-        match e.jetl(&old_exe).arg("--serve").arg(&e.root).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
-            Ok(c) => break c,
-            Err(err) if err.raw_os_error() == Some(libc::ETXTBSY) && Instant::now() < end => std::thread::sleep(Duration::from_millis(20)),
-            Err(err) => panic!("spawn old daemon: {err}"),
-        }
-    };
+    let mut e = env("replace");
+    let bin = e.dir.join("bin/jetl");
+    std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+    std::fs::copy(env!("CARGO_BIN_EXE_jetl"), &bin).unwrap();
+    std::fs::File::options().write(true).open(&bin).unwrap().set_modified(UNIX_EPOCH + Duration::from_secs(1)).unwrap();
+    e.exe = std::fs::canonicalize(&bin).unwrap();
+    let mut old: Child = retry_busy("spawn old daemon", || {
+        e.jetl(&e.exe).arg("--serve").arg(&e.root).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()
+    });
     assert!(e.connects(5), "old daemon did not come up");
+    // A rebuild replaces the file at the same path (new inode, current mtime), as cargo does.
+    let rebuilt = e.dir.join("bin/jetl.new");
+    std::fs::copy(env!("CARGO_BIN_EXE_jetl"), &rebuilt).unwrap();
+    std::fs::rename(&rebuilt, &bin).unwrap();
     let want = e.query(true);
     let got = e.query(false);
     assert_eq!(got.stdout, want.stdout);

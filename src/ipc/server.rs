@@ -108,7 +108,7 @@ pub async fn serve_with(opts: ServeOpts) -> i32 {
         eprintln!("jetl --serve: {e}");
         return 1;
     }
-    let path = socket_path(&opts.runtime_dir, &opts.root);
+    let path = socket_path(&opts.runtime_dir, &opts.root, &crate::ipc::exe_path());
     let listener = match UnixListener::bind(&path) {
         Ok(l) => l,
         Err(e) if e.kind() == ErrorKind::AddrInUse => match UnixStream::connect(&path) {
@@ -422,7 +422,7 @@ pub(crate) mod tests {
 
     /// Spawns `serve_with` and waits until the socket accepts a connection.
     pub(crate) async fn start(opts: ServeOpts) -> (tokio::task::JoinHandle<i32>, PathBuf) {
-        let sock = socket_path(&opts.runtime_dir, &opts.root);
+        let sock = socket_path(&opts.runtime_dir, &opts.root, &crate::ipc::exe_path());
         let handle = tokio::spawn(serve_with(opts));
         let deadline = Instant::now() + Duration::from_secs(5);
         while UnixStream::connect(&sock).is_err() {
@@ -777,7 +777,7 @@ pub(crate) mod tests {
         let root = tmp("stale");
         let rt = root.join("rt");
         ensure_dir(&rt).unwrap();
-        let sock = socket_path(&rt, &root);
+        let sock = socket_path(&rt, &root, &crate::ipc::exe_path());
         drop(std::os::unix::net::UnixListener::bind(&sock).unwrap());
         assert!(sock.exists());
         let (handle, sock) = start(opts(&root, &rt, "b")).await;

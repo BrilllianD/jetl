@@ -78,7 +78,7 @@ fn ask_locked(
     spawn: &mut dyn FnMut() -> io::Result<()>,
     lock_wait: Duration,
 ) -> anyhow::Result<Reply> {
-    let sock = socket_path(runtime_dir, root);
+    let sock = socket_path(runtime_dir, root, &crate::ipc::exe_path());
     let first = probe(&sock, build, lines, || {})?;
     if let Some(Session::Reply(r)) = first {
         return Ok(r);
@@ -112,11 +112,11 @@ fn ask_locked(
     }
 }
 
-/// Starts `current_exe() --serve root` detached, in its own session, and reaps it.
+/// Starts `exe_path() --serve root` detached, in its own session, and reaps it.
 fn spawn_daemon(runtime_dir: &Path, root: &Path) -> io::Result<()> {
     use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
-    let mut cmd = Command::new(std::env::current_exe()?);
+    let mut cmd = Command::new(super::exe_path());
     cmd.arg("--serve")
         .arg(root)
         .current_dir(root)
@@ -262,10 +262,10 @@ mod tests {
 
     /// Mismatched handshake makes the daemon leave.
     fn stop_daemon(rt: &Path, root: &Path) {
-        if let Ok(s) = UnixStream::connect(socket_path(rt, root)) {
+        if let Ok(s) = UnixStream::connect(socket_path(rt, root, &crate::ipc::exe_path())) {
             let _ = session(s, "stop", &lines(&["grep x"]));
         }
-        let sock = socket_path(rt, root);
+        let sock = socket_path(rt, root, &crate::ipc::exe_path());
         wait_for(Duration::from_secs(5), || !sock.exists());
     }
 
@@ -339,7 +339,7 @@ mod tests {
         use std::sync::mpsc::channel;
         let root = tmp("client-lock");
         let rt = root.join("rt");
-        let sock = socket_path(&rt, &root);
+        let sock = socket_path(&rt, &root, &crate::ipc::exe_path());
         let (asked_tx, asked_rx) = channel();
         let (hold_tx, hold_rx) = channel();
         let (sock1, asked1) = (sock.clone(), asked_tx.clone());
