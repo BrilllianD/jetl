@@ -35,7 +35,9 @@ pub struct ServeOpts {
     pub config: Option<crate::config::Paths>,
 }
 
-/// `(modified, len, inode)` of `config.toml`; a rewrite that keeps the mtime still changes one.
+/// `(modified, len, inode)` of `config.toml`. A rewrite that keeps the mtime still changes the
+/// length or the inode, except an in-place rewrite of equal length that keeps the mtime and the
+/// inode: that one goes unseen.
 type Stamp = (std::time::SystemTime, u64, u64);
 
 fn stamp(file: &Path) -> Option<Stamp> {
@@ -46,6 +48,7 @@ fn stamp(file: &Path) -> Option<Stamp> {
 /// Watches `config.toml` for the running daemon.
 struct Reload {
     paths: crate::config::Paths,
+    /// `None` until the first ask, which always reloads: the start-time `Settings::load` may be older than the file.
     stamp: Option<Stamp>,
 }
 
@@ -140,7 +143,7 @@ pub async fn serve_with(opts: ServeOpts) -> i32 {
 
     let cache = opts.settings.cache_dir.as_deref().map(|d| crate::symbols::cache::file(d, &opts.root));
     let live = Arc::new(Mutex::new(LiveSource::new(opts.root.clone(), opts.settings.show_hidden, opts.settings.show_ignored, cache)));
-    let reload = Arc::new(opts.config.clone().map(|paths| Mutex::new(Reload { stamp: stamp(&paths.config_file()), paths })));
+    let reload = Arc::new(opts.config.clone().map(|paths| Mutex::new(Reload { stamp: None, paths })));
     let stop = Arc::new(Notify::new());
     let build = Arc::new(opts.build);
 
@@ -830,6 +833,30 @@ pub(crate) mod tests {
         assert!(reply.out.contains("long fail"), "{}", reply.out);
         assert!(!root.join("next-ran").exists());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The config was edited after the start-time `Settings::load`: the first ask already sees it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn daemon_reloads_files_on_the_first_ask() {
+        let root = tmp("rf");
+        std::fs::write(root.join("a.txt"), "alpha\n").unwrap();
+        std::fs::write(root.join(".h.txt"), "alpha\n").unwrap();
+        let cfg = tmp("rf-cfg");
+        let paths =
+            crate::config::Paths { config_dir: cfg.clone(), state_dir: cfg.join("state"), cache_dir: cfg.join("cache"), omarchy_dir: None };
+        std::fs::write(paths.config_file(), "[lsp]\nenabled = false\n[files]\nshow_hidden = false\n").unwrap();
+        let rt = tmp("rf-rt");
+        let mut o = opts(&root, &rt, "b");
+        o.settings.show_hidden = true;
+        o.config = Some(paths);
+        let (handle, sock) = start(o).await;
+        let first = tokio::task::spawn_blocking(move || exchange(&sock, hello("b"), &[lines(&["grep alpha"])]).1.remove(0)).await.unwrap();
+        assert!(!first.out.contains(".h.txt"), "{}", first.out);
+        assert!(first.out.contains("a.txt"), "{}", first.out);
+        handle.abort();
+        for d in [&root, &cfg, &rt] {
+            let _ = std::fs::remove_dir_all(d);
+        }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
