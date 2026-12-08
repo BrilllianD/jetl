@@ -578,6 +578,26 @@ pub(crate) mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn gates_run_that_changes_tree_not_cached() {
+        let root = git_root("gt");
+        let count = tmp("gt-count").join("count");
+        gate_file(&root, &[("a", &format!("echo x >> {}; rm -f inside.txt", count.display()))]);
+        std::fs::write(root.join("inside.txt"), "in\n").unwrap();
+        let rt = tmp("gt-rt");
+        let (handle, sock) = start(opts(&root, &rt, "b")).await;
+        for _ in 0..2 {
+            let r = gates_ask(sock.clone()).await.unwrap();
+            assert!(r.out.contains("verdict: pass (ran)"), "{}", r.out);
+            std::fs::write(root.join("inside.txt"), "in\n").unwrap();
+        }
+        assert_eq!(std::fs::read_to_string(&count).unwrap().lines().count(), 2);
+        handle.abort();
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&rt);
+        let _ = std::fs::remove_dir_all(count.parent().unwrap());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn gates_nested_repo_cached_until_it_changes() {
         let root = git_root("gn");
         let sub = root.join("sub");
@@ -595,26 +615,6 @@ pub(crate) mod tests {
         std::fs::write(sub.join("f"), "y").unwrap();
         let third = gates_ask(sock).await.unwrap();
         assert!(third.out.contains("(ran)"), "{}", third.out);
-        assert_eq!(std::fs::read_to_string(&count).unwrap().lines().count(), 2);
-        handle.abort();
-        let _ = std::fs::remove_dir_all(&root);
-        let _ = std::fs::remove_dir_all(&rt);
-        let _ = std::fs::remove_dir_all(count.parent().unwrap());
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn gates_run_that_changes_tree_not_cached() {
-        let root = git_root("gt");
-        let count = tmp("gt-count").join("count");
-        gate_file(&root, &[("a", &format!("echo x >> {}; rm -f inside.txt", count.display()))]);
-        std::fs::write(root.join("inside.txt"), "in\n").unwrap();
-        let rt = tmp("gt-rt");
-        let (handle, sock) = start(opts(&root, &rt, "b")).await;
-        for _ in 0..2 {
-            let r = gates_ask(sock.clone()).await.unwrap();
-            assert!(r.out.contains("verdict: pass (ran)"), "{}", r.out);
-            std::fs::write(root.join("inside.txt"), "in\n").unwrap();
-        }
         assert_eq!(std::fs::read_to_string(&count).unwrap().lines().count(), 2);
         handle.abort();
         let _ = std::fs::remove_dir_all(&root);

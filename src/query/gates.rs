@@ -302,7 +302,7 @@ pub fn tree_key(root: &Path) -> Option<u64> {
 fn repo_key(dir: &Path, depth: u8) -> Option<u64> {
     use std::os::unix::ffi::OsStrExt;
     let top = git_blocking(dir, &args(&["rev-parse", "--show-toplevel"])).ok().filter(|o| o.ok)?;
-    let top = std::path::PathBuf::from(std::ffi::OsStr::from_bytes(top.stdout.trim_ascii_end()));
+    let top = std::path::PathBuf::from(std::ffi::OsStr::from_bytes(top.stdout.strip_suffix(b"\n").unwrap_or(&top.stdout)));
     // a plain directory entry inside a repository reports the parent as toplevel and
     // would otherwise be keyed as the parent again, hiding its content
     if depth > 0 && std::fs::canonicalize(&top).ok()? != std::fs::canonicalize(dir).ok()? {
@@ -316,9 +316,12 @@ fn repo_key(dir: &Path, depth: u8) -> Option<u64> {
         buf.extend_from_slice(b"unborn");
     }
     buf.push(b'\n');
-    let status = git_blocking(dir, &args(&["--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=all"]))
-        .ok()
-        .filter(|o| o.ok)?;
+    let status = git_blocking(
+        dir,
+        &args(&["--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=none"]),
+    )
+    .ok()
+    .filter(|o| o.ok)?;
     for (xy, path, orig) in status_entries(&status.stdout) {
         buf.extend_from_slice(&xy);
         buf.extend_from_slice(&path);
@@ -493,6 +496,47 @@ mod tests {
         let k4 = tree_key(&d);
         assert!(k4.is_some());
         assert_ne!(k4, k3);
+    }
+
+    #[test]
+    fn tree_key_sees_submodule_with_ignore_config() {
+        let d = repo("ignoresub");
+        let n = d.join("sub");
+        std::fs::create_dir_all(&n).unwrap();
+        let git = |dir: &Path, args: &[&str]| {
+            let out = crate::git::cli::test_git()
+                .arg("-C")
+                .arg(dir)
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{args:?}");
+        };
+        git(&n, &["init", "-q"]);
+        std::fs::write(n.join("f"), "x").unwrap();
+        git(&n, &["add", "f"]);
+        git(&n, &["commit", "-qm", "one"]);
+        std::fs::write(d.join(".gitmodules"), "[submodule \"sub\"]\n\tpath = sub\n\turl = ./sub\n\tignore = all\n").unwrap();
+        git(&d, &["add", ".gitmodules", "sub"]);
+        git(&d, &["commit", "-qm", "sub"]);
+        let k1 = tree_key(&d);
+        assert!(k1.is_some());
+        std::fs::write(n.join("f"), "y").unwrap();
+        let k2 = tree_key(&d);
+        assert!(k2.is_some());
+        assert_ne!(k2, k1);
+    }
+
+    #[test]
+    fn tree_key_nested_repo_name_keeps_trailing_space() {
+        let d = repo("spacesub");
+        let n = d.join("sub ");
+        std::fs::create_dir_all(&n).unwrap();
+        let out = crate::git::cli::test_git().arg("-C").arg(&n).args(["init", "-q"]).output().unwrap();
+        assert!(out.status.success());
+        std::fs::write(n.join("f"), "x").unwrap();
+        assert!(tree_key(&d).is_some());
     }
 
     #[test]
