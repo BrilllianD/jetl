@@ -1,4 +1,4 @@
-//! `jetl --serve`: the per-root daemon. Binds the socket (the bind is the one-per-root lock),
+//! `jetl --serve`: the daemon of one root and binary. Binds the socket (the bind is the lock),
 //! answers [`Ask`] frames from one [`LiveSource`], and removes its socket file on the way out.
 
 use std::io::{BufReader, ErrorKind};

@@ -1,4 +1,4 @@
-//! Blocking client of the per-root daemon: connect, handshake, one `Ask`, one `Reply`.
+//! Blocking client of the daemon of one root and binary: connect, handshake, one `Ask`, one `Reply`.
 //! Any failure is an `Err`; the caller falls back to the headless answer.
 
 use std::io::{self, BufReader};
@@ -141,7 +141,7 @@ fn spawn_daemon(runtime_dir: &Path, root: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Exclusive `flock` on a per-root file; released when dropped.
+/// Exclusive `flock` on the file of one root and binary; released when dropped.
 struct SpawnLock(#[allow(dead_code)] std::fs::File);
 
 impl SpawnLock {
