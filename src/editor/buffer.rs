@@ -4096,11 +4096,14 @@ g()
         let original: Vec<_> = tokens.iter().map(|(r, _)| r.clone()).collect();
         let rust = super::super::syntax::language_for_name("rust").unwrap();
         let theme = crate::config::theme::Theme::default();
-        let (mut applies, mut undos) = (Vec::new(), Vec::new());
+        let (mut applies, mut reparses, mut undos) = (Vec::new(), Vec::new(), Vec::new());
         for _ in 0..5 {
             let mut buf = Buffer::from_text(1, None, &text, false);
             buf.set_language(Some(rust), super::super::syntax::Syntax::new(rust, &theme));
             buf.semantic.set(tokens.clone());
+            let rope = buf.rope().clone();
+            buf.syntax.as_mut().expect("rust syntax").reparse(&rope);
+            assert!(buf.syntax.as_ref().unwrap().tree().is_some());
             let before = buf.undo.len();
             let t = Instant::now();
             buf.convert_line_endings(LineEnding::CrLf);
@@ -4108,6 +4111,10 @@ g()
             assert_eq!(buf.text().matches("\r\n").count(), 10_000);
             assert_eq!(buf.undo.len(), before + 1);
             assert_eq!(buf.semantic.in_range(0..usize::MAX).count(), 40_000);
+            let rope_now = buf.rope().clone();
+            let t = Instant::now();
+            buf.syntax.as_mut().unwrap().reparse(&rope_now);
+            reparses.push(t.elapsed().as_secs_f64() * 1000.0);
             let t = Instant::now();
             assert!(buf.undo());
             undos.push(t.elapsed().as_secs_f64() * 1000.0);
@@ -4119,8 +4126,8 @@ g()
             v.sort_by(|a, b| a.partial_cmp(b).unwrap());
             v[v.len() / 2]
         };
-        let (a, u) = (median(&mut applies), median(&mut undos));
-        eprintln!("line endings, 10k lines, 40000 tokens: apply {a:.2} ms, undo {u:.2} ms (median of 5)");
+        let (a, r, u) = (median(&mut applies), median(&mut reparses), median(&mut undos));
+        eprintln!("line endings, 10k lines, 40000 tokens: apply {a:.2} ms, reparse {r:.2} ms, undo {u:.2} ms (median of 5)");
     }
 
     #[test]

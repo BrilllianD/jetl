@@ -3304,11 +3304,17 @@ mod tests {
         use std::time::Instant;
         let (text, tokens) = super::buffer::timing_text();
         let original: Vec<_> = tokens.iter().map(|(r, _)| r.clone()).collect();
-        let (mut applies, mut undos) = (Vec::new(), Vec::new());
+        let (mut applies, mut reparses, mut undos) = (Vec::new(), Vec::new(), Vec::new());
         for _ in 0..5 {
             let mut ed = editor_with("a.rs", &text);
-            ed.active_buffer_mut().unwrap().semantic.set(tokens.clone());
-            let mut times = (0.0, 0.0);
+            {
+                let b = ed.active_buffer_mut().unwrap();
+                b.semantic.set(tokens.clone());
+                let rope = b.rope().clone();
+                b.syntax.as_mut().expect("rust syntax").reparse(&rope);
+                assert!(b.syntax.as_ref().unwrap().tree().is_some());
+            }
+            let mut times = (0.0, 0.0, 0.0);
             let notes = with_cx(|cx| {
                 ed.handle_action(&EditorAction::Replace, cx);
                 let b = ed.active_buffer_mut().unwrap();
@@ -3326,23 +3332,28 @@ mod tests {
                 let (r, kind) = b.semantic.in_range(0..usize::MAX).find(|(_, k)| *k == "parameter").unwrap();
                 assert_eq!(b.rope().slice(r).to_string(), "argument");
                 assert_eq!(kind, "parameter");
+                let rope_now = b.rope().clone();
+                let t = Instant::now();
+                b.syntax.as_mut().unwrap().reparse(&rope_now);
+                times.1 = t.elapsed().as_secs_f64() * 1000.0;
                 let t = Instant::now();
                 assert!(b.undo());
-                times.1 = t.elapsed().as_secs_f64() * 1000.0;
+                times.2 = t.elapsed().as_secs_f64() * 1000.0;
                 assert_eq!(b.text(), text);
                 let after: Vec<_> = b.semantic.in_range(0..usize::MAX).map(|(r, _)| r).collect();
                 assert_eq!(after, original);
             });
             assert!(notes.contains(&"Replaced 10000 occurrences".to_string()), "{notes:?}");
             applies.push(times.0);
-            undos.push(times.1);
+            reparses.push(times.1);
+            undos.push(times.2);
         }
         let median = |v: &mut Vec<f64>| {
             v.sort_by(|a, b| a.partial_cmp(b).unwrap());
             v[v.len() / 2]
         };
-        let (a, u) = (median(&mut applies), median(&mut undos));
-        eprintln!("replace all, 10k matches, 40000 tokens: apply {a:.2} ms, undo {u:.2} ms (median of 5)");
+        let (a, r, u) = (median(&mut applies), median(&mut reparses), median(&mut undos));
+        eprintln!("replace all, 10k matches, 40000 tokens: apply {a:.2} ms, reparse {r:.2} ms, undo {u:.2} ms (median of 5)");
     }
 
     #[test]
