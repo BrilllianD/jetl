@@ -1,6 +1,7 @@
 #![cfg(unix)]
 
 use std::io::BufReader;
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
@@ -48,20 +49,22 @@ impl Env {
         c.args(["--query", "--root"]).arg(&self.root).arg("grep alpha").output().unwrap()
     }
 
-    /// Settings are read when a process starts: a daemon started before this call keeps showing
-    /// dotfiles, a headless query made after it hides them.
+    /// The config is re-read by a headless query per process and by a running daemon at its next
+    /// ask: after this call both hide the dotfiles.
     fn hide_dotfiles(&self) {
         let cfg = self.dir.join("home/config/jetl");
         std::fs::create_dir_all(&cfg).unwrap();
         std::fs::write(cfg.join("config.toml"), "[lsp]\nenabled = false\n[files]\nshow_hidden = false\n").unwrap();
     }
 
-    /// Asserts that the next daemon-backed query was answered by the running daemon.
+    /// Asserts that after a config edit the running daemon answers like a headless query.
     fn assert_daemon_answers(&self, daemon_out: &[u8]) {
+        let ino = std::fs::metadata(self.sock()).unwrap().ino();
         self.hide_dotfiles();
         let headless = self.query(true);
         assert_ne!(headless.stdout, daemon_out, "headless must hide the dotfile");
-        assert_eq!(self.query(false).stdout, daemon_out, "answered from the daemon's settings, not headless");
+        assert_eq!(self.query(false).stdout, headless.stdout, "the daemon reloads [files] at the next ask");
+        assert_eq!(std::fs::metadata(self.sock()).unwrap().ino(), ino, "answered by the same daemon");
     }
 
     fn connects(&self, secs: u64) -> bool {

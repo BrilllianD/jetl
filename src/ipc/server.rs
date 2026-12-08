@@ -29,6 +29,37 @@ pub struct ServeOpts {
     pub settings: Settings,
     pub idle: Duration,
     pub build: String,
+    /// `None`: the start-time `settings` stay, no reload. `Some`: `[files]` is re-read from
+    /// `config.toml` when its stamp changes, checked at the start of each ask. `cache_dir` is
+    /// never reloaded, because the cache file is chosen at start.
+    pub config: Option<crate::config::Paths>,
+}
+
+/// `(modified, len, inode)` of `config.toml`; a rewrite that keeps the mtime still changes one.
+type Stamp = (std::time::SystemTime, u64, u64);
+
+fn stamp(file: &Path) -> Option<Stamp> {
+    let m = std::fs::metadata(file).ok()?;
+    Some((m.modified().ok()?, m.len(), m.ino()))
+}
+
+/// Watches `config.toml` for the running daemon.
+struct Reload {
+    paths: crate::config::Paths,
+    stamp: Option<Stamp>,
+}
+
+impl Reload {
+    /// Call under the `live` lock, before `begin_request`.
+    fn check(&mut self, live: &mut LiveSource) {
+        let now = stamp(&self.paths.config_file());
+        if now != self.stamp {
+            self.stamp = now;
+            let s = Settings::from_paths(&self.paths);
+            live.set_files(s.show_hidden, s.show_ignored);
+            tracing::debug!(show_hidden = s.show_hidden, show_ignored = s.show_ignored, "config.toml changed, [files] reloaded");
+        }
+    }
 }
 
 /// Counts the work in flight and wakes the idle timer when it starts or ends.
@@ -109,6 +140,7 @@ pub async fn serve_with(opts: ServeOpts) -> i32 {
 
     let cache = opts.settings.cache_dir.as_deref().map(|d| crate::symbols::cache::file(d, &opts.root));
     let live = Arc::new(Mutex::new(LiveSource::new(opts.root.clone(), opts.settings.show_hidden, opts.settings.show_ignored, cache)));
+    let reload = Arc::new(opts.config.clone().map(|paths| Mutex::new(Reload { stamp: stamp(&paths.config_file()), paths })));
     let stop = Arc::new(Notify::new());
     let build = Arc::new(opts.build);
 
@@ -167,8 +199,8 @@ pub async fn serve_with(opts: ServeOpts) -> i32 {
                     continue;
                 }
                 let (live, stop, build, activity) = (live.clone(), stop.clone(), build.clone(), activity.clone());
-                let (gates, root) = (gates.clone(), root.clone());
-                tokio::task::spawn_blocking(move || handle(stream, &live, &stop, &build, &activity, &gates, &root));
+                let (gates, root, reload) = (gates.clone(), root.clone(), reload.clone());
+                tokio::task::spawn_blocking(move || handle(stream, &live, &stop, &build, &activity, &gates, &root, reload.as_ref().as_ref()));
             }
         }
     }
@@ -286,7 +318,17 @@ impl Io for DaemonIo<'_> {
     }
 }
 
-fn handle(stream: UnixStream, live: &Mutex<LiveSource>, stop: &Notify, build: &str, activity: &Activity, slot: &GateSlot, root: &Path) {
+#[allow(clippy::too_many_arguments)]
+fn handle(
+    stream: UnixStream,
+    live: &Mutex<LiveSource>,
+    stop: &Notify,
+    build: &str,
+    activity: &Activity,
+    slot: &GateSlot,
+    root: &Path,
+    reload: Option<&Mutex<Reload>>,
+) {
     let Ok(read_half) = stream.try_clone() else { return };
     let mut reader = BufReader::new(read_half);
     let mut writer = stream;
@@ -301,7 +343,13 @@ fn handle(stream: UnixStream, live: &Mutex<LiveSource>, stop: &Notify, build: &s
     }
     while let Ok(Some(ask)) = read_frame::<Ask>(&mut reader) {
         let _busy = activity.busy();
-        live.lock().unwrap_or_else(|e| e.into_inner()).begin_request();
+        {
+            let mut g = live.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(r) = reload {
+                r.lock().unwrap_or_else(|e| e.into_inner()).check(&mut g);
+            }
+            g.begin_request();
+        }
         let mut io = DaemonIo { slot, root, live };
         let reply = answer_lines(&ask.lines, |l| {
             route(l, &mut io, |l| {
@@ -333,7 +381,15 @@ pub async fn run(args: &[String]) -> i32 {
             return 2;
         }
     };
-    serve_with(ServeOpts { root, runtime_dir, settings: Settings::load(), idle: IDLE_EXIT, build: build_id() }).await
+    serve_with(ServeOpts {
+        root,
+        runtime_dir,
+        settings: Settings::load(),
+        idle: IDLE_EXIT,
+        build: build_id(),
+        config: crate::config::Paths::new().ok(),
+    })
+    .await
 }
 
 #[cfg(test)]
@@ -357,6 +413,7 @@ pub(crate) mod tests {
             settings: Settings { show_hidden: false, show_ignored: false, cache_dir: None },
             idle: IDLE_EXIT,
             build: build.to_string(),
+            config: None,
         }
     }
 
