@@ -1808,11 +1808,11 @@ mod tests {
         ];
         let names: Vec<&str> = LANGUAGES.iter().map(|l| l.name).collect();
         assert_eq!(names.len(), enabled.iter().filter(|e| **e).count(), "loaded: {names:?}");
+        let none: Vec<&str> = LANGUAGES.iter().filter(|l| l.highlight_query().is_none()).map(|l| l.name).collect();
+        assert!(none.is_empty(), "highlight query does not compile for {none:?}");
         // A loaded grammar may still have dropped query parts; that is a bug too.
         let partial: Vec<&str> = LANGUAGES.iter().filter(|l| !l.full_query()).map(|l| l.name).collect();
         assert!(partial.is_empty(), "query fell back to a partial set for {partial:?}");
-        let none: Vec<&str> = LANGUAGES.iter().filter(|l| l.highlight_query().is_none()).map(|l| l.name).collect();
-        assert!(none.is_empty(), "highlight query does not compile for {none:?}");
         let tagged: Vec<&str> = LANGUAGES.iter().filter(|l| l.tags.is_some()).map(|l| l.name).collect();
         let broken: Vec<&str> = LANGUAGES.iter().filter(|l| l.tags.is_some() && l.tags_query().is_none()).map(|l| l.name).collect();
         assert!(broken.is_empty(), "tags query does not compile for {broken:?}");
