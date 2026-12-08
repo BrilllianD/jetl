@@ -831,4 +831,39 @@ pub(crate) mod tests {
         assert!(!root.join("next-ran").exists());
         let _ = std::fs::remove_dir_all(&root);
     }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn daemon_reloads_files_on_config_edit() {
+        let root = tmp("rl");
+        std::fs::write(root.join("a.txt"), "alpha\n").unwrap();
+        std::fs::write(root.join(".h.txt"), "alpha\n").unwrap();
+        let cfg = tmp("rl-cfg");
+        let paths =
+            crate::config::Paths { config_dir: cfg.clone(), state_dir: cfg.join("state"), cache_dir: cfg.join("cache"), omarchy_dir: None };
+        std::fs::write(paths.config_file(), "[lsp]\nenabled = false\n[files]\nshow_hidden = true\n").unwrap();
+        let rt = tmp("rl-rt");
+        let mut o = opts(&root, &rt, "b");
+        o.settings.show_hidden = true;
+        o.config = Some(paths.clone());
+        let (handle, sock) = start(o).await;
+        let ask = |sock: PathBuf| tokio::task::spawn_blocking(move || exchange(&sock, hello("b"), &[lines(&["grep alpha"])]).1.remove(0));
+        let first = ask(sock.clone()).await.unwrap();
+        assert!(first.out.contains(".h.txt"), "{}", first.out);
+        let before = std::fs::metadata(paths.config_file()).unwrap().modified().unwrap();
+        std::fs::write(paths.config_file(), "[lsp]\nenabled = false\n[files]\nshow_hidden = false\n").unwrap();
+        std::fs::File::options().write(true).open(paths.config_file()).unwrap().set_modified(before).unwrap();
+        let second = ask(sock).await.unwrap();
+        assert!(!second.out.contains(".h.txt"), "{}", second.out);
+        assert!(second.out.contains("a.txt"), "{}", second.out);
+        let want = crate::query::cli::headless(
+            &root,
+            &lines(&["grep alpha"]),
+            &Settings { show_hidden: false, show_ignored: false, cache_dir: None },
+        );
+        assert_eq!(second.out, want.out);
+        handle.abort();
+        for d in [&root, &cfg, &rt] {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
 }
