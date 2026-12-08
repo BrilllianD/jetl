@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-08
+
 ### Changed
 
 - Each language's highlight query is compiled the first time it is needed instead of all at once when the language table is first touched, so a headless `jetl --query` with a grep hit or an outline takes about 12 ms instead of about 430 ms, and jetl starts faster (yman 580).
@@ -1045,7 +1047,8 @@ First release.
   for Phase 11).
 - No 3-pane conflict resolver; conflicted files show as `U` and are resolved in the editor.
 
-[Unreleased]: https://bitbucket.org/BrilllianD/jetl-ide/branches/compare/HEAD..v0.16.0
+[Unreleased]: https://bitbucket.org/BrilllianD/jetl-ide/branches/compare/HEAD..v0.17.0
+[0.17.0]: https://bitbucket.org/BrilllianD/jetl-ide/src/v0.17.0/
 [0.16.0]: https://bitbucket.org/BrilllianD/jetl-ide/src/v0.16.0/
 [0.15.0]: https://bitbucket.org/BrilllianD/jetl-ide/src/v0.15.0/
 [0.14.0]: https://bitbucket.org/BrilllianD/jetl-ide/src/v0.14.0/
