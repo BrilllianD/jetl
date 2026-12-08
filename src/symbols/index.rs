@@ -809,6 +809,7 @@ mod tests {
         Some(FileSymbols { mtime: None, size: 0, symbols: vec![], refs: vec![], imports })
     }
 
+    #[cfg_attr(not(feature = "lang-rust"), allow(dead_code))]
     fn strs(v: Option<&[Arc<str>]>) -> Vec<String> {
         v.expect("edges ready").iter().map(|s| s.to_string()).collect()
     }

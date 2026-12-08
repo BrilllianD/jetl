@@ -400,7 +400,9 @@ pub(crate) mod tests {
     use std::io::BufReader;
 
     use super::*;
-    use crate::query::cli::{HeadlessSource, Reply};
+    #[cfg_attr(not(feature = "lang-rust"), allow(unused_imports))]
+    use crate::query::cli::HeadlessSource;
+    use crate::query::cli::Reply;
 
     pub(crate) fn tmp(what: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("jetl-serve-{what}-{}", std::process::id()));

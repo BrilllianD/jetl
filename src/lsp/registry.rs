@@ -173,6 +173,7 @@ impl Registry {
     }
 
     #[cfg(test)]
+    #[cfg_attr(not(feature = "lang-rust"), allow(dead_code))]
     pub fn is_empty(&self) -> bool {
         self.regs.is_empty()
     }

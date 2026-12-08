@@ -378,8 +378,12 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use super::*;
-    use crate::query::{PathKind, Source, section};
+    #[cfg_attr(not(feature = "lang-rust"), allow(unused_imports))]
+    use crate::query::section;
+    use crate::query::{PathKind, Source};
+    #[cfg_attr(not(feature = "lang-rust"), allow(unused_imports))]
     use crate::symbols::Symbol;
+    #[cfg_attr(not(feature = "lang-rust"), allow(unused_imports))]
     use crate::symbols::cache;
     use crate::symbols::index::FileSymbols;
 

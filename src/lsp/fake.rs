@@ -67,6 +67,7 @@ impl FakeServer {
     /// Everything the client sent so far: a `test/ping` notification goes
     /// through the connection behind it, so unlike a `try_recv` loop this cannot miss
     /// a message still on its way.
+    #[cfg_attr(not(feature = "lang-rust"), allow(dead_code))]
     pub async fn sent_so_far(&mut self, client: &crate::lsp::client::Client) -> Vec<Value> {
         client.notify("test/ping", json!({}));
         let mut out = Vec::new();

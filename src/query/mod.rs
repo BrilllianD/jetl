@@ -820,6 +820,7 @@ mod tests {
         assert_eq!(section(" ", &mut mem(&[])), Err(s("empty request")));
     }
 
+    #[cfg_attr(not(feature = "lang-rust"), allow(dead_code))]
     fn row(range: &str, depth: usize, sig: &str) -> String {
         format!("{:<8} {}{}", range, "  ".repeat(depth), sig)
     }
@@ -828,6 +829,7 @@ mod tests {
         section(line, &mut mem(files)).unwrap()
     }
 
+    #[cfg_attr(not(feature = "lang-rust"), allow(dead_code))]
     const NEST: &str =
         "struct S;\nimpl S {\n    fn a(&self) {}\n    fn b(&self) {\n    }\n}\nmod m {\n    pub fn inner() {}\n}\nconst X: u32 = 1;\n";
 

@@ -6505,6 +6505,7 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg_attr(not(feature = "lang-rust"), allow(dead_code))]
     fn fake_job(root: &Path, test: Option<TestStart>) -> Job {
         let mut debug = DebugConfig::default();
         let o = AdapterOverride {

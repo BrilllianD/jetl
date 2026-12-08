@@ -195,8 +195,10 @@ impl Source for LiveSource {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg_attr(not(feature = "lang-rust"), allow(unused_imports))]
     use crate::query::section;
 
+    #[cfg_attr(not(feature = "lang-rust"), allow(dead_code))]
     fn tmp(what: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("jetl-live-{what}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -204,6 +206,7 @@ mod tests {
         std::fs::canonicalize(&dir).unwrap()
     }
 
+    #[cfg_attr(not(feature = "lang-rust"), allow(dead_code))]
     fn live(root: &Path) -> LiveSource {
         let mut s = LiveSource::new(root.to_path_buf(), false, false, None);
         s.begin_request();

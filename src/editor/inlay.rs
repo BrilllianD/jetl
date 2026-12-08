@@ -490,6 +490,7 @@ mod tests {
         assert_eq!(hs.width_on_line(&rope, 0), 2);
     }
 
+    #[cfg_attr(not(feature = "lang-rust"), allow(dead_code))]
     const ADD_RS: &str = "fn add(a: i32, b: i32) -> i32 {\n    let sum = a + b;\n    sum\n}\nfn main() {\n    add(1, 2);\n}\n";
 
     fn labels(src: &str, lang: Option<&str>, lines: Range<usize>, frame: usize, values: &[(&str, &str, bool)]) -> Vec<(usize, String)> {

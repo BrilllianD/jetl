@@ -525,6 +525,7 @@ impl Buffer {
 
     /// Simulates an edit for staleness tests: bumps the version and nothing else.
     #[cfg(test)]
+    #[cfg_attr(not(feature = "lang-rust"), allow(dead_code))]
     pub(crate) fn bump_version_for_test(&mut self) {
         self.version += 1;
     }
@@ -2191,6 +2192,7 @@ fn back_to_front(edits: &[(usize, usize, usize)]) -> bool {
 }
 
 #[cfg(test)]
+#[cfg_attr(not(feature = "lang-rust"), allow(dead_code))]
 pub(crate) fn timing_text() -> (String, Vec<(std::ops::Range<usize>, String)>) {
     let mut text = String::new();
     let mut tokens = Vec::new();

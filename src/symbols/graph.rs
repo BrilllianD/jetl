@@ -295,6 +295,7 @@ mod tests {
     use super::*;
     use crate::symbols::index::{FileSymbols, SymbolBatch};
 
+    #[cfg_attr(not(feature = "lang-rust"), allow(dead_code))]
     fn indexed(files: &[(&str, &str)]) -> SymbolIndex {
         let mut parser = tree_sitter::Parser::new();
         let files = files
@@ -312,10 +313,12 @@ mod tests {
         idx
     }
 
+    #[cfg_attr(not(feature = "lang-rust"), allow(dead_code))]
     fn names(defs: &[Def]) -> Vec<(String, String)> {
         defs.iter().map(|d| (d.path.to_string(), d.symbol.name.to_string())).collect()
     }
 
+    #[cfg_attr(not(feature = "lang-rust"), allow(dead_code))]
     fn pairs(want: &[(&str, &str)]) -> Vec<(String, String)> {
         want.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect()
     }
@@ -394,8 +397,10 @@ mod tests {
     }
 
     /// `(range, symbol, is definition, enclosing range)` per occurrence, per document.
+    #[cfg_attr(not(feature = "lang-rust"), allow(dead_code))]
     type Occs<'a> = &'a [(&'a [i32], &'a str, bool, &'a [i32])];
 
+    #[cfg_attr(not(feature = "lang-rust"), allow(dead_code))]
     fn scip_of(docs: &[(&str, Occs)]) -> ScipIndex {
         use ::scip::types::{Document, Index, Occurrence, SymbolRole};
         let mut index = Index::new();

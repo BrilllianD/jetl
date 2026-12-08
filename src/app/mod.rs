@@ -3523,6 +3523,7 @@ pub(crate) mod tests {
     }
 
     /// Wait for the next `AppMsg::FallbackUsages` and return it unhandled, so a test can feed it back changed.
+    #[cfg_attr(not(feature = "lang-rust"), allow(dead_code))]
     pub(crate) async fn take_fallback(app: &mut App) -> FallbackUsages {
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
