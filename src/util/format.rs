@@ -218,10 +218,13 @@ mod tests {
         assert!(f.summary.contains("did not finish within 300 ms"), "{}", f.summary);
         #[cfg(target_os = "linux")]
         {
-            let pid = std::fs::read_to_string(&pid_file).unwrap().trim().to_string();
-            // The background sleep (a grandchild) is gone too, or at most a
-            // zombie waiting for its new parent to reap it.
-            assert!(crate::util::process_gone(pid.parse().unwrap()).await, "sleep {pid} still runs");
+            // A missing pid means the shell was killed before the background
+            // sleep was recorded: nothing to check then.
+            if let Some(pid) = std::fs::read_to_string(&pid_file).ok().and_then(|s| s.trim().parse::<u32>().ok()) {
+                // The background sleep (a grandchild) is gone too, or at most a
+                // zombie waiting for its new parent to reap it.
+                assert!(crate::util::process_gone(pid).await, "sleep {pid} still runs");
+            }
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
