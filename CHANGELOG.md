@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Each language's highlight query is compiled the first time it is needed instead of all at once when the language table is first touched, so a headless `jetl --query` with a grep hit or an outline takes about 12 ms instead of about 430 ms, and jetl starts faster (yman 580).
+
+### Fixed
+
+- A running `jetl --serve` daemon re-reads `[files]` from `config.toml` when the file changes (checked before each request, and always on the first one), so its answers match a headless `--query` after a config edit without a restart; `cache_dir` still needs a restart (yman 605).
+
 ## [0.16.0] - 2026-12-04
 
 ### Added
