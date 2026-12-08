@@ -282,23 +282,41 @@ fn digest(path: &Path, buf: &mut Vec<u8>) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Deepest chain of nested repositories (or submodules) the key follows.
+const NESTED_MAX_DEPTH: u8 = 4;
+
 /// Fingerprint of the work tree for the result cache: HEAD, the gate file and the
-/// content of every changed, staged and untracked (not ignored) file. `None` when
-/// the tree cannot be keyed (not a git work tree, unreadable path): do not cache.
+/// content of every changed, staged and untracked (not ignored) file; a nested
+/// repository or submodule is keyed by its own HEAD, status and content. `None`
+/// when the tree cannot be keyed (not a git work tree, unreadable path, a
+/// directory entry that is not a repository, nesting too deep): do not cache.
 pub fn tree_key(root: &Path) -> Option<u64> {
-    use std::os::unix::ffi::OsStrExt;
-    let top = git_blocking(root, &args(&["rev-parse", "--show-toplevel"])).ok().filter(|o| o.ok)?;
-    let top = std::path::PathBuf::from(std::ffi::OsStr::from_bytes(top.stdout.trim_ascii_end()));
     let mut buf = Vec::new();
-    let head = git_blocking(root, &args(&["rev-parse", "-q", "--verify", "HEAD"])).ok()?;
+    digest(&root.join(GATE_FILE), &mut buf).ok()?;
+    buf.extend_from_slice(&repo_key(root, 0)?.to_le_bytes());
+    Some(fnv1a64(&buf))
+}
+
+/// Key of one repository at `dir`: HEAD plus every status entry with its content;
+/// a directory entry recurses into the nested repository it holds.
+fn repo_key(dir: &Path, depth: u8) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let top = git_blocking(dir, &args(&["rev-parse", "--show-toplevel"])).ok().filter(|o| o.ok)?;
+    let top = std::path::PathBuf::from(std::ffi::OsStr::from_bytes(top.stdout.trim_ascii_end()));
+    // a plain directory entry inside a repository reports the parent as toplevel and
+    // would otherwise be keyed as the parent again, hiding its content
+    if depth > 0 && std::fs::canonicalize(&top).ok()? != std::fs::canonicalize(dir).ok()? {
+        return None;
+    }
+    let mut buf = Vec::new();
+    let head = git_blocking(dir, &args(&["rev-parse", "-q", "--verify", "HEAD"])).ok()?;
     if head.ok {
         buf.extend_from_slice(head.stdout.trim_ascii());
     } else {
         buf.extend_from_slice(b"unborn");
     }
     buf.push(b'\n');
-    digest(&root.join(GATE_FILE), &mut buf).ok()?;
-    let status = git_blocking(root, &args(&["--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=all"]))
+    let status = git_blocking(dir, &args(&["--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=all"]))
         .ok()
         .filter(|o| o.ok)?;
     for (xy, path, orig) in status_entries(&status.stdout) {
@@ -308,9 +326,13 @@ pub fn tree_key(root: &Path) -> Option<u64> {
         buf.extend_from_slice(&orig);
         buf.push(0);
         let full = top.join(std::ffi::OsStr::from_bytes(&path));
-        // a submodule or nested repository is one entry whose content the key cannot see
         if std::fs::symlink_metadata(&full).is_ok_and(|m| m.is_dir()) {
-            return None;
+            if depth + 1 > NESTED_MAX_DEPTH {
+                return None;
+            }
+            buf.push(b'r');
+            buf.extend_from_slice(&repo_key(&full, depth + 1)?.to_le_bytes());
+            continue;
         }
         digest(&full, &mut buf).ok()?;
     }
@@ -438,15 +460,39 @@ mod tests {
     }
 
     #[test]
-    fn tree_key_nested_repo_is_none() {
+    fn tree_key_nested_repo_follows_content() {
         let d = repo("nested");
-        assert!(tree_key(&d).is_some());
         let n = d.join("sub");
         std::fs::create_dir_all(&n).unwrap();
-        let out = crate::git::cli::test_git().arg("-C").arg(&n).args(["init", "-q"]).output().unwrap();
-        assert!(out.status.success());
+        let git = |args: &[&str]| {
+            let out = crate::git::cli::test_git()
+                .arg("-C")
+                .arg(&n)
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{args:?}");
+        };
+        git(&["init", "-q"]);
         std::fs::write(n.join("f"), "x").unwrap();
-        assert_eq!(tree_key(&d), None);
+        let k1 = tree_key(&d);
+        assert!(k1.is_some());
+        assert_eq!(tree_key(&d), k1);
+        std::fs::write(n.join("f"), "y").unwrap();
+        let k2 = tree_key(&d);
+        assert!(k2.is_some());
+        assert_ne!(k2, k1);
+        std::fs::write(n.join("f"), "x").unwrap();
+        assert_eq!(tree_key(&d), k1);
+        git(&["add", "f"]);
+        git(&["commit", "-qm", "one"]);
+        let k3 = tree_key(&d);
+        assert!(k3.is_some());
+        git(&["commit", "--allow-empty", "-qm", "two"]);
+        let k4 = tree_key(&d);
+        assert!(k4.is_some());
+        assert_ne!(k4, k3);
     }
 
     #[test]
