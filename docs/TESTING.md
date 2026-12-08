@@ -161,7 +161,7 @@ rest use plain file types, so every feature set gives the same frames.
 
 ## Manual: the --serve daemon
 
-Checks the per-root daemon (`jetl --serve`) by hand, without the client. Use a
+Checks the daemon of one root and binary (`jetl --serve`) by hand, without the client. Use a
 scratch runtime dir and cache dir so the real ones stay untouched. Idle exit
 (30 min) is covered by the unit test `idle_exit_flushes_and_removes_socket`.
 

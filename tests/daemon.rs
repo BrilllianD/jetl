@@ -58,7 +58,16 @@ impl Env {
     }
 
     fn query(&self, no_daemon: bool) -> Output {
+        self.query_with(no_daemon, None)
+    }
+
+    /// `config_home` replaces `XDG_CONFIG_HOME` for this one process: a headless answer follows it,
+    /// a daemon keeps the config path it started with.
+    fn query_with(&self, no_daemon: bool, config_home: Option<&Path>) -> Output {
         let mut c = self.jetl(&self.exe);
+        if let Some(home) = config_home {
+            c.env("XDG_CONFIG_HOME", home);
+        }
         if no_daemon {
             c.env("JETL_NO_DAEMON", "1");
         }
@@ -186,10 +195,17 @@ fn two_binaries_keep_their_own_daemons() {
         assert_eq!(e.query(false).stdout, want);
         assert!(e.connects(5), "no daemon for {}", exe.display());
     }
+    // A daemon keeps the config path it started with, a headless answer reads the one of its own
+    // process: with this config the headless answer hides the dotfile, so an answer that still
+    // shows it came from the daemon.
+    let alt = e.dir.join("alt");
+    std::fs::create_dir_all(alt.join("jetl")).unwrap();
+    std::fs::write(alt.join("jetl/config.toml"), "[lsp]\nenabled = false\n[files]\nshow_hidden = false\n").unwrap();
+    assert_ne!(e.query_with(true, Some(&alt)).stdout, want, "headless must follow its own config");
     let inodes = (std::fs::metadata(&sa).unwrap().ino(), std::fs::metadata(&sb).unwrap().ino());
     for exe in [&a, &b, &a, &b] {
         e.exe = exe.clone();
-        assert_eq!(e.query(false).stdout, want);
+        assert_eq!(e.query_with(false, Some(&alt)).stdout, want, "not answered by the daemon of {}", exe.display());
     }
     assert_eq!((std::fs::metadata(&sa).unwrap().ino(), std::fs::metadata(&sb).unwrap().ino()), inodes, "no daemon was replaced");
     for exe in [&a, &b] {
