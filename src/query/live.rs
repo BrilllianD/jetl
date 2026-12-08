@@ -71,6 +71,20 @@ impl LiveSource {
         self.parsed.clear();
     }
 
+    /// Swap the `[files]` flags. The symbol index stays warm; the next `index()` walks again and
+    /// drops entries no longer listed.
+    pub fn set_files(&mut self, show_hidden: bool, show_ignored: bool) {
+        if (show_hidden, show_ignored) == (self.show_hidden, self.show_ignored) {
+            return;
+        }
+        self.show_hidden = show_hidden;
+        self.show_ignored = show_ignored;
+        self.disk = HeadlessSource::new(self.root.clone(), show_hidden, show_ignored, None);
+        if self.files.is_some() {
+            self.rewalk = true;
+        }
+    }
+
     /// Watcher paths (root-relative, `/`): known files are re-parsed at once, an unknown
     /// indexable file makes the next `index()` walk the file list again. The run is immediate
     /// because `SymbolIndex::invalidate` drops the entry from the index while `snap` still holds
@@ -207,6 +221,28 @@ mod tests {
             let mut h = HeadlessSource::new(dir.clone(), false, false, None);
             assert_eq!(section(line, &mut l), section(line, &mut h), "{line}");
         }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(feature = "lang-rust")]
+    #[test]
+    fn set_files_flips_walk_and_grep() {
+        let dir = tmp("setfiles");
+        std::fs::write(dir.join("a.rs"), "fn alpha() {}\n").unwrap();
+        std::fs::write(dir.join(".h.rs"), "fn hidden_fn() { alpha(); }\n").unwrap();
+        let mut s = live(&dir);
+        assert!(!section("defs hidden_fn", &mut s).unwrap().contains(".h.rs"));
+        assert!(!section("grep alpha", &mut s).unwrap().contains(".h.rs"));
+        s.set_files(true, false);
+        s.begin_request();
+        assert!(section("defs hidden_fn", &mut s).unwrap().contains(".h.rs"));
+        assert!(section("grep alpha", &mut s).unwrap().contains(".h.rs"));
+        s.set_files(true, false);
+        assert!(!s.rewalk);
+        s.set_files(false, false);
+        s.begin_request();
+        assert!(!section("defs hidden_fn", &mut s).unwrap().contains(".h.rs"));
+        assert!(!section("grep alpha", &mut s).unwrap().contains(".h.rs"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

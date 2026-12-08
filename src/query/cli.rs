@@ -162,24 +162,22 @@ pub struct Settings {
 impl Settings {
     /// The config read `--query` does: file-tree flags and the cache directory.
     pub fn load() -> Settings {
-        let mut settings = Settings { show_hidden: false, show_ignored: false, cache_dir: None };
         match crate::config::Paths::new() {
-            Ok(paths) => {
-                let (cfg, problem) = crate::config::Config::load(&paths);
-                if let Some(m) = problem {
-                    eprintln!("jetl --query: config: {m}");
-                }
-                settings.show_hidden = cfg.files.show_hidden;
-                settings.show_ignored = cfg.files.show_ignored;
-                settings.cache_dir = Some(paths.cache_dir);
-            }
+            Ok(paths) => Settings::from_paths(&paths),
             Err(_) => {
                 let cfg = crate::config::Config::default();
-                settings.show_hidden = cfg.files.show_hidden;
-                settings.show_ignored = cfg.files.show_ignored;
+                Settings { show_hidden: cfg.files.show_hidden, show_ignored: cfg.files.show_ignored, cache_dir: None }
             }
         }
-        settings
+    }
+
+    /// The same read for known paths. The daemon calls it again when `config.toml` changes.
+    pub fn from_paths(paths: &crate::config::Paths) -> Settings {
+        let (cfg, problem) = crate::config::Config::load(paths);
+        if let Some(m) = problem {
+            eprintln!("jetl --query: config: {m}");
+        }
+        Settings { show_hidden: cfg.files.show_hidden, show_ignored: cfg.files.show_ignored, cache_dir: Some(paths.cache_dir.clone()) }
     }
 }
 
