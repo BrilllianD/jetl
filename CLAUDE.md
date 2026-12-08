@@ -53,8 +53,8 @@ Without the tool in your list, the same requests go through Bash:
   enclosing definition).
 - The working tree: `status`, and `diff [PATH]` (hunks grouped by definition), instead of
   `git status` and `git diff`.
-- The gate chain (fmt, clippy, test, MSRV test): `mcp__jetl__gates`, not cargo by hand; a repeat
-  on an unchanged tree answers from cache.
+- The gate chain (fmt, clippy, test, MSRV test, lang-rust-only test): `mcp__jetl__gates`, not cargo
+  by hand; a repeat on an unchanged tree answers from cache.
 
 ## Conventions
 

@@ -167,6 +167,10 @@ run = "cargo test"
 [[gate]]
 name = "msrv"
 run = "CARGO_INCREMENTAL=0 cargo +1.90 test"
+
+[[gate]]
+name = "lang-rust"
+run = "cargo test --no-default-features --features lang-rust"
 ```
 
 The section is headed `# gates`, then a verdict row (`verdict: pass (ran)`, `verdict: pass (cached)` or `verdict: fail (ran)`), then one row per gate: `NAME pass 1.3s`, `NAME fail 0.0s` (seconds with one decimal) or `NAME skip`. Each failed gate then gets a `## NAME` block with the last 80 lines of its output.
@@ -178,6 +182,7 @@ The section is headed `# gates`, then a verdict row (`verdict: pass (ran)`, `ver
     clippy fail 4.1s
     test skip
     msrv skip
+    lang-rust skip
     ## clippy
     ...
 

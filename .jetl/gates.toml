@@ -14,3 +14,7 @@ run = "cargo test"
 [[gate]]
 name = "msrv"
 run = "CARGO_INCREMENTAL=0 cargo +1.90 test"
+
+[[gate]]
+name = "lang-rust"
+run = "cargo test --no-default-features --features lang-rust"

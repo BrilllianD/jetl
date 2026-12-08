@@ -586,7 +586,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&r);
         let own = load(Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap().unwrap();
         let names: Vec<&str> = own.iter().map(|g| g.name.as_str()).collect();
-        assert_eq!(names, ["fmt", "clippy", "test", "msrv"]);
+        assert_eq!(names, ["fmt", "clippy", "test", "msrv", "lang-rust"]);
     }
 
     #[test]
