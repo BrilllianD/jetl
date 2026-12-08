@@ -578,6 +578,31 @@ pub(crate) mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn gates_nested_repo_cached_until_it_changes() {
+        let root = git_root("gn");
+        let sub = root.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        assert!(crate::git::cli::test_git().args(["init", "-q"]).current_dir(&sub).output().unwrap().status.success());
+        std::fs::write(sub.join("f"), "x").unwrap();
+        let count = tmp("gn-count").join("count");
+        gate_file(&root, &[("a", &format!("echo x >> {}", count.display()))]);
+        let rt = tmp("gn-rt");
+        let (handle, sock) = start(opts(&root, &rt, "b")).await;
+        let first = gates_ask(sock.clone()).await.unwrap();
+        assert!(first.out.contains("verdict: pass (ran)"), "{}", first.out);
+        let second = gates_ask(sock.clone()).await.unwrap();
+        assert_eq!(second.out, first.out.replace("(ran)", "(cached)"));
+        std::fs::write(sub.join("f"), "y").unwrap();
+        let third = gates_ask(sock).await.unwrap();
+        assert!(third.out.contains("(ran)"), "{}", third.out);
+        assert_eq!(std::fs::read_to_string(&count).unwrap().lines().count(), 2);
+        handle.abort();
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&rt);
+        let _ = std::fs::remove_dir_all(count.parent().unwrap());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn gates_run_that_changes_tree_not_cached() {
         let root = git_root("gt");
         let count = tmp("gt-count").join("count");
