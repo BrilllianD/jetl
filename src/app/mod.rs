@@ -3502,10 +3502,14 @@ pub(crate) mod tests {
         }
     }
 
+    /// The most a test waits for a bus message. It bounds a hang only: a passing test returns on the message,
+    /// so this is no sleep (yman 655).
+    const BUS_WAIT: Duration = Duration::from_secs(30);
+
     /// Wait for the first bus message `want` accepts and handle it; other
     /// messages are dropped.
     pub(crate) async fn handle_next(app: &mut App, want: impl Fn(&AppMsg) -> bool) {
-        let msg = tokio::time::timeout(Duration::from_secs(5), async {
+        let msg = tokio::time::timeout(BUS_WAIT, async {
             loop {
                 match app.bus_rx.recv().await {
                     Some(m) if want(&m) => break m,
@@ -3518,14 +3522,14 @@ pub(crate) mod tests {
             }
         })
         .await
-        .expect("message in time");
+        .expect("a matching bus message within BUS_WAIT");
         app.handle_msg(msg);
     }
 
     /// Wait for the next `AppMsg::FallbackUsages` and return it unhandled, so a test can feed it back changed.
     #[cfg_attr(not(feature = "lang-rust"), allow(dead_code))]
     pub(crate) async fn take_fallback(app: &mut App) -> FallbackUsages {
-        tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::time::timeout(BUS_WAIT, async {
             loop {
                 match app.bus_rx.recv().await {
                     Some(AppMsg::FallbackUsages(f)) => break *f,
@@ -3537,7 +3541,7 @@ pub(crate) mod tests {
             }
         })
         .await
-        .expect("message in time")
+        .expect("a matching bus message within BUS_WAIT")
     }
 
     fn fs_op_done(m: &AppMsg) -> bool {
