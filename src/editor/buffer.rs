@@ -702,6 +702,7 @@ impl Buffer {
                 sub += old_len;
             }
             inv_edits.reverse();
+            debug_assert!(back_to_front(&inv_edits), "batched undo of changes that were not stored clamped: {inv_edits:?}");
             self.semantic.map_edits(&inv_edits);
             self.inlays.map_edits(&inv_edits);
         }
@@ -4133,24 +4134,32 @@ g()
             buf.inlays.set(hints, 0, 0..1);
             buf
         };
-        let changes = vec![Change::insert(15, "zz"), Change { at: 4, old: "e".into(), new: "".into() }];
-        let (mut batch, mut each) = (setup(), setup());
+        let cases = [
+            vec![Change::insert(15, "zz"), Change { at: 4, old: "e".into(), new: "".into() }],
+            vec![Change::delete(15, "pq"), Change::insert(10, "X")],
+        ];
         let same = |a: &Buffer, e: &Buffer, step: &str| {
             let toks = |buf: &Buffer| buf.semantic.in_range(0..usize::MAX).map(|(r, n)| (r, n.to_string())).collect::<Vec<_>>();
             assert_eq!(toks(a), toks(e), "tokens after {step}");
             assert_eq!(a.inlays.all(), e.inlays.all(), "hints after {step}");
+            assert_eq!(a.text(), e.text(), "text after {step}");
         };
-        batch.apply(changes.clone(), Selection::point(0), TxKind::Other);
-        for c in &changes {
-            each.apply(vec![c.clone()], Selection::point(0), TxKind::Other);
+        for (i, changes) in cases.into_iter().enumerate() {
+            let (mut batch, mut each) = (setup(), setup());
+            batch.apply(changes.clone(), Selection::point(0), TxKind::Other);
+            for c in &changes {
+                each.apply(vec![c.clone()], Selection::point(0), TxKind::Other);
+            }
+            same(&batch, &each, &format!("apply, case {i}"));
+            assert!(batch.undo());
+            assert!(each.undo() && each.undo());
+            assert_eq!(batch.text(), text, "batch undo text, case {i}");
+            assert_eq!(each.text(), text, "each undo text, case {i}");
+            same(&batch, &each, &format!("undo, case {i}"));
+            assert!(batch.redo());
+            assert!(each.redo() && each.redo());
+            same(&batch, &each, &format!("redo, case {i}"));
         }
-        same(&batch, &each, "apply");
-        assert!(batch.undo());
-        assert!(each.undo() && each.undo());
-        same(&batch, &each, "undo");
-        assert!(batch.redo());
-        assert!(each.redo() && each.redo());
-        same(&batch, &each, "redo");
     }
 
     #[test]

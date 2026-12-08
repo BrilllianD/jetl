@@ -46,6 +46,8 @@ pub struct Transaction {
     /// a later edit merges into it, so a saved state id never matches text
     /// it did not describe.
     pub id: u64,
+    /// The changes as applied, each clamped to the rope it met
+    /// (`Buffer::apply_then`), so `Change::inverse` restores the text exactly.
     pub changes: Vec<Change>,
     pub sel_before: Selections,
     pub sel_after: Selections,
