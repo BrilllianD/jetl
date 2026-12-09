@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::Rect;
 
+use super::overlay::Overlay;
 use super::{App, Ctx, Drag, LastClick};
 use crate::actions::{Action, EditorAction};
 use crate::editor::groups::{EditorHit, GroupId};
@@ -14,7 +15,31 @@ use crate::ui::layout::{Hit, StripButton, StripDrop};
 use crate::ui::status_bar::StatusHit;
 use crate::ui::tabs::TabHit;
 
+/// The one open overlay that takes a mouse event. Not the key order: the
+/// palette and the Switcher take the mouse from Settings and Run
+/// Configurations, but not from a dialog, the main menu bar or a context menu.
+/// Otherwise the first open variant of `Overlay::ALL`.
+fn mouse_target(is_open: impl Fn(Overlay) -> bool) -> Option<Overlay> {
+    let modal = [Overlay::Dialog, Overlay::MenuBar, Overlay::Menu].into_iter().any(&is_open);
+    if !modal && let Some(o) = [Overlay::Palette, Overlay::Switcher].into_iter().find(|&o| is_open(o)) {
+        return Some(o);
+    }
+    Overlay::ALL.into_iter().find(|&o| is_open(o))
+}
+
 impl App {
+    fn overlay_contains(&self, o: Overlay, x: u16, y: u16) -> bool {
+        match o {
+            Overlay::Dialog => self.dialog.as_ref().is_some_and(|d| d.contains(x, y)),
+            Overlay::Settings => self.settings.as_ref().is_some_and(|s| s.contains(x, y)),
+            Overlay::RunConfigs => self.run_configs.as_ref().is_some_and(|s| s.contains(x, y)),
+            Overlay::MenuBar => self.menu_bar.as_ref().is_some_and(|b| b.contains(x, y)),
+            Overlay::Menu => self.menu.as_ref().is_some_and(|c| c.contains(x, y)),
+            Overlay::Palette => self.palette.as_ref().is_some_and(|p| p.contains(x, y)),
+            Overlay::Switcher => self.switcher.as_ref().is_some_and(|s| s.contains(x, y)),
+        }
+    }
+
     pub(super) fn resolve_clicks(&mut self, m: &MouseEvent) -> u8 {
         let MouseEventKind::Down(button) = m.kind else { return 0 };
         let now = Instant::now();
@@ -38,12 +63,12 @@ impl App {
     fn handle_mouse_inner(&mut self, m: MouseEvent) {
         // Motion matters to drags and to the menus' hover highlight; other
         // motion only moves the strip tooltip, redrawn when it changes.
-        if m.kind == MouseEventKind::Moved && self.drag.is_none() && self.menu.is_none() && self.menu_bar.is_none() {
-            let free = self.palette.is_none()
-                && self.switcher.is_none()
-                && self.dialog.is_none()
-                && self.settings.is_none()
-                && self.run_configs.is_none();
+        if m.kind == MouseEventKind::Moved
+            && self.drag.is_none()
+            && !self.overlay_is_open(Overlay::Menu)
+            && !self.overlay_is_open(Overlay::MenuBar)
+        {
+            let free = !self.overlay_open();
             let hover = if free { self.layout.strip_hit(m.column, m.row) } else { None };
             let toolbar = if free { self.layout.toolbar_hit(m.column, m.row) } else { None };
             if hover != self.strip_hover || toolbar != self.toolbar_hover {
@@ -61,13 +86,7 @@ impl App {
         // A click on a toast closes it. Toasts are laid out around overlays;
         // the guard keeps a click on an overlay with its overlay in case a
         // rect is stale.
-        let over_overlay = self.palette.as_ref().is_some_and(|p| p.contains(m.column, m.row))
-            || self.switcher.as_ref().is_some_and(|s| s.contains(m.column, m.row))
-            || self.dialog.as_ref().is_some_and(|d| d.contains(m.column, m.row))
-            || self.settings.as_ref().is_some_and(|s| s.contains(m.column, m.row))
-            || self.run_configs.as_ref().is_some_and(|s| s.contains(m.column, m.row))
-            || self.menu.as_ref().is_some_and(|c| c.contains(m.column, m.row))
-            || self.menu_bar.as_ref().is_some_and(|b| b.contains(m.column, m.row));
+        let over_overlay = Overlay::ALL.into_iter().any(|o| self.overlay_contains(o, m.column, m.row));
         if matches!(m.kind, MouseEventKind::Down(_)) && !over_overlay && self.toasts.dismiss_at(m.column, m.row) {
             self.drag = None;
             return;
@@ -120,57 +139,52 @@ impl App {
             }
         }
         // A release ends a drag under any overlay (one may have opened mid-drag).
-        if matches!(m.kind, MouseEventKind::Up(_))
-            && (self.palette.is_some()
-                || self.switcher.is_some()
-                || self.dialog.is_some()
-                || self.settings.is_some()
-                || self.run_configs.is_some()
-                || self.menu_bar.is_some()
-                || self.menu.is_some())
-        {
+        if matches!(m.kind, MouseEventKind::Up(_)) && self.overlay_open() {
             self.drag = None;
         }
-        if self.palette.is_some() && self.dialog.is_none() && self.menu.is_none() && self.menu_bar.is_none() {
-            if let Some(res) = self.palette.as_mut().and_then(|p| p.handle_mouse(&mouse)) {
-                self.finish_palette(res);
-            }
-            self.workspace_symbols_sync();
-            return;
-        }
-        if self.switcher.is_some() && self.dialog.is_none() && self.menu.is_none() && self.menu_bar.is_none() {
-            self.switcher_mouse(&mouse);
-            return;
-        }
-        if let Some(d) = &mut self.dialog {
-            if let Some(res) = d.handle_mouse(&mouse) {
-                let d = self.dialog.take().unwrap();
-                self.finish_dialog(d.id, res);
-            }
-            return;
-        }
-        if self.settings.is_some() {
-            self.settings_mouse(&mouse);
-            return;
-        }
-        if self.run_configs.is_some() {
-            self.run_configs_mouse(&mouse);
-            return;
-        }
-        if self.menu_bar.is_some() {
-            self.main_menu_mouse(&mouse);
-            return;
-        }
-        if let Some(menu) = &mut self.menu {
-            match menu.handle_mouse(&mouse) {
-                Some(crate::ui::menu::MenuResult::Run(a)) => {
-                    self.menu = None;
-                    self.perform(a);
+        match mouse_target(|o| self.overlay_is_open(o)) {
+            Some(Overlay::Palette) => {
+                if let Some(res) = self.palette.as_mut().and_then(|p| p.handle_mouse(&mouse)) {
+                    self.finish_palette(res);
                 }
-                Some(crate::ui::menu::MenuResult::Cancel) => self.menu = None,
-                None => {}
+                self.workspace_symbols_sync();
+                return;
             }
-            return;
+            Some(Overlay::Switcher) => {
+                self.switcher_mouse(&mouse);
+                return;
+            }
+            Some(Overlay::Dialog) => {
+                if let Some(res) = self.dialog.as_mut().and_then(|d| d.handle_mouse(&mouse)) {
+                    let d = self.dialog.take().unwrap();
+                    self.finish_dialog(d.id, res);
+                }
+                return;
+            }
+            Some(Overlay::Settings) => {
+                self.settings_mouse(&mouse);
+                return;
+            }
+            Some(Overlay::RunConfigs) => {
+                self.run_configs_mouse(&mouse);
+                return;
+            }
+            Some(Overlay::MenuBar) => {
+                self.main_menu_mouse(&mouse);
+                return;
+            }
+            Some(Overlay::Menu) => {
+                match self.menu.as_mut().and_then(|m| m.handle_mouse(&mouse)) {
+                    Some(crate::ui::menu::MenuResult::Run(a)) => {
+                        self.menu = None;
+                        self.perform(a);
+                    }
+                    Some(crate::ui::menu::MenuResult::Cancel) => self.menu = None,
+                    None => {}
+                }
+                return;
+            }
+            None => {}
         }
 
         // A press while a drag is active means its release was lost.
