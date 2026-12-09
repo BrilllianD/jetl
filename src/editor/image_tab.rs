@@ -39,7 +39,6 @@ impl ImageTab {
     }
 
     /// Swap in a new image; the cached cells belong to the old one.
-    #[allow(dead_code, reason = "first caller is the clean reload (yman 652, Task 4), which removes this allow")]
     pub(crate) fn set_image(&mut self, image: Image) {
         self.image = image;
         self.cache.clear();

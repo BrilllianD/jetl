@@ -171,6 +171,20 @@ impl App {
             }
             return;
         }
+        let is_image = self.editor.index_of(&path).is_some_and(|i| self.editor.buffers[i].image.is_some());
+        let result = match result {
+            Ok(bytes) if is_image => {
+                let mut sink = Vec::new();
+                if self.editor.reload_clean_bytes(&path, bytes, &mut sink) {
+                    tracing::info!("reloaded image {} after an outside change", path.display());
+                }
+                for c in sink {
+                    self.history.capture(c);
+                }
+                return;
+            }
+            other => other,
+        };
         let text = match result.map(String::from_utf8) {
             Ok(Ok(text)) => text,
             Ok(Err(_)) => return tracing::debug!("{} is no longer UTF-8; not reloaded", path.display()),

@@ -102,7 +102,8 @@ impl Editor {
 
     /// Like `reload_clean`, from raw disk bytes: invalid UTF-8 is taken
     /// lossily and marks the tab lossy; a NUL in the first 8192 bytes means
-    /// binary and the tab is left alone.
+    /// binary and the tab is left alone. An image tab decodes the bytes and
+    /// swaps the image in; bytes that do not decode leave the old one.
     pub fn reload_clean_bytes(&mut self, path: &Path, bytes: Vec<u8>, sink: &mut Vec<Capture>) -> bool {
         let Some(i) = self.index_of(path) else { return false };
         let id = self.buffers[i].id;
@@ -110,7 +111,16 @@ impl Editor {
         let b = &mut self.buffers[i];
         // A tab opened for a missing file has no mtime; the file now exists.
         let appeared = b.disk_mtime.is_none() && super::buffer::file_mtime(path).is_some();
-        if b.dirty() || !(b.changed_on_disk() || appeared) || bytes[..bytes.len().min(8192)].contains(&0) {
+        if b.dirty() || !(b.changed_on_disk() || appeared) {
+            return false;
+        }
+        if let Some(t) = b.image.as_deref_mut() {
+            let Ok(image) = crate::ui::image::decode(&bytes) else { return false };
+            t.set_image(image);
+            b.disk_mtime = super::buffer::file_mtime(path);
+            return true;
+        }
+        if bytes[..bytes.len().min(8192)].contains(&0) {
             return false;
         }
         let (text, lossy) = match String::from_utf8(bytes) {

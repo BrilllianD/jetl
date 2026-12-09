@@ -1282,6 +1282,40 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Opens a 2x2 red PNG, rewrites it with `bytes` and delivers the read.
+    async fn rewrite_open_png(name: &str, bytes: Vec<u8>) -> (App, std::path::PathBuf, std::path::PathBuf) {
+        let (mut app, dir) = test_app(name);
+        let p = app.workspace.root.join("pic.png");
+        std::fs::write(&p, crate::editor::image_tab::test_png(2, 2, [255, 0, 0, 255])).unwrap();
+        app.open_file(p.clone(), true);
+        handle_next(&mut app, |m| matches!(m, AppMsg::FileLoaded { .. })).await;
+        std::fs::write(&p, bytes.clone()).unwrap();
+        let old = app.editor.buffers[0].disk_mtime.unwrap() - std::time::Duration::from_secs(5);
+        app.editor.buffers[0].disk_mtime = Some(old);
+        let g = app.workspace.generation;
+        let mtime = crate::editor::buffer::file_mtime(&p);
+        app.handle_msg(AppMsg::DiskText { generation: g, path: p.clone(), mtime, result: Ok(bytes) });
+        (app, dir, p)
+    }
+
+    #[tokio::test]
+    async fn an_image_tab_reloads_new_bytes() {
+        let new = crate::editor::image_tab::test_png(4, 3, [0, 0, 255, 255]);
+        let (app, dir, p) = rewrite_open_png("png-reload", new).await;
+        let t = app.editor.buffers[0].image.as_deref().expect("still an image tab");
+        assert_eq!((t.image().width(), t.image().height()), (4, 3));
+        assert_eq!(app.editor.buffers[0].disk_mtime, crate::editor::buffer::file_mtime(&p));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn text_bytes_keep_the_old_image() {
+        let (app, dir, _p) = rewrite_open_png("png-reload-text", b"hello".to_vec()).await;
+        let t = app.editor.buffers[0].image.as_deref().expect("still an image tab");
+        assert_eq!((t.image().width(), t.image().height()), (2, 2));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[tokio::test]
     async fn a_png_preview_is_the_preview_tab() {
         let (mut app, dir, _a, _b) = preview_app("preview-png");
