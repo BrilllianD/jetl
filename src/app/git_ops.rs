@@ -290,6 +290,10 @@ mod tests {
         let n = app.notifications.last().unwrap();
         assert_eq!((n.level, n.text.as_str()), (Level::Info, "Not a git repository"));
         assert!(!app.layout.is_visible(ToolWindowId::Git));
+        // TabStash is outside the tool-window show list, so only the gate keeps the window hidden.
+        app.perform(Action::Git(GitAction::TabStash));
+        assert!(!app.layout.is_visible(ToolWindowId::Git));
+        assert!(!app.focus.is(crate::ui::focus::PanelId::Git));
         let count = app.notifications.len();
         app.perform(Action::Git(GitAction::Escape));
         assert_eq!(app.notifications.len(), count);
@@ -301,6 +305,34 @@ mod tests {
         ])]);
         let m = app.menu.as_ref().unwrap();
         assert!(m.items.iter().all(|i| i.enabled));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn context_menu_is_untouched_unless_the_repo_is_known_missing() {
+        use crate::event::Effect;
+        use crate::ui::menu::{ContextMenu, MenuItem};
+        let (mut app, dir) = test_app("ctx-untouched");
+        assert_eq!(app.git.has_repo(), None);
+        let mut off = MenuItem::new("Off", Action::Git(GitAction::Fetch));
+        off.enabled = false;
+        let build = || {
+            let mut first = MenuItem::new("Plain", Action::Git(GitAction::Push));
+            first.enabled = false;
+            let mut sub = MenuItem::submenu("Sub", vec![off.clone()]);
+            sub.enabled = true;
+            Effect::ContextMenu(ContextMenu::new(vec![first, sub], 0, 0))
+        };
+        for repo in [None, Some(true)] {
+            if repo.is_some() {
+                init_repo(&app, &[("a.txt", "a\n")]);
+                feed_status(&mut app, 1);
+            }
+            assert_eq!(app.git.has_repo(), repo);
+            app.apply_effects(vec![build()]);
+            let m = app.menu.take().unwrap();
+            assert!(m.items[1].enabled, "{repo:?}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
