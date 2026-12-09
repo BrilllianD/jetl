@@ -15,6 +15,7 @@ pub mod disasm;
 pub mod fake;
 pub mod launch_json;
 pub mod panel;
+pub(crate) mod prepare;
 pub(crate) mod procs;
 pub mod protocol;
 pub(crate) mod rows;
