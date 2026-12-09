@@ -33,7 +33,7 @@ impl ImageTab {
         Self { image, cache: Vec::new() }
     }
 
-    #[allow(dead_code, reason = "read by the tests; no other caller yet (yman 652)")]
+    #[cfg(test)]
     pub(crate) fn image(&self) -> &Image {
         &self.image
     }
@@ -91,7 +91,6 @@ impl Editor {
     }
 }
 
-/// A PNG of one colour, the fixture of every image test.
 impl Editor {
     /// An action on the active image tab: `None` when it is not one, or when
     /// the action works as on any tab; every other action is swallowed, so
@@ -106,6 +105,7 @@ impl Editor {
     }
 }
 
+/// A PNG of one colour, the fixture of every image test.
 #[cfg(test)]
 pub(crate) fn test_png(w: u32, h: u32, px: [u8; 4]) -> Vec<u8> {
     let img = ::image::RgbaImage::from_pixel(w, h, ::image::Rgba(px));
@@ -202,6 +202,7 @@ mod tests {
             }
         });
         assert!(fx.is_empty());
+        assert!(!ed.find_focused() && ed.buffers[1].view.search.is_none(), "Find opens no find bar");
         assert_eq!(ed.buffers[1].rope().len_chars(), 0);
         assert!(!ed.buffers[1].dirty());
         with_cx(|cx| {
