@@ -483,6 +483,12 @@ pub struct GitService {
     status_seq: SeqSource,
     /// At most one status walk at a time.
     status: crate::util::coalesce::Coalesce,
+    /// The last applied status; None before the first and after a failed one.
+    snapshot: Option<StatusSnapshot>,
+    /// The last status failure, "{:#}" of the error.
+    status_error: Option<String>,
+    /// Seq of the last applied status (0 after set_root).
+    status_applied: u64,
     blob_seq: SeqSource,
     blame_seq: SeqSource,
     /// Orders branch list loads.
@@ -517,6 +523,9 @@ impl GitService {
             next_id: 1,
             status_seq: SeqSource::new(),
             status: Default::default(),
+            snapshot: None,
+            status_error: None,
+            status_applied: 0,
             blob_seq: SeqSource::new(),
             blame_seq: SeqSource::new(),
             branches_seq: SeqSource::new(),
@@ -538,6 +547,9 @@ impl GitService {
         self.generation = generation;
         self.busy.clear();
         self.status.reset();
+        self.snapshot = None;
+        self.status_error = None;
+        self.status_applied = 0;
     }
 
     #[cfg(test)]
@@ -578,6 +590,43 @@ impl GitService {
         if self.status.done() {
             self.spawn_status();
         }
+    }
+
+    /// Store a status result unless a newer one was applied already (an
+    /// equal seq is accepted). An error clears the snapshot. Returns
+    /// whether it applied.
+    pub fn apply_status(&mut self, seq: u64, result: Result<StatusSnapshot>) -> bool {
+        if seq < self.status_applied {
+            return false;
+        }
+        self.status_applied = seq;
+        match result {
+            Ok(s) => {
+                self.snapshot = Some(s);
+                self.status_error = None;
+            }
+            Err(e) => {
+                self.snapshot = None;
+                self.status_error = Some(format!("{e:#}"));
+            }
+        }
+        true
+    }
+
+    pub fn snapshot(&self) -> Option<&StatusSnapshot> {
+        self.snapshot.as_ref()
+    }
+
+    pub fn status_error(&self) -> Option<&str> {
+        self.status_error.as_deref()
+    }
+
+    pub fn in_progress(&self) -> Option<model::InProgress> {
+        self.snapshot.as_ref().and_then(|s| s.in_progress)
+    }
+
+    pub fn branch_label(&self) -> Option<String> {
+        self.snapshot.as_ref().and_then(|s| s.label())
     }
 
     fn spawn_status(&self) {
@@ -1053,6 +1102,33 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn apply_status_keeps_the_newest_and_set_root_clears_it() {
+        use crate::git::model::InProgress;
+        let snap = |b: &str| StatusSnapshot { branch: Some(b.into()), ..Default::default() };
+        let dir = std::env::temp_dir();
+        let (mut g, _rx) = service(&dir, 1);
+        assert!(g.apply_status(2, Ok(snap("b2"))));
+        assert_eq!(g.branch_label().as_deref(), Some("b2"));
+        assert!(!g.apply_status(1, Ok(snap("b1"))));
+        assert_eq!(g.branch_label().as_deref(), Some("b2"));
+        assert!(g.apply_status(2, Ok(snap("b2b"))), "an equal seq is accepted");
+        assert_eq!(g.branch_label().as_deref(), Some("b2b"));
+        assert!(g.apply_status(3, Err(anyhow::anyhow!("boom"))));
+        assert!(g.snapshot().is_none());
+        assert_eq!(g.status_error(), Some("boom"));
+        assert_eq!(g.branch_label(), None);
+        let ip = InProgress { kind: InProgressKind::Merge, step: None };
+        let s = StatusSnapshot { in_progress: Some(ip), ..snap("b4") };
+        assert!(g.apply_status(4, Ok(s)));
+        assert_eq!(g.status_error(), None);
+        assert_eq!(g.in_progress(), Some(ip));
+        g.set_root(dir.clone(), 2);
+        assert!(g.snapshot().is_none());
+        assert!(g.status_error().is_none());
+        assert!(g.apply_status(1, Ok(snap("n"))));
     }
 
     #[tokio::test]

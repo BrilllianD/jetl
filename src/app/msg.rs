@@ -181,17 +181,22 @@ impl App {
         match msg {
             GitMsg::Status { seq, result, .. } => {
                 self.git.status_done();
-                let prev_head = self.git_panel.snapshot().map(|s| s.head.clone());
-                let mut cx = ctx!(self);
-                let applied = self.git_panel.set_status(seq, result, &mut cx);
-                let fx = cx.effects;
-                self.apply_effects(fx);
-                if !applied {
+                let prev_head = self.git.snapshot().map(|s| s.head.clone());
+                if !self.git.apply_status(seq, result) {
                     return;
                 }
+                let mirror = match self.git.snapshot() {
+                    Some(s) => Ok(s.clone()),
+                    None => Err(anyhow::anyhow!("{}", self.git.status_error().unwrap_or_default())),
+                };
+                let mut cx = ctx!(self);
+                // Mirrors the service's gate until the panel reads GitService (Slice 13).
+                self.git_panel.set_status(seq, mirror, &mut cx);
+                let fx = cx.effects;
+                self.apply_effects(fx);
                 self.offer_conflicts();
                 self.offer_next_conflict();
-                let snap = self.git_panel.snapshot();
+                let snap = self.git.snapshot();
                 self.project.set_git_status(snap.map(|s| s.tree.clone()).unwrap_or_default());
                 // A new HEAD changes every gutter base.
                 if snap.map(|s| s.head.clone()) != prev_head {

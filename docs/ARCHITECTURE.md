@@ -317,7 +317,7 @@ Four tags, and one rule for popups:
 - **Seq** orders repeated requests of the same kind within a generation, so
   an older request that finishes late cannot overwrite a newer result. Two rules, both in `util::seq`: `is_newest(seq, newest)`, where only the latest request's answer may apply (a newer one is in flight or done), and `Applied::accept(seq)`, where any answer newer than the last applied one may apply (`FileIndex::seq`, `RunState::tasks_seq`, the yman snapshot and tags); every check names its rule in a comment. The requests:
   `Coverage` (`CoverageState::seq`: only the newest load; hiding, a `[coverage] lcov` change and a root switch bump it; paths the watcher reports while a load runs are marked stale in its result),
-  `GitMsg::Status` (`GitPanel::set_status`), `GitMsg::Blob` (per buffer,
+  `GitMsg::Status` (`GitService::apply_status`), `GitMsg::Blob` (per buffer,
   `Buffer::diff_base_seq`), `GitMsg::Blame` (per buffer, `BlameState::seq`;
   a buffer whose column was hidden meanwhile drops it),
   `GitMsg::Branches`, `GitMsg::Stashes`, `GitMsg::HeadMessage` and `AppMsg::Worktrees` (only the newest load: `util::seq::is_newest` against `GitService::branches_seq`, `stashes_seq`, `head_message_seq`, `worktrees_seq`), `FileIndex` (`FileIndex::seq`), `TreeLoaded`
