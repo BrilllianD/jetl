@@ -26,11 +26,13 @@ fn verb(change: &StatusChange) -> String {
 }
 
 impl App {
-    /// Called from the render arm of the window: wants the tracker, syncs the
-    /// rows and asks for the selected task's details.
-    pub(crate) fn sync_tasks(&mut self) {
+    /// From `App::on_shown` and the Tasks actions: wants the tracker the first time, syncs the rows and
+    /// asks for the selected task's details. Returns whether it started a load.
+    pub(crate) fn sync_tasks(&mut self) -> bool {
+        let mut started = false;
         if !self.yman.is_wanted() {
             self.yman.want();
+            started = true;
         }
         self.tasks.sync(&self.yman);
         if let Some(id) = self.tasks.selected_id()
@@ -39,7 +41,9 @@ impl App {
             let id = id.to_string();
             self.yman.load_task(&id);
             self.tasks.requested = Some(id);
+            started = true;
         }
+        started
     }
 
     pub(super) fn perform_tasks(&mut self, a: TasksAction) {
@@ -341,6 +345,8 @@ mod tests {
     fn draw(app: &mut App, w: u16, h: u16) -> String {
         let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(w, h)).unwrap();
         let buf = term.draw(|f| crate::ui::render(app, f)).unwrap().buffer.clone();
+        // a frame then its on-shown hook, as the event loop does
+        app.on_shown();
         let mut out = String::new();
         for y in 0..buf.area.height {
             for x in 0..buf.area.width {
@@ -390,6 +396,26 @@ mod tests {
         let text = draw(&mut app, 100, 30);
         assert!(text.contains("yman is not installed"), "{text}");
         assert!(text.contains("F5 retries"), "{text}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_frame_shows_new_rows_before_its_hook() {
+        let (mut app, dir) = test_app("tasks-rows");
+        app.yman.program = "jetl-no-such-yman-xyz".into();
+        app.toggle_tool_window(ToolWindowId::Tasks);
+        set_snapshot(&mut app.yman, sample());
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 30)).unwrap();
+        let buf = term.draw(|f| crate::ui::render(&mut app, f)).unwrap().buffer.clone();
+        let mut text = String::new();
+        for y in 0..buf.area.height {
+            for x in 0..buf.area.width {
+                text.push_str(buf[(x, y)].symbol());
+            }
+            text.push('\n');
+        }
+        assert!(text.contains("Fix the parser"), "{text}");
+        assert!(!app.yman.is_wanted(), "the draw started the tracker");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

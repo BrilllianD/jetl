@@ -4,15 +4,16 @@
 use super::{App, Ctx};
 
 impl App {
-    /// From the TODO window's render arm: the first show of a root starts its scan.
-    pub(crate) fn sync_todo(&mut self) {
+    /// From `App::on_shown`: the first show of a root starts its scan. Returns whether it started one.
+    pub(crate) fn sync_todo(&mut self) -> bool {
         if self.todo.started() {
-            return;
+            return false;
         }
         let mut cx = ctx!(self);
         self.todo.scan(&mut cx);
         let fx = cx.effects;
         self.apply_effects(fx);
+        true
     }
 }
 

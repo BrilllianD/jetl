@@ -771,13 +771,17 @@ impl App {
         Ok(())
     }
 
-    /// Runs after each drawn frame for every tool window that frame drew; rendering starts no work, this hook
-    /// does. Each arm is idempotent: it runs on every frame the window is drawn.
+    /// Runs after each drawn frame for every tool window that frame drew. Rendering starts no background work
+    /// (no process, scan or load) and may only sync in-memory view state; this hook starts the work. Each arm
+    /// is idempotent: it runs on every frame the window is drawn and returns whether it started something,
+    /// which asks for a redraw.
     pub(crate) fn on_shown(&mut self) {
         let mut started = false;
         for (tw, area) in std::mem::take(&mut self.drawn) {
             started |= match tw {
                 ToolWindowId::Terminal => self.terminal_shown(area),
+                ToolWindowId::Tasks => self.sync_tasks(),
+                ToolWindowId::Todo => self.sync_todo(),
                 _ => false,
             };
         }
