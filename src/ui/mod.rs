@@ -65,7 +65,7 @@ pub fn render_tool_window(app: &mut App, frame: &mut Frame, tw: ToolWindowId, r:
         ToolWindowId::Find => app.find.render(frame, r, focused, theme),
         ToolWindowId::EventLog => app.event_log.render(frame, r, focused, theme, &app.notifications),
         ToolWindowId::Run => app.run_panel.render(frame, r, focused, theme, app.run.selected.as_deref()),
-        ToolWindowId::Terminal => app.render_terminal(frame, r, focused, theme),
+        ToolWindowId::Terminal => app.terminal.render(frame, r, focused, theme, app.theme_truecolor),
         ToolWindowId::Problems => {
             let hint = if app.config.lsp.enabled {
                 "No problems reported by the language servers"

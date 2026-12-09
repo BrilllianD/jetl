@@ -8,12 +8,10 @@
 use std::time::Instant;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use ratatui::Frame;
 use ratatui::layout::Rect;
 
 use super::App;
 use crate::config::keymap::KeyCombo;
-use crate::config::theme::Theme;
 use crate::event::Level;
 use crate::terminal::panel::Status;
 use crate::terminal::pty::{Session, Spec};
@@ -58,12 +56,6 @@ impl App {
                 self.terminal.active_mut().failed(e);
             }
         }
-    }
-
-    /// Draw the Terminal window, starting the shell when there is none.
-    pub(crate) fn render_terminal(&mut self, frame: &mut Frame, area: Rect, focused: bool, theme: &Theme) {
-        self.terminal_shown(area);
-        self.terminal.render(frame, area, focused, theme, self.theme_truecolor);
     }
 
     /// A frame drew the Terminal window at `area`: start the active tab's shell when it has none.
@@ -142,7 +134,7 @@ impl App {
     }
 
     /// Add a tab, make it active, show and focus the window. Its shell starts
-    /// on the next frame, like the first one.
+    /// on the first frame that draws it (`on_shown`).
     pub(super) fn new_terminal_tab(&mut self) {
         self.terminal.push();
         if !self.layout.is_visible(ToolWindowId::Terminal) {
@@ -231,6 +223,35 @@ mod tests {
     fn draw_ui(app: &mut App) {
         let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
         term.draw(|f| crate::ui::render(app, f)).unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_hook_after_a_frame_starts_the_shell_once() {
+        let (mut app, dir) = test_app("term-hook");
+        app.perform(Action::App(AppAction::ToggleToolWindow(ToolWindowId::Terminal)));
+        draw_ui(&mut app);
+        assert_eq!(app.terminal.active().status, Status::Idle, "drawing starts no shell");
+
+        let rect = app.drawn.iter().find(|(tw, _)| *tw == ToolWindowId::Terminal).expect("Terminal drawn").1;
+        let inner = app.terminal.text_area(rect);
+        app.dirty_frame = false;
+        app.on_shown();
+        assert!(app.terminal.active().running());
+        assert_eq!(app.terminal.active().size(), (inner.height, inner.width));
+        assert!(app.dirty_frame);
+        let pid = app.terminal.active().pid();
+        assert!(pid.is_some());
+
+        draw_ui(&mut app);
+        app.on_shown();
+        assert_eq!(app.terminal.active().pid(), pid, "a repeat frame keeps the shell");
+
+        app.layout.hide(ToolWindowId::Terminal);
+        app.terminal.reset();
+        draw_ui(&mut app);
+        app.on_shown();
+        assert_eq!(app.terminal.active().status, Status::Idle, "a hidden window starts nothing");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn click(app: &mut App, button: MouseButton, r: ratatui::layout::Rect) {
