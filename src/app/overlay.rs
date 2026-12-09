@@ -1,6 +1,10 @@
 //! The overlays over the main window. Declaration order of `Overlay` is the
-//! key routing order, top first. A new overlay adds a variant and its arm in
-//! `App::overlay_is_open`.
+//! key routing order, top first. A new overlay adds a variant, its place in
+//! `Overlay::ALL` in that same key routing order (and the array length), its
+//! arm in `App::overlay_is_open` and in every other exhaustive `match` the
+//! compiler then names, its place in `OVERLAY_DRAW` in `src/ui/mod.rs` (draw
+//! order), and a decision on `mouse_target` in `src/app/mouse.rs`,
+//! `takes_caret`, `swallows_paste` and `tool_strip::overlay_open`.
 
 use super::App;
 

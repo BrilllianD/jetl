@@ -34,8 +34,14 @@ use ratatui::style::Style;
 use ratatui::widgets::{Block, BorderType, Borders};
 
 use crate::app::App;
+use crate::app::overlay::Overlay;
 use crate::config::theme::Theme;
 use crate::ui::focus::{Dock, PanelId, ToolWindowId};
+
+/// Draw order of the overlays, bottom first. Not the key order
+/// (`Overlay::ALL`); each variant appears exactly once.
+const OVERLAY_DRAW: [Overlay; 7] =
+    [Overlay::Palette, Overlay::Switcher, Overlay::Menu, Overlay::MenuBar, Overlay::Settings, Overlay::RunConfigs, Overlay::Dialog];
 
 /// A bordered tool window frame. Returns the inner area.
 pub fn tool_window_block<'a>(title: &'a str, focused: bool, theme: &Theme) -> Block<'a> {
@@ -157,43 +163,64 @@ pub fn render(app: &mut App, frame: &mut Frame) {
     tool_strip::render_tooltip(app, frame, area);
     toolbar::render_tooltip(app, frame, area);
 
-    if let Some(p) = &mut app.palette {
-        p.render(frame, area, &theme);
-    }
-    if let Some(s) = &mut app.switcher {
-        s.render(frame, area, &theme);
-    }
-    if let Some(m) = &mut app.menu {
-        m.render(frame, area, &theme);
-    }
-    if let Some(m) = &mut app.menu_bar {
-        m.render(frame, area, &theme);
-    }
-    if let Some(s) = &mut app.settings {
-        s.covered = app.dialog.is_some();
-        s.render(frame, area, &theme);
-    }
-    if let Some(s) = &mut app.run_configs {
-        s.render(frame, area, &theme);
-    }
-    if let Some(d) = &mut app.dialog {
-        d.render(frame, area, &theme);
+    for o in OVERLAY_DRAW {
+        match o {
+            Overlay::Palette => {
+                if let Some(p) = &mut app.palette {
+                    p.render(frame, area, &theme);
+                }
+            }
+            Overlay::Switcher => {
+                if let Some(s) = &mut app.switcher {
+                    s.render(frame, area, &theme);
+                }
+            }
+            Overlay::Menu => {
+                if let Some(m) = &mut app.menu {
+                    m.render(frame, area, &theme);
+                }
+            }
+            Overlay::MenuBar => {
+                if let Some(m) = &mut app.menu_bar {
+                    m.render(frame, area, &theme);
+                }
+            }
+            Overlay::Settings => {
+                let covered = app.dialog.is_some();
+                if let Some(s) = &mut app.settings {
+                    s.covered = covered;
+                    s.render(frame, area, &theme);
+                }
+            }
+            Overlay::RunConfigs => {
+                if let Some(s) = &mut app.run_configs {
+                    s.render(frame, area, &theme);
+                }
+            }
+            Overlay::Dialog => {
+                if let Some(d) = &mut app.dialog {
+                    d.render(frame, area, &theme);
+                }
+            }
+        }
     }
     // Toasts are drawn last but never over an overlay, so a visible toast is
     // always clickable. The menu bar's own row is row 0, which toasts never use.
-    let mut avoid: Vec<ratatui::layout::Rect> = [
-        app.palette.as_ref().map(|p| p.rect()),
-        app.switcher.as_ref().map(|s| s.rect()),
-        app.menu_bar.as_ref().map(|b| b.dropdown().rect()),
-        app.settings.as_ref().map(|s| s.rect()),
-        app.run_configs.as_ref().map(|s| s.rect()),
-        app.dialog.as_ref().map(|d| d.rect()),
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
-    if let Some(m) = &app.menu {
-        avoid.extend(m.rects());
+    let mut avoid: Vec<Rect> = Vec::new();
+    for o in Overlay::ALL {
+        match o {
+            Overlay::Palette => avoid.extend(app.palette.as_ref().map(|p| p.rect())),
+            Overlay::Switcher => avoid.extend(app.switcher.as_ref().map(|s| s.rect())),
+            Overlay::Settings => avoid.extend(app.settings.as_ref().map(|s| s.rect())),
+            Overlay::RunConfigs => avoid.extend(app.run_configs.as_ref().map(|s| s.rect())),
+            Overlay::Dialog => avoid.extend(app.dialog.as_ref().map(|d| d.rect())),
+            Overlay::MenuBar => avoid.extend(app.menu_bar.as_ref().map(|b| b.dropdown().rect())),
+            Overlay::Menu => {
+                if let Some(m) = &app.menu {
+                    avoid.extend(m.rects());
+                }
+            }
+        }
     }
     // Toasts keep left of the right strip so its buttons stay visible and clickable.
     let strip = app.layout.rects.strip_right;
@@ -202,4 +229,17 @@ pub fn render(app: &mut App, frame: &mut Frame) {
         toast_area.width = strip.x - area.x;
     }
     app.toasts.render(frame, toast_area, &theme, &avoid, &app.editor.gutter_rects(), std::time::Instant::now());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn overlay_draw_lists_each_overlay_once() {
+        assert_eq!(OVERLAY_DRAW.len(), Overlay::ALL.len());
+        for o in Overlay::ALL {
+            assert_eq!(OVERLAY_DRAW.iter().filter(|&&d| d == o).count(), 1, "{o:?}");
+        }
+    }
 }
