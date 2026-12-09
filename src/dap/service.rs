@@ -530,9 +530,11 @@ mod tests {
         crate::util::proc::new_session(&mut cmd);
         let mut child = cmd.spawn().expect("spawn sh");
         let leader = child.id().expect("leader pid");
+        let _cleanup = crate::util::KillGroupOnDrop(leader);
         let mut lines = tokio::io::BufReader::new(child.stdout.take().expect("piped stdout")).lines();
         let line = tokio::time::timeout(Duration::from_secs(10), lines.next_line()).await.expect("sh printed no pid within 10 s");
         let grandchild: u32 = line.expect("read").expect("a pid line").trim().parse().expect("numeric pid");
+        assert!(crate::util::process_running(grandchild) && crate::util::process_running(leader), "the group runs before the drop");
         drop(BuildGroup(Arc::new(AtomicU32::new(leader))));
         assert!(crate::util::process_gone(grandchild).await, "the grandchild still runs after the group was dropped");
         assert!(crate::util::process_gone(leader).await, "the group leader still runs after the group was dropped");
