@@ -928,8 +928,10 @@ pub(crate) mod tests {
         let (moved, notice) = Session::load_or_move_aside(&dir, &root);
         assert_eq!(moved, Some(full_session(&root)));
         assert!(notice.is_none());
+        let loaded = moved.unwrap();
+        assert_eq!(loaded.version, 1, "the 0.17.0 fixture is format 1");
         std::fs::remove_file(&file).unwrap();
-        full_session(&root).save(&dir).unwrap();
+        loaded.save(&dir).unwrap();
         assert_eq!(std::fs::read_to_string(&file).unwrap(), V0_17_0, "saved bytes differ from tests/fixtures/session-0.17.0.json");
         let _ = std::fs::remove_dir_all(&dir);
     }

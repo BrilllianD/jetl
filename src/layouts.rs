@@ -12,7 +12,7 @@ use crate::ui::focus::{Side, ToolWindowId};
 use crate::util::named_store::{Named, NamedOp, NamedStore};
 
 /// The placement part of [`crate::session::SessionLayout`]: same field names
-/// and serde attributes (a parity test in `workspace.rs` keeps them equal).
+/// and serde attributes (a parity test in `session.rs` keeps them equal).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LayoutPlacement {
     /// Tool window open on each side.
