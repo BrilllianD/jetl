@@ -94,9 +94,11 @@ pub enum AppMsg {
         /// A read for the debugger: the ticket of `DebugState::view` when it began. `None` for every other open.
         view: Option<u64>,
     },
-    /// A read for the preview tab (App::preview_file); kept only while the Project tree still selects path.
+    /// A read for the preview tab (App::preview_file); kept only while it is the newest request, the Project panel has focus and the Project tree still selects path.
     PreviewLoaded {
         generation: u64,
+        /// The request's ticket (`App::preview_ticket`); a result that is not the newest is dropped.
+        ticket: u64,
         path: PathBuf,
         mtime: Option<std::time::SystemTime>,
         result: std::io::Result<Vec<u8>>,

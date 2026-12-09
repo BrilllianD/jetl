@@ -1,6 +1,8 @@
 //! Background results: `AppMsg` dispatch, git results, file loads.
 
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::{App, Ctx};
 use crate::event::{AppMsg, Level};
@@ -33,11 +35,17 @@ impl App {
                 } else if let Some(ticket) = view {
                     self.debug_file_loaded(ticket, path, mtime, result, focus);
                 } else {
-                    self.file_loaded(path, mtime, result, focus, None);
+                    self.file_loaded(path.clone(), mtime, result, focus, None);
+                    // An explicit load of the preview's path (a double click during its read) promotes it.
+                    if let Some(i) = self.editor.index_of(&path)
+                        && self.editor.preview() == Some(self.editor.buffers[i].id)
+                    {
+                        self.editor.set_preview(None);
+                    }
                 }
             }
-            AppMsg::PreviewLoaded { generation, path, mtime, result } => {
-                if generation == self.workspace.generation {
+            AppMsg::PreviewLoaded { generation, ticket, path, mtime, result } => {
+                if generation == self.workspace.generation && ticket == self.preview_ticket.load(Ordering::Relaxed) {
                     self.preview_loaded(path, mtime, result)
                 } else {
                     tracing::debug!("dropping stale preview load of {}", path.display())
@@ -607,8 +615,15 @@ impl App {
 
     /// Open `path` as the preview tab without taking focus: an open tab is only activated,
     /// otherwise the file is read off the main loop and finished in `preview_loaded`.
+    /// Every request takes a new ticket, so only the newest one's result is kept, and a read
+    /// that is already superseded when its turn comes does not touch the disk. Nothing happens
+    /// once the Project panel has lost focus.
     pub(super) fn preview_file(&mut self, path: PathBuf) {
         if self.editor.merge_active() {
+            return;
+        }
+        let ticket = self.preview_ticket.fetch_add(1, Ordering::Relaxed) + 1;
+        if !self.focus.is(PanelId::Project) {
             return;
         }
         if let Some(i) = self.editor.index_of(&path) {
@@ -616,20 +631,21 @@ impl App {
             self.editor.activate(i, &mut cx);
             return;
         }
-        let (tx, generation) = (self.bus_tx.clone(), self.workspace.generation);
+        let (tx, generation, latest) = (self.bus_tx.clone(), self.workspace.generation, Arc::clone(&self.preview_ticket));
         tokio::task::spawn_blocking(move || {
-            let mtime = crate::editor::buffer::file_mtime(&path);
-            let result = std::fs::read(&path);
-            let _ = tx.send(AppMsg::PreviewLoaded { generation, path, mtime, result });
+            if let Some(msg) = read_preview(generation, ticket, &latest, path) {
+                let _ = tx.send(msg);
+            }
         });
     }
 
-    /// Finish a preview read. Kept only while the key is on and the Project tree still
-    /// selects `path`, so a run of arrow keys leaves no stray tabs. The new tab is marked
+    /// Finish a preview read. Kept only while the key is on, the Project panel has focus and the
+    /// Project tree still selects `path`, so a run of arrow keys leaves no stray tabs. The new tab is marked
     /// as the preview and the previous preview is closed only as `Editor::preview()`
     /// returns it, that is clean and never edited, so no unsaved work is lost.
     pub(super) fn preview_loaded(&mut self, path: PathBuf, mtime: Option<std::time::SystemTime>, result: std::io::Result<Vec<u8>>) {
         if !(self.config.files.preview_on_select
+            && self.focus.is(PanelId::Project)
             && !self.editor.merge_active()
             && self.project.selected_row().is_some_and(|r| r.path == path))
         {
@@ -680,10 +696,6 @@ impl App {
         };
         let fresh = self.editor.index_of(&path).is_none();
         let i = self.editor.open_text(path.clone(), &text, lossy, &self.theme);
-        // An explicit load of the preview's path (a double click during its read) promotes it.
-        if !fresh && self.editor.preview() == Some(self.editor.buffers[i].id) {
-            self.editor.set_preview(None);
-        }
         if fresh && mtime.is_some() {
             // The stamp of the read, not of the file now: a write since then must stay visible to `changed_on_disk`.
             // No stamp (the file could not be stamped) leaves the one `open_text` took.
@@ -760,6 +772,17 @@ impl App {
             tracing::info!("reloaded {n} buffer(s) after a git operation");
         }
     }
+}
+
+/// The read of one preview request: `None`, with the disk untouched, when a newer request
+/// has taken the ticket since.
+fn read_preview(generation: u64, ticket: u64, latest: &AtomicU64, path: PathBuf) -> Option<AppMsg> {
+    if latest.load(Ordering::Relaxed) != ticket {
+        return None;
+    }
+    let mtime = crate::editor::buffer::file_mtime(&path);
+    let result = std::fs::read(&path);
+    Some(AppMsg::PreviewLoaded { generation, ticket, path, mtime, result })
 }
 
 /// Where `open_file_at` and `open_file_at_utf16` put the caret.
@@ -1208,7 +1231,78 @@ mod tests {
         app.apply_effects(vec![Effect::PreviewFile(b.clone())]);
         assert_eq!(app.editor.buffers.len(), 1);
         assert_eq!(app.editor.preview(), Some(app.editor.buffers[ib].id));
+        assert!(app.focus.is(PanelId::Project));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_debugger_load_of_the_preview_file_leaves_it_the_preview() {
+        let (mut app, dir, a, _b) = preview_app("preview-debug-load");
+        preview(&mut app, &a).await;
+        let id = app.editor.preview();
+        assert!(id.is_some());
+        // What `debug_file_loaded` calls after its checks.
+        let target = Some(GotoTarget::Char { line: 0, col: 0 });
+        app.file_loaded(a.clone(), crate::editor::buffer::file_mtime(&a), Ok(b"a\n".to_vec()), false, target);
+        assert_eq!(app.editor.preview(), id);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_preview_result_after_the_focus_left_the_tree_is_dropped() {
+        let (mut app, dir, a, b) = preview_app("preview-focus-left");
+        app.open_file(b.clone(), true);
+        handle_next(&mut app, |m| matches!(m, AppMsg::FileLoaded { .. })).await;
+        let before = app.editor.active_buffer().map(|x| x.path.clone());
+        app.focus.set(PanelId::Project);
+        assert!(app.project.select_path(&a));
+        app.apply_effects(vec![Effect::PreviewFile(a.clone())]);
+        app.focus.set(PanelId::Editor);
+        handle_next(&mut app, |m| matches!(m, AppMsg::PreviewLoaded { .. })).await;
+        assert!(app.editor.index_of(&a).is_none());
+        assert_eq!(app.editor.buffers.len(), 1);
+        assert_eq!(app.editor.active_buffer().map(|x| x.path.clone()), before);
+        // The already-open branch obeys the same rule.
+        app.open_file(a.clone(), true);
+        handle_next(&mut app, |m| matches!(m, AppMsg::FileLoaded { .. })).await;
+        app.focus.set(PanelId::Editor);
+        assert!(app.project.select_path(&b));
+        app.apply_effects(vec![Effect::PreviewFile(b.clone())]);
+        assert_eq!(app.editor.active_buffer().map(|x| x.path.clone()), Some(Some(a.clone())));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn only_the_newest_preview_ticket_is_kept() {
+        let (mut app, dir, a, _b) = preview_app("preview-ticket");
+        assert!(app.project.select_path(&a));
+        app.apply_effects(vec![Effect::PreviewFile(a.clone()), Effect::PreviewFile(a.clone())]);
+        let generation = app.workspace.generation;
+        let msg = |ticket, text: &str| AppMsg::PreviewLoaded {
+            generation,
+            ticket,
+            path: a.clone(),
+            mtime: None,
+            result: Ok(text.as_bytes().to_vec()),
+        };
+        app.handle_msg(msg(1, "stale\n"));
+        assert!(app.editor.buffers.is_empty(), "the older request's result is dropped");
+        app.handle_msg(msg(2, "fresh\n"));
+        assert_eq!(app.editor.buffers.len(), 1);
+        assert_eq!(app.editor.buffers[0].text(), "fresh\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_superseded_preview_read_touches_no_file() {
+        let latest = AtomicU64::new(2);
+        let missing = PathBuf::from("/nonexistent-jetl-preview/never-read.txt");
+        assert!(read_preview(0, 1, &latest, missing.clone()).is_none());
+        let Some(AppMsg::PreviewLoaded { ticket, result, .. }) = read_preview(0, 2, &latest, missing) else {
+            panic!("the newest ticket reads");
+        };
+        assert_eq!(ticket, 2);
+        assert!(result.is_err(), "the read happened and failed");
     }
 
     #[tokio::test]
@@ -1286,6 +1380,7 @@ mod tests {
         assert_eq!(app.editor.buffers.len(), 2);
         app.perform(Action::Tree(TreeAction::Open));
         assert_eq!(app.editor.preview(), None);
+        app.focus.set(PanelId::Project);
         step(&mut app, TreeAction::Up).await;
         assert_eq!(app.editor.buffers.len(), 3);
         let ia = app.editor.index_of(&a).unwrap();

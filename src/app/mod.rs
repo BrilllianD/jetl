@@ -167,6 +167,8 @@ pub struct App {
     pub(crate) drawn: Vec<(ToolWindowId, Rect)>,
     needs_clear: bool,
     pub bus_tx: UnboundedSender<AppMsg>,
+    /// The newest preview request (`App::preview_file`); older reads and results are dropped.
+    preview_ticket: std::sync::Arc<std::sync::atomic::AtomicU64>,
     bus_rx: UnboundedReceiver<AppMsg>,
     drag: Option<Drag>,
     last_click: Option<LastClick>,
@@ -429,6 +431,7 @@ impl App {
             drawn: Vec::new(),
             needs_clear: false,
             bus_tx,
+            preview_ticket: Default::default(),
             bus_rx,
             drag: None,
             last_click: None,

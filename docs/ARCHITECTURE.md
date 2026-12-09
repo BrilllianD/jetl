@@ -281,13 +281,15 @@ directory walks) or a tokio task (the `git` CLI). Every tool or user-code child 
 
 The bus is one unbounded channel, so the messages one task sends arrive in the order it sent them; messages of different tasks have no order. Handlers rely on that: the `RunOutput` batches of a run arrive before its `RunExited` (`run::process::drive` sends both), a debug session's `DapBody::Ended` is its last message (`dap/mod.rs`, "Always last"), and a language server's `LspMsg::Failed` or `LspMsg::Exited` comes after everything the client sent before (the client's driver task sends it once its loop has ended). A new producer whose handler needs its data before its end sends both from the same task.
 
+`PreviewLoaded` (the read behind `files.preview_on_select`) has more drop rules than its generation: it is dropped when the key is off, the merge resolver is open, the Project panel has lost focus, the tree selects another path, or a newer preview request exists (every `App::preview_file` takes a ticket from `App::preview_ticket`, carried in the message). A request whose ticket is already superseded when its blocking task starts skips the read.
+
 `GitMsg::Diff` goes to `Editor::set_diff` by reference first, then to `GitPanel::set_diff` by value; each pane (a diff tab's and the panel's three) drops a key it does not show.
 
 Four tags, and one rule for popups:
 
 - **Generation** (`Workspace::generation`) is bumped by every root switch
   (`Workspace::switch_root`). Every result that depends on the root carries
-  it: `FileLoaded`, `SessionLoaded`, `BranchSetLoaded` (also checked against the swap number), `FileIndex`, `TreeLoaded`,
+  it: `FileLoaded`, `PreviewLoaded`, `SessionLoaded`, `BranchSetLoaded` (also checked against the swap number), `FileIndex`, `TreeLoaded`,
   `Worktrees`, `Find`, `SearchTab`, `Coverage`, `ReplaceDone`, `FsChanged`, `WatcherStarted`,
   `DiskText`, `FsOpDone`, `Symbols`, `ImportEdges`, `HierarchyIndexChildren`, `PaletteFiltered`, `Paste`, `Formatted`, `Piped`, `RunOutput`,
   `RunExited`, `RunTasks`, `DebugOutput`, `DebugBuilt`, `DebugReady`, `DebugProcesses`, `DebugAdapterMemory`, `FallbackUsages`, `TerminalOutput`, `LspWatched`, `LspWatcherStarted`, `CleanTexts`, `Todo`, `Scip`, `Compared`, `RenamePreview`, every `LspMsg`, every `DapMsg`, `Locations`, `QuickDefinition`, `RecentLocations`, `EditsApplied`, `Dependencies`, every
