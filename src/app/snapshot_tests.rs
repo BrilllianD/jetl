@@ -1471,6 +1471,89 @@ async fn app_project_tree() {
     assert_snapshot!("app_project_tree", snapshot(&term, &marks, Some(left)));
 }
 
+/// The text of the cells in `r`, one line per row.
+fn area_text(term: &Terminal<TestBackend>, r: Rect) -> String {
+    let buf = term.backend().buffer();
+    let mut out = String::new();
+    for y in r.y..r.y + r.height {
+        for x in r.x..r.x + r.width {
+            out.push_str(buf[(x, y)].symbol());
+        }
+        out.push('\n');
+    }
+    out
+}
+
+/// The first cell of `r` where `name` starts on a row (ASCII text only).
+fn find_in_area(term: &Terminal<TestBackend>, r: Rect, name: &str) -> Option<(u16, u16)> {
+    let rows = area_text(term, r);
+    rows.lines().enumerate().find_map(|(i, line)| line.find(name).map(|col| (r.x + col as u16, r.y + i as u16)))
+}
+
+/// The foreground of the cell where `name` starts in `r`.
+fn name_fg(term: &Terminal<TestBackend>, r: Rect, name: &str) -> Option<ratatui::style::Color> {
+    let (x, y) = find_in_area(term, r, name)?;
+    term.backend().buffer()[(x, y)].fg.into()
+}
+
+#[tokio::test]
+async fn stale_git_status_changes_neither_panel_tree_nor_conflicts() {
+    let mut fx = stable_app("stale-git-status");
+    let app = &mut fx.app;
+    let root = app.workspace.root.clone();
+    for name in ["alpha.rs", "beta.rs", "c.rs"] {
+        std::fs::write(root.join(name), "").unwrap();
+    }
+    load_tree(app);
+    app.toggle_tool_window(ToolWindowId::Git);
+    let modified = FileStatus::Modified.style(&app.theme).fg;
+    let untracked = FileStatus::Untracked.style(&app.theme).fg;
+    assert_ne!(modified, untracked);
+    let entry = |rel: &str, section, status| ChangeEntry { section, status, rel: rel.into(), abs: root.join(rel), old_rel: None };
+    let snap = |entries: Vec<ChangeEntry>, tree: Vec<(&str, FileStatus)>| StatusSnapshot {
+        workdir: root.clone(),
+        entries,
+        tree: tree.into_iter().map(|(rel, st)| (root.join(rel), st)).collect(),
+        branch: Some("main".into()),
+        head: None,
+        in_progress: None,
+    };
+    let a = snap(vec![entry("alpha.rs", Section::Unstaged, FileStatus::Modified)], vec![("alpha.rs", FileStatus::Modified)]);
+    let b = snap(
+        vec![entry("beta.rs", Section::Untracked, FileStatus::Untracked), entry("c.rs", Section::Unstaged, FileStatus::Conflicted)],
+        vec![("beta.rs", FileStatus::Untracked), ("c.rs", FileStatus::Conflicted)],
+    );
+    let generation = app.git.generation;
+
+    // The fresh status A, then the stale B: A stays everywhere.
+    app.handle_msg(AppMsg::Git(GitMsg::Status { generation, seq: 2, result: Ok(a) }));
+    app.pending_conflicts = true;
+    app.handle_msg(AppMsg::Git(GitMsg::Status { generation, seq: 1, result: Ok(b.clone()) }));
+    let term = draw_app(app, 120, 30);
+    let (bottom, left) = (app.layout.rects.bottom, app.layout.rects.left);
+    let panel = area_text(&term, bottom);
+    assert!(panel.contains("alpha.rs"), "{panel}");
+    assert!(!panel.contains("beta.rs") && !panel.contains("c.rs"), "{panel}");
+    assert_eq!(name_fg(&term, left, "alpha.rs"), modified);
+    assert_ne!(name_fg(&term, left, "beta.rs"), untracked);
+    assert!(app.conflicted().is_empty());
+    assert!(app.dialog.is_none());
+
+    // The next fresh status B changes all three.
+    app.handle_msg(AppMsg::Git(GitMsg::Status { generation, seq: 3, result: Ok(b) }));
+    assert!(app.dialog.is_some(), "the conflict offer opens with the fresh status");
+    app.dialog = None;
+    app.notifications.clear();
+    app.notification_shown = false;
+    let term = draw_app(app, 120, 30);
+    let panel = area_text(&term, bottom);
+    assert!(panel.contains("beta.rs") && panel.contains("c.rs"), "{panel}");
+    assert!(!panel.contains("alpha.rs"), "{panel}");
+    assert_eq!(name_fg(&term, left, "beta.rs"), untracked);
+    assert_ne!(name_fg(&term, left, "alpha.rs"), modified);
+    assert_eq!(app.conflicted(), ["c.rs"]);
+}
+
 /// The tree with a folder and several file kinds, two tabs open, and
 /// file icons in `mode`.
 // The active tab is Cargo.toml: the status bar names its language only with lang-toml.
