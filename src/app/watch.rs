@@ -23,6 +23,11 @@ impl LinkWatch {
     pub(super) fn targets(&self) -> &[PathBuf] {
         &self.targets
     }
+
+    #[cfg(test)]
+    pub(super) fn watching(&self) -> bool {
+        self.watcher.is_some()
+    }
 }
 
 /// The canonical targets of the symlink tabs that lie outside the root, sorted and deduplicated.
@@ -74,11 +79,18 @@ impl App {
         if targets == self.link_watch.targets {
             return;
         }
-        self.link_watch.watcher = None;
-        if !targets.is_empty() {
+        if targets.is_empty() {
+            self.link_watch.watcher = None;
+        } else {
+            // Start the new watcher before dropping the old one, so a write to a retained
+            // target is never unwatched. On failure keep the old one and the old targets,
+            // so the next tab change retries.
             match watch::start_targets(&targets, self.workspace.generation, self.bus_tx.clone()) {
                 Ok(w) => self.link_watch.watcher = Some(w),
-                Err(e) => tracing::warn!("cannot watch symlink targets outside the project: {e:#}"),
+                Err(e) => {
+                    tracing::warn!("cannot watch symlink targets outside the project: {e:#}");
+                    return;
+                }
             }
         }
         self.link_watch.targets = targets;

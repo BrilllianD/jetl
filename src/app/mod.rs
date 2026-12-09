@@ -3195,6 +3195,70 @@ pub(crate) mod tests {
         assert_eq!(d.id, DialogId::OverwriteExternal(app.editor.buffers[0].id));
         assert!(app.editor.buffers[0].text().starts_with("mine "));
         assert!(app.editor.buffers[0].dirty());
+
+        // Dirty tab, atomic replace (temp file renamed over the target): same prompt.
+        // The tab asks once per conflict, so re-arm it as if the first prompt were settled.
+        app.editor.buffers[0].autosave_conflict = false;
+        std::fs::write(&tmp, "D\n").unwrap();
+        set_mtime(&tmp, stamp + Duration::from_secs(10));
+        std::fs::rename(&tmp, &target).unwrap();
+        handle_next(&mut app, |m| matches!(m, AppMsg::FsChanged { .. })).await;
+        let d = app.dialog.take().expect("a replaced target asks");
+        assert_eq!(d.id, DialogId::OverwriteExternal(app.editor.buffers[0].id));
+        assert!(app.editor.buffers[0].text().starts_with("mine "));
+        assert!(app.editor.buffers[0].dirty());
+        let _ = std::fs::remove_dir_all(&outside);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn failed_link_watch_restart_keeps_the_old_watcher_and_targets() {
+        use std::os::unix::fs::PermissionsExt;
+        let (mut app, dir) = test_app("link-watch-fail");
+        let outside =
+            std::fs::canonicalize(std::env::temp_dir()).unwrap().join(format!("jetl-test-link-watch-fail-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&outside);
+        let (d1, d2) = (outside.join("d1"), outside.join("d2"));
+        std::fs::create_dir_all(&d1).unwrap();
+        std::fs::create_dir_all(&d2).unwrap();
+        let g = app.workspace.generation;
+        let open = |app: &mut App, name: &str, target: &std::path::Path| {
+            std::fs::write(target, "A\n").unwrap();
+            let link = app.workspace.root.join(name);
+            std::os::unix::fs::symlink(target, &link).unwrap();
+            app.handle_msg(AppMsg::FileLoaded {
+                generation: g,
+                path: link.clone(),
+                mtime: crate::editor::buffer::file_mtime(&link),
+                result: Ok(b"A\n".to_vec()),
+                focus: true,
+                view: None,
+            });
+        };
+        let (t1, t2) = (d1.join("t.txt"), d2.join("t.txt"));
+        app.config.files.watch = true;
+        open(&mut app, "l1.txt", &t1);
+        app.watch_link_targets();
+        assert!(app.link_watch.watching());
+        assert_eq!(app.link_watch.targets(), std::slice::from_ref(&t1));
+        // Both parents become unreadable: still resolvable, no longer watchable.
+        for d in [&d1, &d2] {
+            std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o300)).unwrap();
+        }
+        if std::fs::read_dir(&d1).is_ok() {
+            // Running as root: permissions do not bite.
+            let _ = std::fs::remove_dir_all(&outside);
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        }
+        open(&mut app, "l2.txt", &t2);
+        app.watch_link_targets();
+        assert!(app.link_watch.watching(), "the old watcher stays when the restart fails");
+        assert_eq!(app.link_watch.targets(), std::slice::from_ref(&t1));
+        for d in [&d1, &d2] {
+            std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
         let _ = std::fs::remove_dir_all(&outside);
         let _ = std::fs::remove_dir_all(&dir);
     }
