@@ -154,4 +154,34 @@ mod tests {
         assert!(!shown.contains("s3cr3t"), "the stored input leaked as text: {shown}");
         assert!(!shown.contains("115, 51, 99"), "the stored input leaked as a byte list: {shown}");
     }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    #[allow(clippy::field_reassign_with_default)] // RunState has a Drop impl: struct update syntax cannot move out of it
+    async fn dropping_the_state_kills_the_whole_group() {
+        use std::process::Stdio;
+        use tokio::io::AsyncBufReadExt;
+
+        let mut cmd = tokio::process::Command::new("sh");
+        cmd.args(["-c", "sleep 30 & echo $!; wait"]).stdout(Stdio::piped());
+        crate::util::proc::new_session(&mut cmd);
+        let mut child = cmd.spawn().expect("spawn sh");
+        let leader = child.id().expect("leader pid");
+        let mut lines = tokio::io::BufReader::new(child.stdout.take().expect("piped stdout")).lines();
+        let grandchild: u32 = lines.next_line().await.expect("read").expect("a pid line").trim().parse().expect("numeric pid");
+
+        let mut run = RunState::default();
+        run.job = Some(Job {
+            run: 1,
+            name: "t".into(),
+            pid: Arc::new(AtomicU32::new(leader)),
+            task: tokio::spawn(std::future::pending::<()>()).abort_handle(),
+            gate: Arc::new(RunGate::new(process::MAX_QUEUED)),
+            stopped: false,
+        });
+        drop(run);
+
+        assert!(crate::util::process_gone(grandchild).await, "the grandchild still runs after the state was dropped");
+        assert!(crate::util::process_gone(leader).await, "the group leader still runs after the state was dropped");
+    }
 }
