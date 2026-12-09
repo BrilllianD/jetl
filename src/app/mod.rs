@@ -1225,6 +1225,10 @@ impl App {
 
     fn perform_action(&mut self, action: Action) {
         self.dirty_frame = true;
+        if self.git_repo_missing(&action) {
+            self.notify(Level::Info, "Not a git repository");
+            return;
+        }
         let mut cx = ctx!(self);
         let handled = match &action {
             Action::App(a) => {

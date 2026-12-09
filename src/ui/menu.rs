@@ -92,6 +92,25 @@ impl ContextMenu {
         Self { items, selected, x, y, rect: Rect::default(), scroll: 0, shift: false, sub: None }
     }
 
+    /// Disable every row whose action `off` accepts, and every submenu left
+    /// with no selectable row. The selection moves off a disabled row.
+    pub fn disable_where(&mut self, off: impl Fn(&Action) -> bool) {
+        fn walk(items: &mut [MenuItem], off: &dyn Fn(&Action) -> bool) {
+            for it in items {
+                if !it.children.is_empty() {
+                    walk(&mut it.children, off);
+                    it.enabled &= it.children.iter().any(MenuItem::selectable);
+                } else if it.action.as_ref().is_some_and(off) {
+                    it.enabled = false;
+                }
+            }
+        }
+        walk(&mut self.items, &off);
+        if !self.items.get(self.selected).is_some_and(MenuItem::selectable) {
+            self.selected = self.items.iter().position(MenuItem::selectable).unwrap_or(0);
+        }
+    }
+
     fn step(&mut self, forward: bool) {
         let n = self.items.len();
         let mut i = self.selected;
@@ -336,7 +355,7 @@ impl ContextMenu {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::actions::{AppAction, TreeAction};
+    use crate::actions::{AppAction, GitAction, TreeAction};
     use crossterm::event::{KeyModifiers, MouseEventKind};
 
     fn menu() -> ContextMenu {
@@ -349,6 +368,27 @@ mod tests {
             10,
             5,
         )
+    }
+
+    #[test]
+    fn disable_where_disables_rows_parents_and_moves_the_selection() {
+        let mut m = ContextMenu::new(
+            vec![
+                MenuItem::new("Push", Action::Git(GitAction::Push)),
+                MenuItem::new("Toolbar", Action::App(AppAction::ToggleToolbar)),
+                MenuItem::submenu("Git", vec![MenuItem::new("Fetch", Action::Git(GitAction::Fetch))]),
+            ],
+            0,
+            0,
+        );
+        assert_eq!(m.selected, 0);
+        m.disable_where(|a| matches!(a, Action::Git(_)));
+        assert!(!m.items[0].enabled);
+        assert!(m.items[1].enabled);
+        assert!(!m.items[2].enabled);
+        assert_eq!(m.selected, 1);
+        let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+        assert_eq!(m.handle_key(enter), Some(MenuResult::Run(Action::App(AppAction::ToggleToolbar))));
     }
 
     #[test]

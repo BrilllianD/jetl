@@ -30,6 +30,7 @@ impl App {
                 Effect::Dialog(d) => self.dialog = Some(d),
                 Effect::SaveAs { id, then } => self.ask_save_as(id, then),
                 Effect::ContextMenu(mut m) => {
+                    m.disable_where(|a| self.git_repo_missing(a));
                     self.fill_shortcuts(&mut m.items);
                     self.menu_bar = None;
                     self.menu = Some(m);

@@ -269,6 +269,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn no_repo_gates_context_menus_and_keys() {
+        use crate::actions::AppAction;
+        use crate::event::Effect;
+        use crate::ui::focus::ToolWindowId;
+        use crate::ui::menu::{ContextMenu, MenuItem};
+        let (mut app, dir) = test_app("no-repo-ctx");
+        feed_status(&mut app, 1);
+        assert_eq!(app.git.has_repo(), Some(false));
+        let menu = |rows: Vec<MenuItem>| Effect::ContextMenu(ContextMenu::new(rows, 0, 0));
+        app.apply_effects(vec![menu(vec![
+            MenuItem::new("Show History", Action::Git(GitAction::FileHistory)),
+            MenuItem::new("Hide Toolbar", Action::App(AppAction::ToggleToolbar)),
+        ])]);
+        let m = app.menu.as_ref().unwrap();
+        assert!(!m.items[0].enabled);
+        assert!(m.items[1].enabled);
+        app.menu = None;
+        app.perform(Action::Git(GitAction::Push));
+        let n = app.notifications.last().unwrap();
+        assert_eq!((n.level, n.text.as_str()), (Level::Info, "Not a git repository"));
+        assert!(!app.layout.is_visible(ToolWindowId::Git));
+        let count = app.notifications.len();
+        app.perform(Action::Git(GitAction::Escape));
+        assert_eq!(app.notifications.len(), count);
+        init_repo(&app, &[("a.txt", "a\n")]);
+        feed_status(&mut app, 2);
+        app.apply_effects(vec![menu(vec![
+            MenuItem::new("Continue", Action::Git(GitAction::ContinueOperation)),
+            MenuItem::new("History", Action::Git(GitAction::FileHistory)),
+        ])]);
+        let m = app.menu.as_ref().unwrap();
+        assert!(m.items.iter().all(|i| i.enabled));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
     async fn rebase_conflict_stage_and_continue() {
         let (mut app, dir) = test_app("rebase-continue");
         with_history(&mut app);
