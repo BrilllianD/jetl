@@ -735,3 +735,486 @@ impl Session {
         Ok(())
     }
 }
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    pub(crate) fn temp_dir(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("jetl-test-session-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        d
+    }
+
+    pub(crate) fn set_of(root: &Path, names: &[&str]) -> BranchSet {
+        BranchSet { files: names.iter().map(|n| SessionFile { path: root.join(n), ..Default::default() }).collect(), ..Default::default() }
+    }
+
+    pub(crate) fn file_names(set: &BranchSet) -> Vec<String> {
+        set.files.iter().map(|f| f.path.file_name().unwrap().to_string_lossy().into_owned()).collect()
+    }
+
+    #[test]
+    fn unknown_tool_windows_in_the_layout_are_dropped() {
+        let dir = temp_dir("unknown-windows");
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = Path::new("/tmp/p");
+        let text = r#"{"root":"/tmp/p","files":[],"run_config":"kept","layout":{"left":"Bogus","left_w":30,"bottom_h":10,"git_tab":"Commit","show_hidden":false,"show_ignored":false,"right":"Git","sides":[["Bogus","Right"],["Git","Right"]],"left2":"Bogus","order":["Bogus","Git"]}}"#;
+        std::fs::write(Session::file_for(&dir, root), text).unwrap();
+        let s = Session::load(&dir, root).expect("the session loads");
+        assert_eq!(s.run_config, Some("kept".into()));
+        let l = s.layout.expect("layout");
+        assert_eq!(l.left, None);
+        assert_eq!(l.bottom, None);
+        assert_eq!(l.right, Some(ToolWindowId::Git));
+        assert_eq!(l.sides, vec![(ToolWindowId::Git, Side::Right)]);
+        assert_eq!(l.left2, None);
+        assert_eq!(l.order, vec![ToolWindowId::Git]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fnv_is_stable() {
+        assert_eq!(fnv1a64(b""), 0xcbf29ce484222325);
+        assert_eq!(fnv1a64(b"a"), 0xaf63dc4c8601ec8c);
+        assert_ne!(Session::file_for(Path::new("/s"), Path::new("/tmp/a")), Session::file_for(Path::new("/s"), Path::new("/tmp/b")));
+    }
+
+    #[test]
+    fn session_json_round_trip() {
+        let dir = temp_dir("roundtrip");
+        let root = PathBuf::from("/tmp/some/project");
+        let s = Session {
+            version: SESSION_VERSION,
+            root: root.clone(),
+            files: vec![
+                SessionFile {
+                    path: root.join("src/main.rs"),
+                    line: 10,
+                    col: 4,
+                    scroll_line: 2,
+                    scroll_col: 0,
+                    bookmarks: vec![3, 40, 50],
+                    bookmark_digits: vec![(7, 40)],
+                    bookmark_letters: vec![('K', 3)],
+                    bookmark_groups: vec![("API".into(), 3)],
+                    breakpoints: vec![2, 40],
+                    breakpoint_specs: vec![SessionBreakpointSpec { line: 40, condition: Some("n > 1".into()), ..Default::default() }],
+                    pinned: true,
+                    folds: vec![SessionFold { start_line: 2, start_col: 10, end_line: 5, end_col: 1 }],
+                    wrap: Some(true),
+                },
+                SessionFile {
+                    path: root.join("README.md"),
+                    line: 0,
+                    col: 0,
+                    scroll_line: 0,
+                    scroll_col: 3,
+                    bookmarks: vec![],
+                    bookmark_digits: vec![],
+                    bookmark_letters: vec![],
+                    bookmark_groups: vec![],
+                    breakpoints: vec![],
+                    breakpoint_specs: vec![],
+                    pinned: false,
+                    folds: vec![],
+                    wrap: None,
+                },
+            ],
+            active: Some(1),
+            recent: vec![1, 0],
+            layout: Some(SessionLayout {
+                left: Some(ToolWindowId::Structure),
+                left_w: 40,
+                bottom: Some(ToolWindowId::Git),
+                bottom_h: 12,
+                git_tab: GitTab::Log,
+                show_hidden: false,
+                show_ignored: true,
+                right: None,
+                right_w: None,
+                sides: vec![],
+                tasks: None,
+                order: vec![],
+                unpinned: vec![],
+                split: vec![],
+                left2: None,
+                bottom2: None,
+                right2: None,
+                left2_h: None,
+                bottom2_w: None,
+                right2_h: None,
+                undocked: vec![],
+            }),
+            expanded: vec![PathBuf::from("src"), PathBuf::from("src/app")],
+            splits: Some(SessionSplits {
+                tree: SessionNode::Split {
+                    axis: Axis::Horizontal,
+                    ratio: 400,
+                    a: Box::new(SessionNode::Leaf(SessionGroup {
+                        views: vec![SessionView { file: 1, ..Default::default() }],
+                        active: Some(0),
+                    })),
+                    b: Box::new(SessionNode::Leaf(SessionGroup {
+                        views: vec![SessionView {
+                            file: 0,
+                            line: 3,
+                            col: 1,
+                            scroll_line: 2,
+                            scroll_col: 0,
+                            pinned: true,
+                            folds: vec![SessionFold { start_line: 0, start_col: 4, end_line: 9, end_col: 0 }],
+                            wrap: Some(false),
+                        }],
+                        active: Some(0),
+                    })),
+                },
+                focused: 1,
+            }),
+            closed_bookmarks: vec![SessionBookmark { digit: 2, path: root.join("src/lib.rs"), line: 12 }],
+            closed_plain_bookmarks: vec![SessionClosedFile { path: root.join("src/lib.rs"), lines: vec![3, 40], specs: vec![] }],
+            closed_bookmark_letters: vec![SessionLetterBookmark { letter: 'Q', path: root.join("src/lib.rs"), line: 40 }],
+            closed_bookmark_groups: vec![SessionGroupBookmark { group: "API".into(), path: root.join("src/lib.rs"), line: 12 }],
+            bookmark_default_group: Some("Inbox".into()),
+            bookmark_group_order: vec!["API".into(), "Net".into()],
+            closed_breakpoints: vec![SessionClosedFile { path: root.join("src/lib.rs"), lines: vec![5], specs: vec![] }],
+            watches: vec!["a".into(), "b.c".into()],
+            exception_filters: BTreeMap::new(),
+            run_config: Some("cargo test".into()),
+            branch: Some("main".into()),
+            branches: BTreeMap::from([(
+                "feature".to_string(),
+                BranchSet {
+                    files: vec![SessionFile { path: root.join("f.rs"), line: 7, ..Default::default() }],
+                    active: Some(0),
+                    recent: vec![0],
+                    splits: None,
+                },
+            )]),
+        };
+        s.save(&dir).unwrap();
+        assert_eq!(Session::load(&dir, &root), Some(s.clone()));
+        // Another root has no session.
+        assert_eq!(Session::load(&dir, Path::new("/tmp/other")), None);
+        // Older files without the optional fields still load.
+        let file = Session::file_for(&dir, &root);
+        std::fs::write(&file, r#"{"root":"/tmp/some/project","files":[{"path":"/tmp/some/project/a"}]}"#).unwrap();
+        let old = Session::load(&dir, &root).unwrap();
+        assert_eq!((old.files[0].line, old.active, old.recent.len(), old.files[0].bookmarks.len()), (0, None, 0, 0));
+        assert_eq!((old.layout, old.expanded.len(), old.files[0].pinned, old.splits), (None, 0, false, None));
+        assert!(old.files[0].folds.is_empty());
+        assert_eq!(old.run_config, None, "sessions without the field still load");
+        assert!(old.branch.is_none() && old.branches.is_empty());
+        let json = serde_json::to_value(Session { root: root.clone(), ..Default::default() }).unwrap();
+        assert!(json.get("branch").is_none() && json.get("branches").is_none(), "no branch data, no keys");
+        assert!(old.files[0].bookmark_digits.is_empty() && old.closed_bookmarks.is_empty() && old.closed_plain_bookmarks.is_empty());
+        assert!(old.files[0].breakpoints.is_empty() && old.closed_breakpoints.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn follow_branch_cases() {
+        let root = PathBuf::from("/r");
+        let both = ["main".to_string(), "dev".to_string()];
+        let mut s = Session { root: root.clone(), branch: Some("main".into()), ..Default::default() };
+        s.set_editor_set(set_of(&root, &["a"]));
+        s.branches = BTreeMap::from([("dev".to_string(), set_of(&root, &["b"])), ("gone".to_string(), set_of(&root, &["c"]))]);
+        // Same branch: nothing moves, deleted branches are dropped.
+        s.follow_branch(Some("main".into()), Some(&both));
+        assert_eq!(file_names(&s.editor_set()), ["a"]);
+        assert_eq!(s.branches.keys().collect::<Vec<_>>(), ["dev"]);
+        // Another branch with a stored set.
+        s.follow_branch(Some("dev".into()), Some(&both));
+        assert_eq!((file_names(&s.editor_set()), s.branch.as_deref()), (vec!["b".to_string()], Some("dev")));
+        assert_eq!(s.branches.keys().collect::<Vec<_>>(), ["main"]);
+        assert_eq!(file_names(&s.branches["main"]), ["a"]);
+        // Detached HEAD changes nothing.
+        let before = s.clone();
+        s.follow_branch(None, Some(&both));
+        assert_eq!(s, before);
+        // A branch never used keeps the set.
+        let all = ["main".to_string(), "dev".to_string(), "new".to_string()];
+        s.follow_branch(Some("new".into()), Some(&all));
+        assert_eq!((file_names(&s.editor_set()), s.branch.as_deref()), (vec!["b".to_string()], Some("new")));
+        assert_eq!(s.branches.keys().collect::<Vec<_>>(), ["dev", "main"]);
+        assert_eq!(file_names(&s.branches["dev"]), ["b"]);
+        assert_eq!(file_names(&s.branches["main"]), ["a"]);
+        // A failed branch listing prunes nothing.
+        s.follow_branch(Some("new".into()), None);
+        assert_eq!(s.branches.keys().collect::<Vec<_>>(), ["dev", "main"]);
+        // A session without a branch adopts the current one.
+        let mut old = Session { root: root.clone(), ..Default::default() };
+        old.set_editor_set(set_of(&root, &["a"]));
+        old.follow_branch(Some("main".into()), Some(&["main".to_string()]));
+        assert_eq!((old.branch.as_deref(), file_names(&old.editor_set())), (Some("main"), vec!["a".to_string()]));
+        assert!(old.branches.is_empty());
+    }
+
+    #[test]
+    fn session_writer_drops_an_older_save() {
+        let dir = temp_dir("writer");
+        let root = PathBuf::from("/tmp/writer/project");
+        let a = Session { root: root.clone(), run_config: Some("a".into()), ..Default::default() };
+        let b = Session { version: SESSION_VERSION, root: root.clone(), run_config: Some("b".into()), ..Default::default() };
+        let writer = SessionWriter::default();
+        assert!(writer.write(2, &b, &dir).unwrap());
+        assert!(!writer.write(1, &a, &dir).unwrap());
+        assert_eq!(Session::load(&dir, &root), Some(b));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_save_never_writes_into_another_writers_temp_file() {
+        let dir = temp_dir("shared-tmp");
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = PathBuf::from("/tmp/shared-tmp/project");
+        let file = Session::file_for(&dir, &root);
+        // Another instance's half-written temp file: same path, a second link keeps its bytes visible.
+        let theirs = dir.join("theirs.partial");
+        std::fs::write(file.with_extension("json.tmp"), b"half-written").unwrap();
+        std::fs::hard_link(file.with_extension("json.tmp"), &theirs).unwrap();
+        let s = Session { version: SESSION_VERSION, root: root.clone(), run_config: Some("mine".into()), ..Default::default() };
+        s.save(&dir).unwrap();
+        assert_eq!(std::fs::read(&theirs).unwrap(), b"half-written", "the other writer's temp inode was overwritten");
+        assert_eq!(Session::load(&dir, &root), Some(s));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_failed_write_is_retried() {
+        let dir = temp_dir("write-fails");
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = PathBuf::from("/tmp/write-fails/project");
+        let s = Session { root: root.clone(), ..Default::default() };
+        // A directory where the session file goes makes the rename fail.
+        std::fs::create_dir_all(Session::file_for(&dir, &root)).unwrap();
+        let writer = SessionWriter::default();
+        assert!(writer.write(1, &s, &dir).is_err());
+        assert!(writer.failing().is_some());
+        assert!(writer.take_failed() && !writer.take_failed());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bad_or_foreign_session_is_ignored() {
+        let dir = temp_dir("bad");
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = Path::new("/tmp/p");
+        std::fs::write(Session::file_for(&dir, root), "{not json").unwrap();
+        assert_eq!(Session::load(&dir, root), None);
+        // A hash collision (or a copied file) for a different root.
+        let other = Session { root: PathBuf::from("/tmp/q"), ..Default::default() };
+        std::fs::write(Session::file_for(&dir, root), serde_json::to_string(&other).unwrap()).unwrap();
+        assert_eq!(Session::load(&dir, root), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn newer_session_is_never_moved_aside() {
+        let dir = temp_dir("newer");
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = Path::new("/tmp/p");
+        let text = r#"{"version":999,"root":"/tmp/p","files":{"shape":"from a newer build"}}"#;
+        let file = Session::file_for(&dir, root);
+        std::fs::write(&file, text).unwrap();
+        let (s, notice) = Session::load_or_move_aside(&dir, root);
+        assert_eq!(s, None);
+        assert_eq!(std::fs::read_to_string(&file).ok().as_deref(), Some(text), "left in place");
+        let Some((Level::Warn, t)) = notice else { panic!("expected a Warn notice, got {notice:?}") };
+        assert!(t.starts_with(&format!("Session file {} is from a newer jetl (format 999", file.display())), "{t}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_session_file_that_cannot_be_moved_aside_is_never_written() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let base = temp_dir("held");
+        let _ = std::fs::remove_dir_all(&base);
+        let (ro, rw) = (base.join("ro"), base.join("rw"));
+        std::fs::create_dir_all(&ro).unwrap();
+        std::fs::create_dir_all(&rw).unwrap();
+        std::fs::write(rw.join("target.json"), "{not json").unwrap();
+        let root = Path::new("/tmp/p");
+        let file = Session::file_for(&ro, root);
+        symlink("../rw/target.json", &file).unwrap();
+        std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o555)).unwrap();
+        // SAFETY: geteuid has no preconditions.
+        let is_root = unsafe { libc::geteuid() } == 0;
+        if is_root || std::fs::File::create(ro.join("probe")).is_ok() {
+            std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let _ = std::fs::remove_dir_all(&base);
+            return;
+        }
+        let first = Session::load_or_move_aside(&ro, root);
+        let saved = Session { root: root.into(), ..Default::default() }.save(&ro);
+        let second = Session::load_or_move_aside(&ro, root);
+        std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(saved.is_ok(), "{saved:?}");
+        assert_eq!(std::fs::read_to_string(rw.join("target.json")).unwrap(), "{not json");
+        assert!(std::fs::symlink_metadata(&file).unwrap().file_type().is_symlink());
+        let (None, Some((Level::Error, text))) = first else { panic!("first: {first:?}") };
+        assert!(text.starts_with(&format!("Session file {} could not be read (", file.display())), "{text}");
+        assert!(text.ends_with("; the session will not be saved until jetl restarts"), "{text}");
+        assert_eq!(second, (None, None));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn sessions_without_a_version_load_and_saves_write_it() {
+        let dir = temp_dir("no-version");
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = Path::new("/tmp/p");
+        let file = Session::file_for(&dir, root);
+        std::fs::write(&file, r#"{"root":"/tmp/p","files":[]}"#).unwrap();
+        let (s, notice) = Session::load_or_move_aside(&dir, root);
+        assert_eq!(notice, None);
+        assert_eq!(s.expect("loads").version, 0);
+        assert!(file.exists());
+        Session { root: "/tmp/p".into(), ..Default::default() }.save(&dir).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(v["version"], 1);
+        assert_eq!(Session::load(&dir, root).expect("loads").version, SESSION_VERSION);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sessions_without_breakpoints_write_no_keys() {
+        let root = PathBuf::from("/tmp/some/project");
+        let json = serde_json::to_value(Session { root, ..Default::default() }).unwrap();
+        assert!(json.get("closed_breakpoints").is_none());
+        let json = serde_json::to_value(SessionFile::default()).unwrap();
+        assert!(json.get("breakpoints").is_none());
+        assert!(json.get("breakpoint_specs").is_none());
+        let json = serde_json::to_value(Session { root: PathBuf::from("/tmp/p"), ..Default::default() }).unwrap();
+        assert!(json.get("watches").is_none());
+        assert!(json.get("exception_filters").is_none());
+        let json = serde_json::to_value(SessionClosedFile::default()).unwrap();
+        assert!(json.get("specs").is_none());
+        let json = serde_json::to_value(SessionBreakpointSpec { line: 2, condition: Some("c".into()), ..Default::default() }).unwrap();
+        assert!(json.get("log_message").is_none() && json["condition"] == "c");
+    }
+
+    #[test]
+    fn a_session_spec_without_the_new_keys_is_enabled() {
+        let spec: SessionBreakpointSpec = serde_json::from_value(serde_json::json!({ "line": 2 })).unwrap();
+        assert!(spec.enabled, "a spec written before disabling existed is enabled");
+        assert_eq!(spec.hit_condition, None);
+        let spec: SessionBreakpointSpec = serde_json::from_value(serde_json::json!({ "line": 2, "enabled": false })).unwrap();
+        assert!(!spec.enabled);
+    }
+
+    #[test]
+    fn enabled_and_hit_condition_are_written_only_when_set() {
+        let json = serde_json::to_value(SessionBreakpointSpec { line: 2, condition: Some("c".into()), ..Default::default() }).unwrap();
+        assert!(json.get("enabled").is_none() && json.get("hit_condition").is_none(), "{json}");
+        let json =
+            serde_json::to_value(SessionBreakpointSpec { line: 2, enabled: false, hit_condition: Some("3".into()), ..Default::default() })
+                .unwrap();
+        assert_eq!(json["enabled"], false);
+        assert_eq!(json["hit_condition"], "3");
+    }
+
+    #[test]
+    fn old_session_layout_loads_with_default_sides() {
+        let old =
+            r#"{"left":"Project","left_w":30,"bottom":null,"bottom_h":10,"git_tab":"Commit","show_hidden":false,"show_ignored":false}"#;
+        let l: SessionLayout = serde_json::from_str(old).unwrap();
+        assert_eq!((l.right, l.right_w, l.sides.is_empty()), (None, None, true));
+        assert!(l.tasks.is_none());
+        let new = SessionLayout { right: Some(ToolWindowId::Git), right_w: Some(20), sides: vec![(ToolWindowId::Git, Side::Right)], ..l };
+        let json = serde_json::to_string(&new).unwrap();
+        assert_eq!(serde_json::from_str::<SessionLayout>(&json).unwrap(), new);
+    }
+
+    #[test]
+    fn session_layout_split_fields_are_optional() {
+        let old =
+            r#"{"left":"Project","left_w":30,"bottom":null,"bottom_h":10,"git_tab":"Commit","show_hidden":false,"show_ignored":false}"#;
+        let l: SessionLayout = serde_json::from_str(old).unwrap();
+        assert!(l.split.is_empty());
+        assert_eq!((l.left2, l.bottom2, l.right2, l.left2_h, l.bottom2_w, l.right2_h), (None, None, None, None, None, None));
+        let json = serde_json::to_string(&l).unwrap();
+        for key in ["\"split\"", "\"left2\"", "\"bottom2_w\""] {
+            assert!(!json.contains(key), "{key} in {json}");
+        }
+        let new = SessionLayout {
+            split: vec![ToolWindowId::Structure, ToolWindowId::Find],
+            left2: Some(ToolWindowId::Structure),
+            bottom2: Some(ToolWindowId::Find),
+            right2: Some(ToolWindowId::Git),
+            left2_h: Some(7),
+            bottom2_w: Some(40),
+            right2_h: Some(9),
+            ..l
+        };
+        let json = serde_json::to_string(&new).unwrap();
+        assert_eq!(serde_json::from_str::<SessionLayout>(&json).unwrap(), new);
+        let newer = json.replace(r#""split":["Structure","#, r#""split":["Nope","Structure","#);
+        assert_eq!(serde_json::from_str::<SessionLayout>(&newer).unwrap().split, [ToolWindowId::Structure, ToolWindowId::Find]);
+    }
+
+    #[test]
+    fn session_layout_from_0_8_0_loads_with_default_order() {
+        // As 0.8.0 writes it.
+        let old = r#"{"left":"Project","left_w":30,"bottom":"Git","bottom_h":12,"git_tab":"Log","show_hidden":false,"show_ignored":true,"right_w":30,"sides":[["Find","Right"]],"tasks":{"shown":false,"show_closed":false}}"#;
+        let l: SessionLayout = serde_json::from_str(old).unwrap();
+        assert!(l.order.is_empty() && l.unpinned.is_empty() && l.undocked.is_empty());
+        let mut state = crate::ui::layout::LayoutState::new(30, 10);
+        state.set_order(&l.order);
+        assert_eq!(state.order(), ToolWindowId::ALL);
+        assert!(!serde_json::to_string(&l).unwrap().contains("\"order\""), "the default order is not written");
+        assert!(!serde_json::to_string(&l).unwrap().contains("\"unpinned\""));
+        let new = SessionLayout { order: vec![ToolWindowId::Git, ToolWindowId::Project], unpinned: vec![ToolWindowId::Git], ..l };
+        let json = serde_json::to_string(&new).unwrap();
+        assert_eq!(serde_json::from_str::<SessionLayout>(&json).unwrap(), new);
+        // A window this build does not know is dropped, not an error.
+        let newer = json.replace(r#""order":["Git","#, r#""order":["Git","Nope","#);
+        assert_eq!(serde_json::from_str::<SessionLayout>(&newer).unwrap().order, [ToolWindowId::Git, ToolWindowId::Project]);
+        let newer = json.replace(r#""unpinned":["Git"#, r#""unpinned":["Nope","Git"#);
+        assert_eq!(serde_json::from_str::<SessionLayout>(&newer).unwrap().unpinned, [ToolWindowId::Git]);
+        assert!(!json.contains("\"undocked\""));
+        let undocked = SessionLayout { undocked: vec![ToolWindowId::Find], ..new };
+        let json = serde_json::to_string(&undocked).unwrap();
+        assert_eq!(serde_json::from_str::<SessionLayout>(&json).unwrap(), undocked);
+        let newer = json.replace(r#""undocked":["Find"#, r#""undocked":["Nope","Find"#);
+        assert_eq!(serde_json::from_str::<SessionLayout>(&newer).unwrap().undocked, [ToolWindowId::Find]);
+    }
+
+    #[test]
+    fn named_layout_placement_matches_the_session_layout() {
+        use ToolWindowId::*;
+        let l = SessionLayout {
+            left: Some(Project),
+            left_w: 31,
+            bottom: Some(Run),
+            bottom_h: 9,
+            git_tab: GitTab::Console,
+            show_hidden: true,
+            show_ignored: true,
+            right: Some(Git),
+            right_w: Some(22),
+            sides: vec![(Git, Side::Right), (Structure, Side::Left)],
+            tasks: Some(SessionTasks::default()),
+            order: vec![Git, Project],
+            unpinned: vec![Find],
+            split: vec![Structure],
+            left2: Some(Structure),
+            bottom2: Some(Problems),
+            right2: Some(EventLog),
+            left2_h: Some(5),
+            bottom2_w: Some(20),
+            right2_h: Some(6),
+            undocked: vec![Terminal],
+        };
+        let p = l.placement();
+        let value = serde_json::to_value(&p).unwrap();
+        assert_eq!(serde_json::from_value::<crate::layouts::LayoutPlacement>(value.clone()).unwrap(), p);
+        let mut session = serde_json::to_value(&l).unwrap();
+        let obj = session.as_object_mut().unwrap();
+        for k in ["git_tab", "show_hidden", "show_ignored", "tasks"] {
+            assert!(obj.remove(k).is_some(), "{k}");
+        }
+        assert_eq!(value, session, "a placement field was added to one struct only");
+    }
+}
