@@ -613,18 +613,22 @@ impl GitService {
         true
     }
 
+    /// The last applied status walk, `None` before the first one, after a failed one and after a root switch.
     pub fn snapshot(&self) -> Option<&StatusSnapshot> {
         self.snapshot.as_ref()
     }
 
+    /// The error text (`{:#}`) of the last applied status walk, when it failed.
     pub fn status_error(&self) -> Option<&str> {
         self.status_error.as_deref()
     }
 
+    /// The merge, rebase or other operation in progress, from the snapshot.
     pub fn in_progress(&self) -> Option<model::InProgress> {
         self.snapshot.as_ref().and_then(|s| s.in_progress)
     }
 
+    /// The branch name, or the short sha when detached, from the snapshot.
     pub fn branch_label(&self) -> Option<String> {
         self.snapshot.as_ref().and_then(|s| s.label())
     }
@@ -1129,6 +1133,9 @@ mod tests {
         assert!(g.snapshot().is_none());
         assert!(g.status_error().is_none());
         assert!(g.apply_status(1, Ok(snap("n"))));
+        assert!(g.apply_status(2, Err(anyhow::anyhow!("gone"))));
+        g.set_root(dir.clone(), 3);
+        assert!(g.status_error().is_none(), "a root switch clears a stored error");
     }
 
     #[tokio::test]
