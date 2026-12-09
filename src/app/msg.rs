@@ -36,6 +36,13 @@ impl App {
                     self.file_loaded(path, mtime, result, focus, None);
                 }
             }
+            AppMsg::PreviewLoaded { generation, path, mtime, result } => {
+                if generation == self.workspace.generation {
+                    self.preview_loaded(path, mtime, result)
+                } else {
+                    tracing::debug!("dropping stale preview load of {}", path.display())
+                }
+            }
             AppMsg::Git(m) => self.on_git_msg(m),
             AppMsg::Yman(m) => {
                 match m {
@@ -598,6 +605,53 @@ impl App {
         });
     }
 
+    /// Open `path` as the preview tab without taking focus: an open tab is only activated,
+    /// otherwise the file is read off the main loop and finished in `preview_loaded`.
+    pub(super) fn preview_file(&mut self, path: PathBuf) {
+        if self.editor.merge_active() {
+            return;
+        }
+        if let Some(i) = self.editor.index_of(&path) {
+            let mut cx = ctx!(self);
+            self.editor.activate(i, &mut cx);
+            return;
+        }
+        let (tx, generation) = (self.bus_tx.clone(), self.workspace.generation);
+        tokio::task::spawn_blocking(move || {
+            let mtime = crate::editor::buffer::file_mtime(&path);
+            let result = std::fs::read(&path);
+            let _ = tx.send(AppMsg::PreviewLoaded { generation, path, mtime, result });
+        });
+    }
+
+    /// Finish a preview read. Kept only while the key is on and the Project tree still
+    /// selects `path`, so a run of arrow keys leaves no stray tabs. The new tab is marked
+    /// as the preview and the previous preview is closed only as `Editor::preview()`
+    /// returns it, that is clean and never edited, so no unsaved work is lost.
+    pub(super) fn preview_loaded(&mut self, path: PathBuf, mtime: Option<std::time::SystemTime>, result: std::io::Result<Vec<u8>>) {
+        if !(self.config.files.preview_on_select
+            && !self.editor.merge_active()
+            && self.project.selected_row().is_some_and(|r| r.path == path))
+        {
+            return;
+        }
+        if let Some(i) = self.editor.index_of(&path) {
+            let mut cx = ctx!(self);
+            self.editor.activate(i, &mut cx);
+            return;
+        }
+        self.file_loaded(path.clone(), mtime, result, false, None);
+        let Some(i) = self.editor.index_of(&path) else { return };
+        let id = self.editor.buffers[i].id;
+        let prev = self.editor.preview();
+        self.editor.set_preview(Some(id));
+        if let Some(p) = prev.filter(|p| *p != id)
+            && let Some(j) = self.editor.index_of_id(p)
+        {
+            self.editor.force_close(j);
+        }
+    }
+
     /// `target` is where the debugger wants the caret, and `None` takes `pending_goto`.
     pub(super) fn file_loaded(
         &mut self,
@@ -626,6 +680,10 @@ impl App {
         };
         let fresh = self.editor.index_of(&path).is_none();
         let i = self.editor.open_text(path.clone(), &text, lossy, &self.theme);
+        // An explicit load of the preview's path (a double click during its read) promotes it.
+        if !fresh && self.editor.preview() == Some(self.editor.buffers[i].id) {
+            self.editor.set_preview(None);
+        }
         if fresh && mtime.is_some() {
             // The stamp of the read, not of the file now: a write since then must stay visible to `changed_on_disk`.
             // No stamp (the file could not be stamped) leaves the one `open_text` took.
@@ -729,7 +787,9 @@ mod tests {
     use super::*;
     use crate::app::tests::{handle_next, load, test_app};
     use crate::editor::undo::TxKind;
+    use crate::event::Effect;
     use crate::git::model::ResetMode;
+    use std::path::Path;
 
     /// Feed `OpDone` for `op` (current generation, id 1, no renames).
     fn done(app: &mut App, op: GitOp, label: &str, ok: bool, output: &str) {
@@ -1106,6 +1166,82 @@ mod tests {
         assert_eq!(app.editor.preview(), Some(id));
         app.open_file(a, true);
         assert_eq!(app.editor.preview(), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn list_tree(app: &mut App) {
+        let req = app.project.begin_refresh().unwrap();
+        app.handle_msg(AppMsg::TreeLoaded { generation: app.workspace.generation, seq: req.seq, dirs: req.run() });
+    }
+
+    async fn preview(app: &mut App, path: &Path) {
+        assert!(app.project.select_path(path));
+        app.apply_effects(vec![Effect::PreviewFile(path.to_path_buf())]);
+        handle_next(app, |m| matches!(m, AppMsg::PreviewLoaded { .. })).await;
+    }
+
+    fn preview_app(name: &str) -> (App, PathBuf, PathBuf, PathBuf) {
+        let (mut app, dir) = test_app(name);
+        let root = app.workspace.root.clone();
+        let (a, b) = (root.join("a.txt"), root.join("b.txt"));
+        std::fs::write(&a, "a\n").unwrap();
+        std::fs::write(&b, "b\n").unwrap();
+        app.config.files.preview_on_select = true;
+        list_tree(&mut app);
+        app.focus.set(PanelId::Project);
+        (app, dir, a, b)
+    }
+
+    #[tokio::test]
+    async fn preview_file_opens_unfocused_and_replaces_the_clean_preview() {
+        let (mut app, dir, a, b) = preview_app("preview-replaces");
+        preview(&mut app, &a).await;
+        let ia = app.editor.index_of(&a).unwrap();
+        assert_eq!(app.editor.preview(), Some(app.editor.buffers[ia].id));
+        assert_eq!(app.editor.active_buffer().map(|x| x.path.clone()), Some(Some(a.clone())));
+        assert!(app.focus.is(PanelId::Project));
+        preview(&mut app, &b).await;
+        assert!(app.editor.index_of(&a).is_none());
+        let ib = app.editor.index_of(&b).unwrap();
+        assert_eq!(app.editor.preview(), Some(app.editor.buffers[ib].id));
+        assert_eq!(app.editor.buffers.len(), 1);
+        app.apply_effects(vec![Effect::PreviewFile(b.clone())]);
+        assert_eq!(app.editor.buffers.len(), 1);
+        assert_eq!(app.editor.preview(), Some(app.editor.buffers[ib].id));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_preview_read_for_a_moved_selection_is_dropped() {
+        let (mut app, dir, a, b) = preview_app("preview-moved");
+        assert!(app.project.select_path(&a));
+        app.apply_effects(vec![Effect::PreviewFile(a.clone())]);
+        assert!(app.project.select_path(&b));
+        handle_next(&mut app, |m| matches!(m, AppMsg::PreviewLoaded { .. })).await;
+        assert!(app.editor.index_of(&a).is_none());
+        assert!(app.editor.buffers.is_empty());
+        app.config.files.preview_on_select = false;
+        preview(&mut app, &a).await;
+        assert!(app.editor.buffers.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn an_explicit_load_after_the_preview_promotes_it() {
+        let (mut app, dir, a, _b) = preview_app("preview-explicit");
+        preview(&mut app, &a).await;
+        assert!(app.editor.preview().is_some());
+        let generation = app.workspace.generation;
+        app.handle_msg(AppMsg::FileLoaded {
+            generation,
+            path: a.clone(),
+            mtime: crate::editor::buffer::file_mtime(&a),
+            result: Ok(b"a\n".to_vec()),
+            focus: true,
+            view: None,
+        });
+        assert_eq!(app.editor.preview(), None);
+        assert_eq!(app.editor.buffers.len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

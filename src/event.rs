@@ -94,6 +94,13 @@ pub enum AppMsg {
         /// A read for the debugger: the ticket of `DebugState::view` when it began. `None` for every other open.
         view: Option<u64>,
     },
+    /// A read for the preview tab (App::preview_file); kept only while the Project tree still selects path.
+    PreviewLoaded {
+        generation: u64,
+        path: PathBuf,
+        mtime: Option<std::time::SystemTime>,
+        result: std::io::Result<Vec<u8>>,
+    },
     Git(crate::git::GitMsg),
     /// yman results (`yman::YmanService`), tagged with the workspace generation.
     Yman(crate::yman::YmanMsg),
@@ -472,6 +479,8 @@ pub enum Effect {
     OpenFile(PathBuf),
     /// Open a file, or the conflict resolver when the last status lists it as conflicted (App::open_or_resolve).
     OpenOrResolve(PathBuf),
+    /// Open a file without focus as the preview tab, closing the previous preview when it is clean (App::preview_file).
+    PreviewFile(PathBuf),
     /// Open (or activate) a diff tab over files, showing files[at] (App::open_diff_tab).
     OpenDiffTab {
         title: String,
