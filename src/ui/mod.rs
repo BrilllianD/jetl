@@ -6,6 +6,8 @@ pub mod file_icons;
 pub mod focus;
 pub mod hierarchy;
 pub mod hover;
+#[allow(dead_code)] // first caller is the image tab (yman 652, Slice 29), which removes this allow
+pub mod image;
 pub mod key_capture;
 pub mod layout;
 pub mod markdown;
