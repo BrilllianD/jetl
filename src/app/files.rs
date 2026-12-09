@@ -6,7 +6,6 @@
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 
-use lsp_types::WorkspaceEdit;
 use serde_json::{Value, json};
 
 use super::App;
@@ -16,6 +15,7 @@ use crate::files::ops::{FsOp, check_name};
 use crate::lsp::caps::{
     Caps, DID_CREATE_FILES, DID_DELETE_FILES, DID_RENAME_FILES, WILL_CREATE_FILES, WILL_DELETE_FILES, WILL_RENAME_FILES,
 };
+use crate::lsp::requests::PendingFileOp;
 use crate::lsp::transport::ResponseError;
 use crate::lsp::{EditOrigin, PendingTag, SCRATCH_SUFFIX, sync};
 use crate::ui::dialog::{Dialog, DialogId};
@@ -25,19 +25,6 @@ pub(crate) struct PendingTemplate {
     pub(super) generation: u64,
     pub(super) path: PathBuf,
     pub(super) body: String,
-}
-
-/// A tree file operation waiting for the servers' `will*Files` answers, then applying their edits.
-pub(super) struct PendingFileOp {
-    pub(super) seq: u64,
-    pub(super) op: FsOp,
-    pub(super) is_dir: bool,
-    /// Servers (client names) that have not answered yet.
-    waiting: Vec<String>,
-    /// Their edits with the server's name, in answer order; applied front first.
-    edits: VecDeque<(String, WorkspaceEdit)>,
-    /// An edit's disk steps are being written (`EditsApplied` pending).
-    writing: bool,
 }
 
 /// The (`will`, `did`) methods of an operation.

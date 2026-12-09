@@ -4,15 +4,20 @@
 //! [`Debounce::retry_not_ready`]). The cancel of a request in flight is
 //! `App::cancel_inflight`. The delays and the keys stay in each feature.
 
+use std::collections::{HashMap, VecDeque};
 use std::ops::Range;
 use std::time::{Duration, Instant};
 
-use lsp_types::SemanticTokensLegend;
+use lsp_types::{CodeActionOrCommand, Command, CompletionItem, SemanticTokensLegend, WorkspaceEdit};
+use nucleo_matcher::Matcher;
 use ropey::Rope;
 
 use crate::editor::buffer::BufferId;
+use crate::files::ops::FsOp;
+use crate::lsp::completion::Origin;
 use crate::lsp::transport::ResponseError;
-use crate::lsp::{Inflight, pos};
+use crate::lsp::{DocTag, EditOrigin, Inflight, pos};
+use crate::symbols::index::SymbolEntry;
 
 /// The error code jetl gives a request that got no answer in time
 /// (`lsp::client`).
@@ -182,6 +187,136 @@ pub(crate) struct SemanticReqs {
     pub(crate) retries: Retries,
     /// The request in flight, the legend it decodes with, and the lines it asks for (`None` = `/full`).
     pub(crate) req: Option<(Inflight, SemanticTokensLegend, Option<Range<usize>>)>,
+}
+
+/// Completion requests (in `LspService`).
+#[derive(Default)]
+pub(crate) struct CompletionReqs {
+    /// The newest completion request: its seq, where it was made, and
+    /// whether it was asked for (Ctrl+Space; an empty answer says so).
+    pub request: Option<(u64, Origin, bool)>,
+    /// An accepted item waiting for its resolve.
+    pub accepting: Option<Accepting>,
+    /// The resolve for the documentation panel: its seq, the popup's
+    /// origin and the item index.
+    pub docs: Option<(u64, Origin, usize)>,
+    pub matcher: Matcher,
+}
+
+/// An accepted item waiting for `completionItem/resolve`.
+pub(crate) struct Accepting {
+    pub(crate) seq: u64,
+    pub(crate) item: CompletionItem,
+    pub(crate) origin: Origin,
+    pub(crate) deadline: Instant,
+}
+
+/// Rename and context action requests (in `LspService`).
+#[derive(Default)]
+pub(crate) struct EditReqs {
+    /// The rename in flight: its seq, the old name and the new name.
+    pub(crate) rename: Option<(u64, String, String)>,
+    /// The server's rename answer that waits for `workspace/willRenameFiles` (`rename_needs_file_edits`).
+    pub(crate) rename_files: Option<PendingRenameFiles>,
+    /// The name in the rename dialog when it opened.
+    pub(crate) rename_old: String,
+    /// The rename dialog's "Search in comments and strings", as last answered. Kept for the session, not persisted.
+    pub(crate) rename_in_text: bool,
+    /// The caret of the SCIP rename being built, for its fallback.
+    pub(crate) scip_rename: Option<DocTag>,
+    /// The seq of the newest textual-rename candidates job; an older answer is dropped.
+    pub(crate) text_rename_seq: u64,
+    /// The context actions in the dialog, with the seq of their request.
+    pub(crate) actions: Option<(u64, Vec<(String, CodeActionOrCommand)>)>,
+    /// Alt+Enter's request to several servers, until its dialog is open and no answer is due.
+    pub(crate) merge: Option<ContextMerge>,
+    /// The edit waiting for the user's confirmation.
+    pub(crate) confirm: Option<PendingConfirm>,
+    /// The command in flight, for the unversioned edits it sends back.
+    pub(crate) command: Option<CommandGuard>,
+}
+
+/// Alt+Enter's context actions when extra servers are asked too: the main server's request and one
+/// per owning extra, their rows collected until the main answer is in (an extra's slow or failing
+/// answer never holds the list).
+pub(crate) struct ContextMerge {
+    /// The main request's tag (its seq, or a fresh one when it was not sent); the dialog's id.
+    pub(crate) tag: DocTag,
+    /// The main request's seq while unanswered.
+    pub(crate) main: Option<u64>,
+    /// The main server's name once it answered; its rows carry no suffix.
+    pub(crate) main_server: Option<String>,
+    /// The main answer was an error (toasted unless cancelled or content-modified).
+    pub(crate) main_failed: bool,
+    /// (server, seq, request id) of each extra request unanswered.
+    pub(crate) extras: Vec<(String, u64, i64)>,
+    pub(crate) rows: Vec<(String, CodeActionOrCommand)>,
+    /// The dialog was opened.
+    pub(crate) shown: bool,
+}
+
+/// A rename answer that holds file renames and no text edit, held until the answering server's
+/// `workspace/willRenameFiles` answer (`PendingTag::RenameFileEdits(seq)`) supplies the edits for their uses.
+pub(crate) struct PendingRenameFiles {
+    pub(crate) seq: u64,
+    /// `Workspace::generation` when the request was sent; an answer after a root change is dropped.
+    pub(crate) generation: u64,
+    /// The server that answered the rename and is asked.
+    pub(crate) server: String,
+    /// The rename request's tag: the answer is dropped when its buffer is gone or changed meanwhile.
+    pub(crate) doc: DocTag,
+    /// The new name.
+    pub(crate) name: String,
+    /// The old name.
+    pub(crate) old: String,
+    /// The rename answer: it goes after the edits of `willRenameFiles`, or alone when they do not come.
+    pub(crate) edit: WorkspaceEdit,
+}
+
+/// A `workspace/executeCommand` in flight: the server computes its edit from the text it knew when
+/// the command was sent, and that edit carries no document version. `versions` is each open
+/// buffer's `Buffer::version` when the command was sent (refreshed for the buffers each edit of the command changed),
+/// so an edit that arrives after the user typed in a buffer is refused rather than misplaced.
+pub(crate) struct CommandGuard {
+    pub(crate) seq: u64,
+    pub(crate) server: String,
+    pub(crate) versions: HashMap<BufferId, u64>,
+}
+
+/// A workspace edit with changes that need confirmation, behind `DialogId::LspConfirmEdit(seq)`.
+pub(crate) struct PendingConfirm {
+    pub(crate) seq: u64,
+    pub(crate) edit: WorkspaceEdit,
+    pub(crate) origin: EditOrigin,
+    /// A code action's command and the server that runs it, after the edit.
+    pub(crate) then: Option<(String, Command)>,
+}
+
+/// `workspace/symbol` requests for the Symbols palette (in `LspService`).
+#[derive(Default)]
+pub(crate) struct WsSymbols {
+    /// The query last sent (trimmed); empty when none.
+    pub query: String,
+    /// Seq of that query (from `LspService::last_seq`).
+    pub seq: u64,
+    /// Its requests not answered yet: client name and request id.
+    pub pending: Vec<(String, i64)>,
+    /// The seq whose answers `entries` hold.
+    pub entries_seq: u64,
+    pub entries: Vec<SymbolEntry>,
+}
+
+/// A tree file operation waiting for the servers' `will*Files` answers, then applying their edits.
+pub(crate) struct PendingFileOp {
+    pub(crate) seq: u64,
+    pub(crate) op: FsOp,
+    pub(crate) is_dir: bool,
+    /// Servers (client names) that have not answered yet.
+    pub(crate) waiting: Vec<String>,
+    /// Their edits with the server's name, in answer order; applied front first.
+    pub(crate) edits: VecDeque<(String, WorkspaceEdit)>,
+    /// An edit's disk steps are being written (`EditsApplied` pending).
+    pub(crate) writing: bool,
 }
 
 #[cfg(test)]

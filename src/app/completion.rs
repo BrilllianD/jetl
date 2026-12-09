@@ -40,7 +40,6 @@ use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use lsp_types::CompletionItem;
-use nucleo_matcher::Matcher;
 use serde_json::{Value, json};
 
 use super::App;
@@ -51,6 +50,7 @@ use crate::editor::snippet::SnippetSession;
 use crate::editor::snippet_vars::SnippetVars;
 use crate::editor::undo::TxKind;
 use crate::lsp::completion::{self, CompletionState, Origin};
+use crate::lsp::requests::Accepting;
 use crate::lsp::transport::ResponseError;
 use crate::lsp::{DocTag, PendingTag};
 use crate::ui::completion::{CompletionPopup, Docs, docs_lines};
@@ -66,28 +66,6 @@ pub(super) const DOCS_DELAY: Duration = Duration::from_millis(150);
 const INVOKED: u8 = 1;
 const TRIGGER_CHARACTER: u8 = 2;
 const INCOMPLETE: u8 = 3;
-
-/// Completion requests (in `LspService`).
-#[derive(Default)]
-pub(super) struct CompletionReqs {
-    /// The newest completion request: its seq, where it was made, and
-    /// whether it was asked for (Ctrl+Space; an empty answer says so).
-    pub request: Option<(u64, Origin, bool)>,
-    /// An accepted item waiting for its resolve.
-    pub accepting: Option<Accepting>,
-    /// The resolve for the documentation panel: its seq, the popup's
-    /// origin and the item index.
-    pub docs: Option<(u64, Origin, usize)>,
-    pub matcher: Matcher,
-}
-
-/// An accepted item waiting for `completionItem/resolve`.
-pub(super) struct Accepting {
-    seq: u64,
-    item: CompletionItem,
-    origin: Origin,
-    deadline: Instant,
-}
 
 impl App {
     /// `lsp.complete` (Ctrl+Space): ask for completions at the caret.

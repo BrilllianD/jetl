@@ -86,6 +86,7 @@ use crate::lsp::caps::WILL_RENAME_FILES;
 use crate::lsp::client::Client;
 use crate::lsp::edits::{self, DiskStep, EditCounts, FileOp, OpenDoc, Step};
 use crate::lsp::locations::{LocationItem, UsagesFor};
+use crate::lsp::requests::{CommandGuard, ContextMerge, PendingConfirm, PendingRenameFiles};
 use crate::lsp::transport::ResponseError;
 use crate::lsp::{DocTag, EditOrigin, PendingTag, Refactoring, SCRATCH_SUFFIX, ServerId, pos, symbols, sync};
 use crate::symbols::scip::{Occ, Span, SymId};
@@ -186,87 +187,6 @@ impl ActionsFor {
         }
         self.only().iter().any(|only| kind == *only || kind.strip_prefix(only).is_some_and(|rest| rest.starts_with('.')))
     }
-}
-
-/// Rename and context action requests (in `LspService`).
-#[derive(Default)]
-pub(super) struct EditReqs {
-    /// The rename in flight: its seq, the old name and the new name.
-    rename: Option<(u64, String, String)>,
-    /// The server's rename answer that waits for `workspace/willRenameFiles` (`rename_needs_file_edits`).
-    rename_files: Option<PendingRenameFiles>,
-    /// The name in the rename dialog when it opened.
-    rename_old: String,
-    /// The rename dialog's "Search in comments and strings", as last answered. Kept for the session, not persisted.
-    pub(super) rename_in_text: bool,
-    /// The caret of the SCIP rename being built, for its fallback.
-    pub(super) scip_rename: Option<DocTag>,
-    /// The seq of the newest textual-rename candidates job; an older answer is dropped.
-    pub(super) text_rename_seq: u64,
-    /// The context actions in the dialog, with the seq of their request.
-    actions: Option<(u64, Vec<(String, CodeActionOrCommand)>)>,
-    /// Alt+Enter's request to several servers, until its dialog is open and no answer is due.
-    merge: Option<ContextMerge>,
-    /// The edit waiting for the user's confirmation.
-    pub(super) confirm: Option<PendingConfirm>,
-    /// The command in flight, for the unversioned edits it sends back.
-    command: Option<CommandGuard>,
-}
-
-/// Alt+Enter's context actions when extra servers are asked too: the main server's request and one
-/// per owning extra, their rows collected until the main answer is in (an extra's slow or failing
-/// answer never holds the list).
-struct ContextMerge {
-    /// The main request's tag (its seq, or a fresh one when it was not sent); the dialog's id.
-    tag: DocTag,
-    /// The main request's seq while unanswered.
-    main: Option<u64>,
-    /// The main server's name once it answered; its rows carry no suffix.
-    main_server: Option<String>,
-    /// The main answer was an error (toasted unless cancelled or content-modified).
-    main_failed: bool,
-    /// (server, seq, request id) of each extra request unanswered.
-    extras: Vec<(String, u64, i64)>,
-    rows: Vec<(String, CodeActionOrCommand)>,
-    /// The dialog was opened.
-    shown: bool,
-}
-
-/// A rename answer that holds file renames and no text edit, held until the answering server's
-/// `workspace/willRenameFiles` answer (`PendingTag::RenameFileEdits(seq)`) supplies the edits for their uses.
-struct PendingRenameFiles {
-    seq: u64,
-    /// `Workspace::generation` when the request was sent; an answer after a root change is dropped.
-    generation: u64,
-    /// The server that answered the rename and is asked.
-    server: String,
-    /// The rename request's tag: the answer is dropped when its buffer is gone or changed meanwhile.
-    doc: DocTag,
-    /// The new name.
-    name: String,
-    /// The old name.
-    old: String,
-    /// The rename answer: it goes after the edits of `willRenameFiles`, or alone when they do not come.
-    edit: WorkspaceEdit,
-}
-
-/// A `workspace/executeCommand` in flight: the server computes its edit from the text it knew when
-/// the command was sent, and that edit carries no document version. `versions` is each open
-/// buffer's `Buffer::version` when the command was sent (refreshed for the buffers each edit of the command changed),
-/// so an edit that arrives after the user typed in a buffer is refused rather than misplaced.
-struct CommandGuard {
-    seq: u64,
-    server: String,
-    versions: HashMap<BufferId, u64>,
-}
-
-/// A workspace edit with changes that need confirmation, behind `DialogId::LspConfirmEdit(seq)`.
-pub(super) struct PendingConfirm {
-    seq: u64,
-    edit: WorkspaceEdit,
-    origin: EditOrigin,
-    /// A code action's command and the server that runs it, after the edit.
-    then: Option<(String, Command)>,
 }
 
 impl App {

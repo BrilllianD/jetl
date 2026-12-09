@@ -72,7 +72,7 @@ pub struct LspService {
     /// The last seq handed to a request (`DocTag::seq`).
     pub(super) last_seq: u64,
     /// `workspace/symbol` requests of the Symbols palette (`app/symbols.rs`).
-    pub(super) ws_symbols: super::symbols::WsSymbols,
+    pub(super) ws_symbols: crate::lsp::requests::WsSymbols,
     /// The seq of the newest definition or usages request: the one whose
     /// locations may still open the palette.
     pub(super) nav_seq: u64,
@@ -84,9 +84,9 @@ pub struct LspService {
     pub(super) signature_explicit: bool,
     /// Completion requests and the item being accepted
     /// (`app/completion.rs`).
-    pub(super) completion: super::completion::CompletionReqs,
+    pub(super) completion: crate::lsp::requests::CompletionReqs,
     /// Rename, context actions (`app/lsp_edit.rs`).
-    pub(super) edit: super::lsp_edit::EditReqs,
+    pub(super) edit: crate::lsp::requests::EditReqs,
     /// The lightbulb's request and debounce (`app/lightbulb.rs`).
     pub(super) lightbulb: crate::lsp::requests::Lightbulb,
     /// The document highlight's request and debounce (`app/doc_highlight.rs`).
@@ -99,7 +99,7 @@ pub struct LspService {
     /// The semantic tokens' request and debounce (`app/semantic.rs`).
     pub(super) semantic: crate::lsp::requests::SemanticReqs,
     /// Tree file operations waiting for `will*Files` answers (`app/files.rs`).
-    pub(super) file_ops: Vec<super::files::PendingFileOp>,
+    pub(super) file_ops: Vec<crate::lsp::requests::PendingFileOp>,
     /// Offer servers `didChangeWatchedFiles` (the root watcher runs).
     pub(super) watch_files: bool,
     /// The outside watcher failed for this root: servers are not offered

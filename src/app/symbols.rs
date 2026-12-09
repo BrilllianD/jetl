@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use super::App;
 use crate::event::{AppMsg, Level};
 use crate::lsp::caps::{Caps, WORKSPACE_SYMBOL};
+use crate::lsp::requests::WsSymbols;
 use crate::lsp::transport::ResponseError;
 use crate::lsp::{PendingTag, SCRATCH_SUFFIX};
 use crate::run::{MatcherKind, Origin, RunTask, TaskCommand};
@@ -23,20 +24,6 @@ const SYMBOLS_FEED: Duration = Duration::from_millis(300);
 
 /// The Run task name of `run.build_scip_index`; `run_exited` reloads the index when it exits 0.
 pub(super) const SCIP_TASK: &str = "Build SCIP index";
-
-/// `workspace/symbol` requests for the Symbols palette (in `LspService`).
-#[derive(Default)]
-pub(super) struct WsSymbols {
-    /// The query last sent (trimmed); empty when none.
-    pub query: String,
-    /// Seq of that query (from `LspService::last_seq`).
-    pub seq: u64,
-    /// Its requests not answered yet: client name and request id.
-    pub pending: Vec<(String, i64)>,
-    /// The seq whose answers `entries` hold.
-    pub entries_seq: u64,
-    pub entries: Vec<SymbolEntry>,
-}
 
 impl App {
     /// Cancel the requests of the last query.
