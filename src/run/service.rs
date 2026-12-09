@@ -167,6 +167,7 @@ mod tests {
         crate::util::proc::new_session(&mut cmd);
         let mut child = cmd.spawn().expect("spawn sh");
         let leader = child.id().expect("leader pid");
+        let _cleanup = crate::util::KillGroupOnDrop(leader);
         let mut lines = tokio::io::BufReader::new(child.stdout.take().expect("piped stdout")).lines();
         let line =
             tokio::time::timeout(std::time::Duration::from_secs(10), lines.next_line()).await.expect("sh printed no pid within 10 s");
