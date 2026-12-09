@@ -12,7 +12,7 @@
 //! cancels or repeats the request. No delta requests. The server's legend is
 //! read when the request goes out and kept with it: the answer is decoded
 //! against that legend and the rope of the version sent, and counts only for
-//! its seq and that version. The request has its own [`Inflight`]
+//! its seq and that version. The request has its own [`crate::lsp::Inflight`]
 //! (`lsp_send` with `newest = false`); a change of the key cancels it. Until
 //! a newer answer arrives the old tokens stay, shifted by the edits. A
 //! `/range` answer replaces all stored tokens. An error answer is logged; a
@@ -24,16 +24,14 @@
 //! asked while `[lsp] semantic_tokens` is off, and turning it off clears
 //! every buffer's tokens.
 
-use std::ops::Range;
 use std::time::{Duration, Instant};
 
-use lsp_types::{Position, SemanticTokensLegend};
+use lsp_types::Position;
 use serde_json::{Value, json};
 
 use super::App;
-use super::lsp::Inflight;
-use super::lsp_tick::{Debounce, LinesKey, Retries, padded_lines};
 use crate::lsp::caps::{SEMANTIC_TOKENS_FULL, SEMANTIC_TOKENS_RANGE};
+use crate::lsp::requests::padded_lines;
 use crate::lsp::semantic::{decode, parse};
 use crate::lsp::transport::ResponseError;
 use crate::lsp::{DocTag, PendingTag};
@@ -41,18 +39,6 @@ use crate::lsp::{DocTag, PendingTag};
 /// How long the buffer and version (and the visible lines for a range-only
 /// server) must stay put before the server is asked.
 pub(super) const SEMANTIC_DELAY: Duration = Duration::from_millis(300);
-
-/// The tokens' debounce and its request in flight (in `LspService`).
-#[derive(Debug, Default)]
-pub(super) struct SemanticReqs {
-    /// Buffer, `Buffer::version`, and the visible lines for a range-only
-    /// server (else `0..0`); wait is [`SEMANTIC_DELAY`] or the back-off.
-    tick: Debounce<LinesKey>,
-    /// Not-ready answers for the current buffer version.
-    retries: Retries,
-    /// The request in flight, the legend it decodes with, and the lines it asks for (`None` = `/full`).
-    req: Option<(Inflight, SemanticTokensLegend, Option<Range<usize>>)>,
-}
 
 impl App {
     /// The tick: restart the debounce when the key changed, else ask the
@@ -170,12 +156,14 @@ impl App {
 // Every test here opens a Rust file (a language server needs a language).
 #[cfg(all(test, feature = "lang-rust"))]
 mod tests {
+    use std::ops::Range;
+
     use super::*;
     use crate::actions::{Action, EditorAction, LspAction, Motion};
     use crate::app::lsp::tests::{incremental, is_lsp, open_on_server, with_fake_servers};
-    use crate::app::lsp_tick::TIMED_OUT;
     use crate::app::tests::{handle_next, test_app};
     use crate::lsp::fake::FakeServer;
+    use crate::lsp::requests::TIMED_OUT;
 
     const FULL: &str = "textDocument/semanticTokens/full";
     const RANGE: &str = "textDocument/semanticTokens/range";

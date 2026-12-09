@@ -88,16 +88,16 @@ pub struct LspService {
     /// Rename, context actions (`app/lsp_edit.rs`).
     pub(super) edit: super::lsp_edit::EditReqs,
     /// The lightbulb's request and debounce (`app/lightbulb.rs`).
-    pub(super) lightbulb: super::lightbulb::Lightbulb,
+    pub(super) lightbulb: crate::lsp::requests::Lightbulb,
     /// The document highlight's request and debounce (`app/doc_highlight.rs`).
-    pub(super) doc_highlight: super::doc_highlight::DocHighlightReqs,
+    pub(super) doc_highlight: crate::lsp::requests::DocHighlightReqs,
     /// The inlay hints' request and debounce (`app/inlay.rs`).
-    pub(super) inlay: super::inlay::InlayReqs,
+    pub(super) inlay: crate::lsp::requests::InlayReqs,
     /// Whether inlay hints are asked for and drawn: `[lsp] inlay_hints`,
     /// switched for the session by the View menu.
     pub(super) inlays_shown: bool,
     /// The semantic tokens' request and debounce (`app/semantic.rs`).
-    pub(super) semantic: super::semantic::SemanticReqs,
+    pub(super) semantic: crate::lsp::requests::SemanticReqs,
     /// Tree file operations waiting for `will*Files` answers (`app/files.rs`).
     pub(super) file_ops: Vec<super::files::PendingFileOp>,
     /// Offer servers `didChangeWatchedFiles` (the root watcher runs).

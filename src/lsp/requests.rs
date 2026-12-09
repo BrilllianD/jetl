@@ -7,11 +7,12 @@
 use std::ops::Range;
 use std::time::{Duration, Instant};
 
+use lsp_types::SemanticTokensLegend;
 use ropey::Rope;
 
 use crate::editor::buffer::BufferId;
-use crate::lsp::pos;
 use crate::lsp::transport::ResponseError;
+use crate::lsp::{Inflight, pos};
 
 /// The error code jetl gives a request that got no answer in time
 /// (`lsp::client`).
@@ -139,6 +140,48 @@ pub(crate) fn padded_lines(rope: &Rope, visible: &Range<usize>) -> (Range<usize>
     let start = pos::position(rope, rope.line_to_char(lo));
     let end = pos::position(rope, if hi < rope.len_lines() { rope.line_to_char(hi) } else { rope.len_chars() });
     (lo..hi, lsp_types::Range::new(start, end))
+}
+
+/// The lightbulb's debounce and its request in flight (in `LspService`).
+#[derive(Debug, Default)]
+pub(crate) struct Lightbulb {
+    /// Buffer, `Buffer::version`, caret line, `DiagnosticStore::version`.
+    pub(crate) tick: Debounce<(BufferId, u64, usize, u64)>,
+    /// The request in flight and the line it asks about.
+    pub(crate) req: Option<(Inflight, usize)>,
+}
+
+/// The document highlight's debounce and its request in flight (in `LspService`).
+#[derive(Debug, Default)]
+pub(crate) struct DocHighlightReqs {
+    /// Buffer, `Buffer::version`, caret word.
+    pub(crate) tick: Debounce<(BufferId, u64, Option<Range<usize>>)>,
+    /// The request in flight and the word it asks about.
+    pub(crate) req: Option<(Inflight, Range<usize>)>,
+}
+
+/// The hints' debounce and its request in flight (in `LspService`).
+#[derive(Debug, Default)]
+pub(crate) struct InlayReqs {
+    /// Buffer, `Buffer::version`, visible lines; wait is `INLAY_DELAY` or
+    /// the back-off.
+    pub(crate) tick: Debounce<LinesKey>,
+    /// Not-ready answers for the current buffer version.
+    pub(crate) retries: Retries,
+    /// The request in flight and the lines it asks for.
+    pub(crate) req: Option<(Inflight, Range<usize>)>,
+}
+
+/// The tokens' debounce and its request in flight (in `LspService`).
+#[derive(Debug, Default)]
+pub(crate) struct SemanticReqs {
+    /// Buffer, `Buffer::version`, and the visible lines for a range-only
+    /// server (else `0..0`); wait is `SEMANTIC_DELAY` or the back-off.
+    pub(crate) tick: Debounce<LinesKey>,
+    /// Not-ready answers for the current buffer version.
+    pub(crate) retries: Retries,
+    /// The request in flight, the legend it decodes with, and the lines it asks for (`None` = `/full`).
+    pub(crate) req: Option<(Inflight, SemanticTokensLegend, Option<Range<usize>>)>,
 }
 
 #[cfg(test)]

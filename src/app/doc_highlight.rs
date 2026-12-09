@@ -6,39 +6,26 @@
 //! `[lsp] enabled` are on: once the active buffer, its version and the caret
 //! word have stayed the same for [`DOC_HIGHLIGHT_DELAY`], one
 //! `textDocument/documentHighlight` is sent at the caret, if the buffer's
-//! server offers it. The request has its own [`super::lsp::Inflight`]
+//! server offers it. The request has its own [`crate::lsp::Inflight`]
 //! (`lsp_send` with `newest = false`); a change of the key cancels it. The
 //! answer counts only for its seq and the buffer version it was sent at, and
 //! only when it lists a span: an error, `null` or `[]` leaves the textual
 //! highlight. It lands in `Buffer::doc_highlights`, which the view draws
 //! while [`DocHighlights::holds`].
 
-use std::ops::Range;
 use std::time::{Duration, Instant};
 
 use lsp_types::{DocumentHighlight, DocumentHighlightKind};
 use serde_json::{Value, json};
 
 use super::App;
-use super::lsp::Inflight;
 use super::lsp_nav::DOCUMENT_HIGHLIGHT;
-use super::lsp_tick::Debounce;
-use crate::editor::buffer::BufferId;
 use crate::editor::search::{self, DocHighlights, HighlightKind};
 use crate::lsp::transport::ResponseError;
 use crate::lsp::{DocTag, PendingTag, pos};
 
 /// How long the caret word must stay put before the server is asked.
 pub(super) const DOC_HIGHLIGHT_DELAY: Duration = Duration::from_millis(200);
-
-/// The document highlight's debounce and its request in flight (in `LspService`).
-#[derive(Debug, Default)]
-pub(super) struct DocHighlightReqs {
-    /// Buffer, `Buffer::version`, caret word.
-    tick: Debounce<(BufferId, u64, Option<Range<usize>>)>,
-    /// The request in flight and the word it asks about.
-    req: Option<(Inflight, Range<usize>)>,
-}
 
 impl App {
     /// The tick: restart the debounce when the key changed, else ask the
@@ -136,6 +123,7 @@ impl App {
 // Every test here opens a Rust file (a language server needs a language).
 #[cfg(all(test, feature = "lang-rust"))]
 mod tests {
+    use std::ops::Range;
     use std::path::PathBuf;
 
     use super::*;

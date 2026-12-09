@@ -6,20 +6,19 @@
 //! sent for the visible lines plus one screen above and below, unless the
 //! last answer (`InlayHints::fetched`) is for this version and already
 //! covers the visible lines (scrolling inside the margin asks nothing). The
-//! request has its own [`super::lsp::Inflight`] (`lsp_send` with
+//! request has its own [`crate::lsp::Inflight`] (`lsp_send` with
 //! `newest = false`); a change of the key cancels it. An answer counts only
 //! for its seq and the buffer version it was sent at. Until a newer answer
 //! arrives the old hints stay, shifted by the edits (no flicker). An error
 //! answer is logged; a timeout or content-modified answer for the current key
 //! makes the next ticks ask again (a server still loading answers that way),
-//! at most [`super::lsp_tick::MAX_RETRIES`] times per buffer version, after 300, 600 and
+//! at most [`crate::lsp::requests::MAX_RETRIES`] times per buffer version, after 300, 600 and
 //! 1200 ms (a good answer resets the count), and so does the end of the server's last `$/progress`.
 //! `workspace/inlayHint/refresh` forgets what was fetched, so the next ticks
 //! ask again. So does a `client/registerCapability` of `textDocument/inlayHint`.
 //! Nothing is asked while
 //! `LspService::inlays_shown` is off (`[lsp] inlay_hints`, the View menu).
 
-use std::ops::Range;
 use std::time::{Duration, Instant};
 
 use lsp_types::{InlayHint, InlayHintKind, InlayHintLabel};
@@ -27,28 +26,15 @@ use ropey::Rope;
 use serde_json::{Value, json};
 
 use super::App;
-use super::lsp::Inflight;
-use super::lsp_tick::{Debounce, LinesKey, Retries, padded_lines};
 use crate::editor::inlay::Inlay;
 use crate::lsp::caps::INLAY_HINT;
+use crate::lsp::requests::padded_lines;
 use crate::lsp::transport::ResponseError;
 use crate::lsp::{DocTag, PendingTag, pos};
 
 /// How long the buffer, version and visible lines must stay put before the
 /// server is asked.
 pub(super) const INLAY_DELAY: Duration = Duration::from_millis(300);
-
-/// The hints' debounce and its request in flight (in `LspService`).
-#[derive(Debug, Default)]
-pub(super) struct InlayReqs {
-    /// Buffer, `Buffer::version`, visible lines; wait is [`INLAY_DELAY`] or
-    /// the back-off.
-    tick: Debounce<LinesKey>,
-    /// Not-ready answers for the current buffer version.
-    retries: Retries,
-    /// The request in flight and the lines it asks for.
-    req: Option<(Inflight, Range<usize>)>,
-}
 
 impl App {
     /// The tick: restart the debounce when the key changed, else ask the
@@ -184,9 +170,9 @@ mod tests {
     use super::*;
     use crate::actions::{Action, EditorAction, LspAction, Motion};
     use crate::app::lsp::tests::{incremental, is_lsp, open_on_server, with_fake_servers};
-    use crate::app::lsp_tick::TIMED_OUT;
     use crate::app::tests::{handle_next, test_app};
     use crate::lsp::fake::FakeServer;
+    use crate::lsp::requests::TIMED_OUT;
 
     /// 60 lines: `fn main() {`, 58 `    let vN = N;` lines, `}`.
     fn source() -> String {

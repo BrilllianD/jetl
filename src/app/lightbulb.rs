@@ -5,7 +5,7 @@
 //! its version, the caret line and the diagnostics store have stayed the
 //! same for [`LIGHTBULB_DELAY`], one `textDocument/codeAction` (`only: ["quickfix"]`, automatic) is sent
 //! for the line, and only when a diagnostic overlaps it. The request has
-//! its own [`super::lsp::Inflight`] (`lsp_send` with `newest = false`), so
+//! its own [`crate::lsp::Inflight`] (`lsp_send` with `newest = false`), so
 //! it and Alt+Enter never cancel each other; a change of the key cancels
 //! it. The answer counts only for its seq and the buffer version it was
 //! sent at, and lands in `Buffer::lightbulb`, which the view draws while
@@ -21,10 +21,7 @@ use lsp_types::CodeActionOrCommand;
 use serde_json::{Value, json};
 
 use super::App;
-use super::lsp::Inflight;
 use super::lsp_nav::CODE_ACTION;
-use super::lsp_tick::Debounce;
-use crate::editor::buffer::BufferId;
 use crate::editor::selection::line_len_no_eol;
 use crate::lsp::transport::ResponseError;
 use crate::lsp::{DocTag, PendingTag, pos};
@@ -32,15 +29,6 @@ use crate::ui::focus::PanelId;
 
 /// How long the caret line must stay put before the server is asked.
 pub(super) const LIGHTBULB_DELAY: Duration = Duration::from_millis(250);
-
-/// The lightbulb's debounce and its request in flight (in `LspService`).
-#[derive(Debug, Default)]
-pub(super) struct Lightbulb {
-    /// Buffer, `Buffer::version`, caret line, `DiagnosticStore::version`.
-    tick: Debounce<(BufferId, u64, usize, u64)>,
-    /// The request in flight and the line it asks about.
-    req: Option<(Inflight, usize)>,
-}
 
 /// Whether `a` is an enabled quick fix (kind `quickfix` or `quickfix.*`).
 fn is_quickfix(a: &CodeActionOrCommand) -> bool {
