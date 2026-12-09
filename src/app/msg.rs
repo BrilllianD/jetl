@@ -774,10 +774,17 @@ impl App {
     }
 }
 
+/// The largest file a preview reads; a bigger one opens only on an explicit open.
+const PREVIEW_MAX_BYTES: u64 = 8 << 20;
+
 /// The read of one preview request: `None`, with the disk untouched, when a newer request
-/// has taken the ticket since.
+/// has taken the ticket since. A target that is no regular file (a FIFO would block the
+/// worker) or is over `PREVIEW_MAX_BYTES` is not read either: selecting a row is no open.
 fn read_preview(generation: u64, ticket: u64, latest: &AtomicU64, path: PathBuf) -> Option<AppMsg> {
     if latest.load(Ordering::Relaxed) != ticket {
+        return None;
+    }
+    if std::fs::metadata(&path).is_ok_and(|m| !m.is_file() || m.len() > PREVIEW_MAX_BYTES) {
         return None;
     }
     let mtime = crate::editor::buffer::file_mtime(&path);
@@ -1303,6 +1310,20 @@ mod tests {
         };
         assert_eq!(ticket, 2);
         assert!(result.is_err(), "the read happened and failed");
+    }
+
+    #[test]
+    fn a_preview_skips_directories_and_files_over_the_limit() {
+        let dir = std::env::temp_dir().join(format!("jetl-preview-limit-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let latest = AtomicU64::new(1);
+        assert!(read_preview(0, 1, &latest, dir.clone()).is_none(), "a directory is no regular file");
+        let big = dir.join("big.txt");
+        std::fs::File::create(&big).unwrap().set_len(PREVIEW_MAX_BYTES + 1).unwrap();
+        assert!(read_preview(0, 1, &latest, big.clone()).is_none(), "over the limit");
+        std::fs::File::options().write(true).open(&big).unwrap().set_len(PREVIEW_MAX_BYTES).unwrap();
+        assert!(matches!(read_preview(0, 1, &latest, big), Some(AppMsg::PreviewLoaded { result: Ok(_), .. })));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
