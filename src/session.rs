@@ -780,13 +780,10 @@ pub(crate) mod tests {
         assert_ne!(Session::file_for(Path::new("/s"), Path::new("/tmp/a")), Session::file_for(Path::new("/s"), Path::new("/tmp/b")));
     }
 
-    #[test]
-    fn session_json_round_trip() {
-        let dir = temp_dir("roundtrip");
-        let root = PathBuf::from("/tmp/some/project");
-        let s = Session {
+    fn full_session(root: &Path) -> Session {
+        Session {
             version: SESSION_VERSION,
-            root: root.clone(),
+            root: root.to_path_buf(),
             files: vec![
                 SessionFile {
                     path: root.join("src/main.rs"),
@@ -891,7 +888,14 @@ pub(crate) mod tests {
                     splits: None,
                 },
             )]),
-        };
+        }
+    }
+
+    #[test]
+    fn session_json_round_trip() {
+        let dir = temp_dir("roundtrip");
+        let root = PathBuf::from("/tmp/some/project");
+        let s = full_session(&root);
         s.save(&dir).unwrap();
         assert_eq!(Session::load(&dir, &root), Some(s.clone()));
         // Another root has no session.
@@ -909,6 +913,24 @@ pub(crate) mod tests {
         assert!(json.get("branch").is_none() && json.get("branches").is_none(), "no branch data, no keys");
         assert!(old.files[0].bookmark_digits.is_empty() && old.closed_bookmarks.is_empty() && old.closed_plain_bookmarks.is_empty());
         assert!(old.files[0].breakpoints.is_empty() && old.closed_breakpoints.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_0_17_0_session_file_loads_and_saves_byte_equal() {
+        const V0_17_0: &str = include_str!("../tests/fixtures/session-0.17.0.json");
+        let root = PathBuf::from("/tmp/some/project");
+        let dir = temp_dir("v0-17-0");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = Session::file_for(&dir, &root);
+        std::fs::write(&file, V0_17_0).unwrap();
+        assert_eq!(Session::load(&dir, &root), Some(full_session(&root)));
+        let (moved, notice) = Session::load_or_move_aside(&dir, &root);
+        assert_eq!(moved, Some(full_session(&root)));
+        assert!(notice.is_none());
+        std::fs::remove_file(&file).unwrap();
+        full_session(&root).save(&dir).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), V0_17_0, "saved bytes differ from tests/fixtures/session-0.17.0.json");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

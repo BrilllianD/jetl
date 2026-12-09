@@ -1,0 +1,204 @@
+{
+  "version": 1,
+  "root": "/tmp/some/project",
+  "files": [
+    {
+      "path": "/tmp/some/project/src/main.rs",
+      "line": 10,
+      "col": 4,
+      "scroll_line": 2,
+      "scroll_col": 0,
+      "bookmarks": [
+        3,
+        40,
+        50
+      ],
+      "bookmark_digits": [
+        [
+          7,
+          40
+        ]
+      ],
+      "bookmark_letters": [
+        [
+          "K",
+          3
+        ]
+      ],
+      "bookmark_groups": [
+        [
+          "API",
+          3
+        ]
+      ],
+      "breakpoints": [
+        2,
+        40
+      ],
+      "breakpoint_specs": [
+        {
+          "line": 40,
+          "condition": "n > 1"
+        }
+      ],
+      "pinned": true,
+      "folds": [
+        {
+          "start_line": 2,
+          "start_col": 10,
+          "end_line": 5,
+          "end_col": 1
+        }
+      ],
+      "wrap": true
+    },
+    {
+      "path": "/tmp/some/project/README.md",
+      "line": 0,
+      "col": 0,
+      "scroll_line": 0,
+      "scroll_col": 3,
+      "bookmarks": [],
+      "bookmark_digits": [],
+      "pinned": false,
+      "folds": []
+    }
+  ],
+  "active": 1,
+  "recent": [
+    1,
+    0
+  ],
+  "layout": {
+    "left": "Structure",
+    "left_w": 40,
+    "bottom": "Git",
+    "bottom_h": 12,
+    "git_tab": "Log",
+    "show_hidden": false,
+    "show_ignored": true
+  },
+  "expanded": [
+    "src",
+    "src/app"
+  ],
+  "splits": {
+    "tree": {
+      "Split": {
+        "axis": "Horizontal",
+        "ratio": 400,
+        "a": {
+          "Leaf": {
+            "views": [
+              {
+                "file": 1,
+                "line": 0,
+                "col": 0,
+                "scroll_line": 0,
+                "scroll_col": 0,
+                "pinned": false,
+                "folds": []
+              }
+            ],
+            "active": 0
+          }
+        },
+        "b": {
+          "Leaf": {
+            "views": [
+              {
+                "file": 0,
+                "line": 3,
+                "col": 1,
+                "scroll_line": 2,
+                "scroll_col": 0,
+                "pinned": true,
+                "folds": [
+                  {
+                    "start_line": 0,
+                    "start_col": 4,
+                    "end_line": 9,
+                    "end_col": 0
+                  }
+                ],
+                "wrap": false
+              }
+            ],
+            "active": 0
+          }
+        }
+      }
+    },
+    "focused": 1
+  },
+  "closed_bookmarks": [
+    {
+      "digit": 2,
+      "path": "/tmp/some/project/src/lib.rs",
+      "line": 12
+    }
+  ],
+  "closed_plain_bookmarks": [
+    {
+      "path": "/tmp/some/project/src/lib.rs",
+      "lines": [
+        3,
+        40
+      ]
+    }
+  ],
+  "closed_bookmark_letters": [
+    {
+      "letter": "Q",
+      "path": "/tmp/some/project/src/lib.rs",
+      "line": 40
+    }
+  ],
+  "closed_bookmark_groups": [
+    {
+      "group": "API",
+      "path": "/tmp/some/project/src/lib.rs",
+      "line": 12
+    }
+  ],
+  "bookmark_default_group": "Inbox",
+  "bookmark_group_order": [
+    "API",
+    "Net"
+  ],
+  "closed_breakpoints": [
+    {
+      "path": "/tmp/some/project/src/lib.rs",
+      "lines": [
+        5
+      ]
+    }
+  ],
+  "watches": [
+    "a",
+    "b.c"
+  ],
+  "run_config": "cargo test",
+  "branch": "main",
+  "branches": {
+    "feature": {
+      "files": [
+        {
+          "path": "/tmp/some/project/f.rs",
+          "line": 7,
+          "col": 0,
+          "scroll_line": 0,
+          "scroll_col": 0,
+          "bookmarks": [],
+          "bookmark_digits": [],
+          "pinned": false,
+          "folds": []
+        }
+      ],
+      "active": 0,
+      "recent": [
+        0
+      ]
+    }
+  }
+}
