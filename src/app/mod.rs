@@ -3248,6 +3248,7 @@ pub(crate) mod tests {
         }
         if std::fs::read_dir(&d1).is_ok() {
             // Running as root: permissions do not bite.
+            eprintln!("skipped: needs a non-root user, chmod does not bite as root");
             let _ = std::fs::remove_dir_all(&outside);
             let _ = std::fs::remove_dir_all(&dir);
             return;
