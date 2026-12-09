@@ -6630,6 +6630,76 @@ mod strip_tests {
     }
 
     #[tokio::test]
+    async fn a_drawn_window_starts_once_docked_or_undocked() {
+        use crate::event::AppMsg;
+        use crate::ui::layout::ViewMode;
+        use crate::yman::panel::tests::{sample, set_snapshot};
+        use ToolWindowId::{Tasks, Todo};
+        let (mut app, dir) = test_app("drawn-starts-once");
+        app.yman.program = "jetl-no-such-yman-xyz".into();
+        std::fs::write(app.workspace.root.join("a.txt"), "TODO: x\n").unwrap();
+        // Tasks docked: the draw starts nothing, the hook starts the tracker and the details load.
+        app.toggle_tool_window(Tasks);
+        set_snapshot(&mut app.yman, sample());
+        draw(&mut app);
+        assert!(!app.yman.is_wanted(), "the draw wanted the tracker");
+        assert!(app.tasks.requested.is_none(), "the draw loaded details");
+        assert!(!app.todo.started());
+        app.dirty_frame = false;
+        app.on_shown();
+        assert!(app.yman.is_wanted());
+        assert_eq!(app.tasks.requested.as_deref(), Some("1"));
+        assert!(app.dirty_frame, "the hook asks for a redraw");
+        assert!(!app.todo.started(), "TODO is hidden");
+        app.dirty_frame = false;
+        draw(&mut app);
+        app.on_shown();
+        assert!(!app.dirty_frame, "a repeat frame starts nothing");
+        // TODO Undocked in the overlay.
+        app.toggle_tool_window(Tasks);
+        app.layout.set_view_mode(Todo, ViewMode::Undocked);
+        app.toggle_tool_window(Todo);
+        draw(&mut app);
+        assert!(app.drawn.contains(&(Todo, app.layout.rects.overlay)), "{:?}", app.drawn);
+        assert!(!app.todo.started(), "the draw scanned");
+        app.dirty_frame = false;
+        app.on_shown();
+        assert!(app.todo.started());
+        assert!(app.dirty_frame);
+        while app.todo.scanning() {
+            crate::app::tests::handle_next(&mut app, |m| matches!(m, AppMsg::Todo { .. })).await;
+        }
+        assert_eq!(app.todo.count(), 1);
+        app.dirty_frame = false;
+        draw(&mut app);
+        app.on_shown();
+        assert!(!app.todo.scanning(), "no second scan");
+        assert!(!app.dirty_frame);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_hidden_or_empty_window_starts_nothing() {
+        use ToolWindowId::Todo;
+        let (mut app, dir) = test_app("hidden-starts-nothing");
+        app.yman.program = "jetl-no-such-yman-xyz".into();
+        draw(&mut app);
+        app.on_shown();
+        assert!(!app.yman.is_wanted());
+        assert!(!app.todo.started());
+        app.layout.show(Todo);
+        let empty = (1..=8u16).find(|&h| {
+            draw_at(&mut app, 100, h);
+            app.layout.is_visible(Todo) && app.layout.rects.of(app.layout.dock_of(Todo)).is_empty()
+        });
+        assert!(empty.is_some(), "no frame height 1..=8 empties the TODO dock");
+        assert!(!app.drawn.iter().any(|(t, _)| *t == Todo), "{:?}", app.drawn);
+        app.on_shown();
+        assert!(!app.todo.started());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
     async fn drag_ends_on_release_under_every_overlay() {
         use crate::actions::PaletteKind;
         let (mut app, dir) = test_app("drag-ends-overlay");
