@@ -420,6 +420,19 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn each_start_of_sync_tasks_asks_for_a_redraw() {
+        let (mut app, dir) = test_app("tasks-sync-starts");
+        app.yman.program = "jetl-no-such-yman-xyz".into();
+        assert!(app.sync_tasks(), "wanting the tracker is a start");
+        assert!(app.tasks.requested.is_none(), "no rows, no details load");
+        set_snapshot(&mut app.yman, sample());
+        assert!(app.sync_tasks(), "a details load alone is a start");
+        assert_eq!(app.tasks.requested.as_deref(), Some("1"));
+        assert!(!app.sync_tasks(), "nothing new starts nothing");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
     async fn selection_loads_details_and_keys_move_it() {
         let (mut app, dir) = test_app("tasks-details");
         app.yman.program = "jetl-no-such-yman-xyz".into();

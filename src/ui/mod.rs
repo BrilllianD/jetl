@@ -76,10 +76,7 @@ pub fn render_tool_window(app: &mut App, frame: &mut Frame, tw: ToolWindowId, r:
             app.problems.render(frame, r, focused, theme, &app.lsp.diagnostics, &app.workspace.root, active, hint);
         }
         ToolWindowId::LocalHistory => app.history_panel.render(frame, r, focused, theme),
-        ToolWindowId::Tasks => {
-            app.tasks.sync(&app.yman);
-            app.tasks.render(frame, r, focused, theme, &app.yman);
-        }
+        ToolWindowId::Tasks => app.tasks.render(frame, r, focused, theme, &app.yman),
         ToolWindowId::Todo => app.todo.render(frame, r, focused, theme),
         ToolWindowId::Hierarchy => app.hierarchy_panel.render(frame, r, focused, theme, app.hierarchy.as_ref()),
         ToolWindowId::Debug => {
