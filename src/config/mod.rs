@@ -315,6 +315,8 @@ pub struct FilesConfig {
     pub watch: bool,
     /// Quitting keeps unsaved changes for the next session instead of asking (hot exit).
     pub hot_exit: bool,
+    /// Moving the Project panel's selection onto a file opens it in the preview tab.
+    pub preview_on_select: bool,
 }
 
 /// System clipboard tools for paste (`util::clipboard`). Empty means
@@ -433,7 +435,7 @@ impl Default for KeymapConfig {
 }
 impl Default for FilesConfig {
     fn default() -> Self {
-        Self { show_hidden: true, show_ignored: false, watch: true, hot_exit: true }
+        Self { show_hidden: true, show_ignored: false, watch: true, hot_exit: true, preview_on_select: false }
     }
 }
 
@@ -676,6 +678,9 @@ mod tests {
         assert_eq!(cfg.ui.icons, Icons::Unicode);
         assert_eq!(Config::parse("[ui]\nicons = \"emoji\"\n").unwrap().ui.icons, Icons::Emoji);
         assert_eq!(cfg.ui.file_icons, FileIcons::Nerd);
+        assert!(!cfg.files.preview_on_select);
+        assert!(Config::parse("[files]\npreview_on_select = true\n").unwrap().files.preview_on_select);
+        assert!(Config::warnings("[files]\npreview_on_select = true\n").is_empty());
         assert_eq!(Config::parse("[ui]\nfile_icons = \"ascii\"\n").unwrap().ui.file_icons, FileIcons::Ascii);
     }
 

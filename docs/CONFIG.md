@@ -190,6 +190,8 @@ watch = true                   # follow changes made outside jetl (tree, git sta
                                # language servers' file change events
 hot_exit = true                # quitting keeps unsaved changes and restores them, still unsaved, when the
                                # project opens again; false: quitting asks Save all / Discard
+preview_on_select = false      # moving the Project tree's selection onto a file opens it in a preview tab
+                               # (italic title) that the next selection replaces unless edited; Enter opens it for good
 
 [clipboard]
 paste_command = ""             # prints the system clipboard; "" = detect, "none" = jetl's own last copy only

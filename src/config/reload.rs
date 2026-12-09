@@ -207,6 +207,7 @@ sections! {
         show_ignored => Live,
         watch => Live,
         hot_exit => Live,
+        preview_on_select => Live,
     }
     clipboard: ClipboardConfig {
         paste_command => Live,
@@ -323,9 +324,16 @@ mod tests {
         names.sort_unstable();
         names.dedup();
         assert_eq!(names.len(), KEYS.len());
-        // 21 editor, 9 ui, 3 git, 2 worktree, 1 keymap, 4 files, 2 clipboard,
+        // 21 editor, 9 ui, 3 git, 2 worktree, 1 keymap, 5 files, 2 clipboard,
         // 3 format, 3 run, 3 terminal, 11 lsp, 2 debug, 5 local_history, 2 index, 1 coverage.
-        assert_eq!(KEYS.len(), 72);
+        assert_eq!(KEYS.len(), 73);
+    }
+
+    #[test]
+    fn preview_on_select_is_live() {
+        assert_eq!(class_of("files.preview_on_select"), Some(ReloadClass::Live));
+        let on = Config::parse("[files]\npreview_on_select = true\n").unwrap();
+        assert_eq!(diff(&Config::default(), &on).changed, [("files.preview_on_select", ReloadClass::Live)]);
     }
 
     #[test]
