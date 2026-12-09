@@ -9,6 +9,7 @@ use super::{Area, GitPanel, put};
 use crate::config::theme::Theme;
 use crate::ctx::Ctx;
 use crate::event::{Effect, Mouse};
+use crate::git::GitService;
 use crate::git::model::LogRev;
 use crate::ui::menu::ContextMenu;
 
@@ -104,7 +105,7 @@ impl GitPanel {
             _ => None,
         };
         let Some(b) = target.cloned() else { return };
-        let items = self.branch_op_items(&b);
+        let items = self.branch_op_items(&b, cx.git);
         if items.is_empty() {
             return;
         }
@@ -133,7 +134,7 @@ impl GitPanel {
         true
     }
 
-    pub(super) fn render_branches(&mut self, buf: &mut Screen, r: Rect, active: bool, theme: &Theme) {
+    pub(super) fn render_branches(&mut self, buf: &mut Screen, r: Rect, active: bool, theme: &Theme, git: &GitService) {
         self.branches_rect = r;
         let rows = self.branch_rows();
         self.branch_list.fit(rows.len(), r.height as usize);
@@ -161,7 +162,7 @@ impl GitPanel {
             match &rows[i] {
                 BranchRow::Head => {
                     put(buf, &mut x, y, r.right(), "  HEAD", base);
-                    if let Some(l) = self.branch_label() {
+                    if let Some(l) = git.branch_label() {
                         put(buf, &mut x, y, r.right(), &format!(" ({l})"), side);
                     }
                     if self.log_filter.rev == LogRev::Head {

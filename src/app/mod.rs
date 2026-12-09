@@ -34,7 +34,14 @@ use overlay::Overlay;
 /// the same time.
 macro_rules! ctx {
     ($app:expr) => {
-        Ctx { effects: Vec::new(), config: &$app.config, theme: &$app.theme, workspace: &$app.workspace, bus: $app.bus_tx.clone() }
+        Ctx {
+            effects: Vec::new(),
+            config: &$app.config,
+            theme: &$app.theme,
+            workspace: &$app.workspace,
+            git: &$app.git,
+            bus: $app.bus_tx.clone(),
+        }
     };
 }
 

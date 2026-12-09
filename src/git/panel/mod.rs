@@ -21,12 +21,9 @@ use ratatui::layout::{Position, Rect};
 use ratatui::style::{Modifier, Style};
 use unicode_width::UnicodeWidthStr;
 
-use super::GitRequest;
 use super::diff::DiffDoc;
-use super::model::{
-    BranchInfo, BranchOp, CommitDetails, DiffKey, DiffSpan, InProgress, LogFilter, LogRow, ProgressAction, Section, StashEntry,
-    StatusSnapshot,
-};
+use super::model::{BranchInfo, BranchOp, CommitDetails, DiffKey, DiffSpan, LogFilter, LogRow, ProgressAction, Section, StashEntry};
+use super::{GitRequest, GitService};
 use crate::actions::{Action, GitAction};
 use crate::config::FileIcons;
 use crate::config::theme::Theme;
@@ -139,9 +136,6 @@ enum ConsoleKind {
 pub struct GitPanel {
     pub tab: GitTab,
     area: Area,
-    snapshot: Option<StatusSnapshot>,
-    status_error: Option<String>,
-    status_seq: u64,
     rows: Vec<ListRow>,
     list: ListState,
     pub message: TextInput,
@@ -242,9 +236,6 @@ impl GitPanel {
         Self {
             tab: GitTab::Commit,
             area: Area::Changes,
-            snapshot: None,
-            status_error: None,
-            status_seq: 0,
             rows: Vec::new(),
             list: ListState::default(),
             message: TextInput::new(true),
@@ -329,24 +320,11 @@ impl GitPanel {
         self.area = Self::default_area(tab);
     }
 
-    pub fn snapshot(&self) -> Option<&StatusSnapshot> {
-        self.snapshot.as_ref()
-    }
-
-    pub fn branch_label(&self) -> Option<String> {
-        self.snapshot.as_ref().and_then(|s| s.label())
-    }
-
-    /// The git operation in progress, from the last status.
-    pub fn in_progress(&self) -> Option<InProgress> {
-        self.snapshot.as_ref().and_then(|s| s.in_progress)
-    }
-
     /// The operations of branch `b` as menu rows: the Log menu's `Branch '<name>'` submenu and the
     /// branches pane's menu. Ops git refuses mid-operation are disabled while one blocks switching.
-    pub(super) fn branch_op_items(&self, b: &BranchInfo) -> Vec<MenuItem> {
-        let current = self.snapshot().and_then(|s| s.branch.as_deref());
-        let busy = self.in_progress().is_some_and(|ip| ip.kind.blocks_switching());
+    pub(super) fn branch_op_items(&self, b: &BranchInfo, git: &GitService) -> Vec<MenuItem> {
+        let current = git.snapshot().and_then(|s| s.branch.as_deref());
+        let busy = git.in_progress().is_some_and(|ip| ip.kind.blocks_switching());
         BranchOp::for_branch(b, current)
             .into_iter()
             .map(|(op, label)| {
@@ -451,7 +429,7 @@ impl GitPanel {
     /// `git.show_diff`: the selected file in a diff tab; in the Log list the selected commits.
     fn show_diff(&mut self, cx: &mut Ctx) {
         let key = match (self.tab, self.area) {
-            (GitTab::Commit, Area::Changes | Area::Diff) => match self.change_diff_target() {
+            (GitTab::Commit, Area::Changes | Area::Diff) => match self.change_diff_target(cx.git) {
                 Some(Ok(k)) => Some(k),
                 Some(Err(abs)) => return cx.effects.push(Effect::OpenOrResolve(abs)),
                 None => None,
@@ -873,8 +851,8 @@ impl GitPanel {
 
     // ---- rendering -------------------------------------------------------
 
-    pub fn render(&mut self, frame: &mut Frame, area: Rect, focused: bool, theme: &Theme) {
-        let title = match self.branch_label() {
+    pub fn render(&mut self, frame: &mut Frame, area: Rect, focused: bool, theme: &Theme, git: &GitService) {
+        let title = match git.branch_label() {
             Some(b) => format!(" Git: {b} "),
             None => " Git ".to_string(),
         };
@@ -901,11 +879,11 @@ impl GitPanel {
         if inner.height < 2 || inner.width < 10 {
             return;
         }
-        self.render_header(frame.buffer_mut(), Rect::new(inner.x, inner.y, inner.width, 1), theme);
+        self.render_header(frame.buffer_mut(), Rect::new(inner.x, inner.y, inner.width, 1), theme, git);
         let body = Rect::new(inner.x, inner.y + 1, inner.width, inner.height - 1);
         match self.tab {
-            GitTab::Commit => self.render_commit_tab(frame, body, focused, theme),
-            GitTab::Log => self.render_log_tab(frame, body, focused, theme),
+            GitTab::Commit => self.render_commit_tab(frame, body, focused, theme, git),
+            GitTab::Log => self.render_log_tab(frame, body, focused, theme, git),
             GitTab::Stash => self.render_stash_tab(frame, body, focused, theme),
             GitTab::Shelf => self.render_shelf_tab(frame, body, focused, theme),
             GitTab::Console => self.render_console(frame.buffer_mut(), body, theme),
@@ -913,7 +891,7 @@ impl GitPanel {
     }
 
     /// Tabs on the left, toolbar buttons on the right.
-    fn render_header(&mut self, buf: &mut Screen, r: Rect, theme: &Theme) {
+    fn render_header(&mut self, buf: &mut Screen, r: Rect, theme: &Theme, git: &GitService) {
         buf.set_style(r, Style::default().bg(theme.panel_bg));
         let mut x = r.x;
         let stash = match self.stashes.len() {
@@ -937,13 +915,13 @@ impl GitPanel {
             self.hits.push((Btn::Tab(tab), rect));
             x += 1;
         }
-        if let Some(ip) = self.in_progress() {
+        if let Some(ip) = git.in_progress() {
             let label = format!(" {} ", ip.label());
             put(buf, &mut x, r.y, r.right(), &label, theme.warn.bg(theme.panel_bg));
             x += 1;
         }
         // As many tools as fit. Idle: Refresh (F5) goes first. An operation in progress: Skip goes first, then Abort, and Continue stays.
-        let all: Vec<(Btn, &str)> = match self.in_progress().filter(|ip| ip.kind.args(ProgressAction::Continue).is_some()) {
+        let all: Vec<(Btn, &str)> = match git.in_progress().filter(|ip| ip.kind.args(ProgressAction::Continue).is_some()) {
             Some(ip) => {
                 let mut v = vec![(Btn::Progress(ProgressAction::Continue), " Continue ")];
                 if ip.kind.args(ProgressAction::Skip).is_some() {

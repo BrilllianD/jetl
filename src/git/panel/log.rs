@@ -15,11 +15,11 @@ use crate::actions::{Action, GitAction};
 use crate::config::theme::Theme;
 use crate::ctx::Ctx;
 use crate::event::{Effect, Level, Mouse};
-use crate::git::GitRequest;
 use crate::git::graph::LogGraph;
 use crate::git::model::{
     BranchInfo, BranchOp, CommitDetails, CommitFile, DiffKey, DiffSpan, LogCommit, LogFileOp, LogFilter, LogRev, LogRow, ResetMode,
 };
+use crate::git::{GitRequest, GitService};
 use crate::ui::dialog::{Dialog, DialogId};
 use crate::ui::menu::{ContextMenu, MenuItem};
 
@@ -132,8 +132,7 @@ impl GitPanel {
 
     /// The root row's label: the work tree's directory name.
     fn tree_root_name(&self, root: &std::path::Path) -> String {
-        let work = self.snapshot.as_ref().map(|s| s.workdir.as_path()).unwrap_or(root);
-        work.file_name().map_or_else(|| "/".to_string(), |n| n.to_string_lossy().into_owned())
+        root.file_name().map_or_else(|| "/".to_string(), |n| n.to_string_lossy().into_owned())
     }
 
     /// The union of the files of the selected rows' `spans`; dropped unless
@@ -315,7 +314,7 @@ impl GitPanel {
                 | CommitAction::CherryPick
                 | CommitAction::Revert
                 | CommitAction::InteractiveRebase
-        ) && let Some(ip) = self.in_progress().filter(|ip| ip.kind.blocks_switching())
+        ) && let Some(ip) = cx.git.in_progress().filter(|ip| ip.kind.blocks_switching())
         {
             return cx.notify(Level::Warn, ip.refusal());
         }
@@ -360,7 +359,7 @@ impl GitPanel {
             CommitAction::InteractiveRebase => cx.effects.push(Effect::Git(GitRequest::LoadRebasePlan(sha))),
             CommitAction::Reset => {
                 let subject = self.log.get(self.log_list.selected).map(|r| r.commit.subject.clone()).unwrap_or_default();
-                let branch = self.branch_label().unwrap_or_else(|| "HEAD".into());
+                let branch = cx.git.branch_label().unwrap_or_else(|| "HEAD".into());
                 let msg = format!("Reset '{branch}' to {short} {subject}.\nThe commits after it leave the branch (the reflog keeps them).");
                 let items = ResetMode::ALL.iter().map(|m| m.choice_label().to_string()).collect();
                 cx.effects.push(Effect::Dialog(Dialog::choice(DialogId::ResetMode { sha }, "Reset Current Branch", &msg, items)));
@@ -510,7 +509,7 @@ impl GitPanel {
         }
         let (x, y) = at.unwrap_or_else(|| self.log_row_anchor());
         let g = |a| Action::Git(a);
-        let busy = self.in_progress().is_some_and(|ip| ip.kind.blocks_switching());
+        let busy = cx.git.in_progress().is_some_and(|ip| ip.kind.blocks_switching());
         let mut items = vec![
             MenuItem::new("Copy Revision Number", g(GitAction::CopySha)),
             MenuItem::new("Show Diff", g(GitAction::ShowDiff)),
@@ -529,7 +528,7 @@ impl GitPanel {
         let rows: Vec<MenuItem> = at
             .iter()
             .filter_map(|name| self.branches.iter().find(|b| b.name == *name))
-            .map(|b| MenuItem::submenu(format!("Branch '{}'", b.name), self.branch_op_items(b)))
+            .map(|b| MenuItem::submenu(format!("Branch '{}'", b.name), self.branch_op_items(b, cx.git)))
             .collect();
         if !rows.is_empty() {
             items.push(MenuItem::separator());
@@ -576,7 +575,7 @@ impl GitPanel {
     }
 
     fn workdir(&self, cx: &Ctx) -> PathBuf {
-        self.snapshot.as_ref().map(|s| s.workdir.clone()).unwrap_or_else(|| cx.workspace.root.clone())
+        cx.git.snapshot().map(|s| s.workdir.clone()).unwrap_or_else(|| cx.workspace.root.clone())
     }
 
     pub(super) fn open_commit_file(&mut self, cx: &mut Ctx) {
@@ -628,7 +627,7 @@ impl GitPanel {
             let row = self.files_list.selected.saturating_sub(self.files_list.offset) as u16;
             (self.files_rect.x + 2, self.files_rect.y + row)
         });
-        let busy = self.in_progress().is_some_and(|ip| ip.kind.blocks_switching());
+        let busy = cx.git.in_progress().is_some_and(|ip| ip.kind.blocks_switching());
         let f = |op| Action::Git(GitAction::LogFileOp(op));
         let g = |a| Action::Git(a);
         let mut items = match &node {
@@ -755,7 +754,7 @@ impl GitPanel {
         }
     }
 
-    pub(super) fn render_log_tab(&mut self, frame: &mut Frame, body: Rect, focused: bool, theme: &Theme) {
+    pub(super) fn render_log_tab(&mut self, frame: &mut Frame, body: Rect, focused: bool, theme: &Theme, git: &GitService) {
         let buf = frame.buffer_mut();
         if let Some(key) = self.log_diff.key.clone() {
             let mut x = body.x;
@@ -801,7 +800,7 @@ impl GitPanel {
         let body = Rect::new(body.x, body.y + 1, body.width, body.height.saturating_sub(1));
         let pw = super::branches::pane_width(body.width, !self.branches.is_empty());
         let body = if pw > 0 {
-            self.render_branches(buf, Rect::new(body.x, body.y, pw, body.height), focused && self.area == Area::Branches, theme);
+            self.render_branches(buf, Rect::new(body.x, body.y, pw, body.height), focused && self.area == Area::Branches, theme, git);
             for y in body.y..body.bottom() {
                 buf[(body.x + pw, y)].set_symbol("│").set_style(theme.splitter);
             }
@@ -1238,6 +1237,17 @@ mod tests {
         with_cx(|cx| p.handle_action(&GitAction::LogCheckout, cx))
     }
 
+    /// Runs `f` with a `Ctx` whose git service holds the status `s`; the effects it left.
+    fn with_status<T>(s: StatusSnapshot, f: impl FnOnce(&mut Ctx) -> T) -> Vec<Effect> {
+        let mut t = TestCtx::at(Path::new("/tmp/root"));
+        t.git.apply_status(1, Ok(s));
+        t.run(f)
+    }
+
+    fn merging() -> StatusSnapshot {
+        StatusSnapshot { in_progress: Some(InProgress { kind: InProgressKind::Merge, step: None }), ..Default::default() }
+    }
+
     #[test]
     fn checkout_revision_switches_to_the_one_local_branch() {
         let mut p = checkout_panel("dev, origin/dev");
@@ -1297,9 +1307,7 @@ mod tests {
     #[test]
     fn checkout_revision_is_refused_mid_merge() {
         let mut p = checkout_panel("dev");
-        p.snapshot =
-            Some(StatusSnapshot { in_progress: Some(InProgress { kind: InProgressKind::Merge, step: None }), ..Default::default() });
-        let fx = checkout(&mut p);
+        let fx = with_status(merging(), |cx| p.handle_action(&GitAction::LogCheckout, cx));
         assert!(matches!(fx.as_slice(), [Effect::Notify(Level::Warn, _)]), "{fx:?}");
     }
 
@@ -1368,9 +1376,7 @@ mod tests {
         assert_eq!(m.items[1].action, Some(Action::Git(GitAction::LogFileOp(LogFileOp::OpenDiffTab))));
         assert_eq!(m.items[0].action, Some(Action::Git(GitAction::LogFileOp(LogFileOp::ShowDiff))));
 
-        p.snapshot =
-            Some(StatusSnapshot { in_progress: Some(InProgress { kind: InProgressKind::Merge, step: None }), ..Default::default() });
-        let got = labels(&with_cx(|cx| p.log_file_menu(None, cx)));
+        let got = labels(&with_status(merging(), |cx| p.log_file_menu(None, cx)));
         assert_eq!(got[6], ("Copy Revision Number".to_string(), true));
         assert_eq!(got[7], ("Cherry-Pick".to_string(), false));
         assert!(!got[8].1 && !got[9].1);

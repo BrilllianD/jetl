@@ -58,7 +58,7 @@ pub fn render_tool_window(app: &mut App, frame: &mut Frame, tw: ToolWindowId, r:
         ToolWindowId::Project => app.project.render(frame, r, focused, theme),
         ToolWindowId::Worktrees => app.worktrees.render(frame, r, focused, theme),
         ToolWindowId::Structure => app.structure.render(frame, r, focused, theme),
-        ToolWindowId::Git => app.git_panel.render(frame, r, focused, theme),
+        ToolWindowId::Git => app.git_panel.render(frame, r, focused, theme, &app.git),
         ToolWindowId::Find => app.find.render(frame, r, focused, theme),
         ToolWindowId::EventLog => app.event_log.render(frame, r, focused, theme, &app.notifications),
         ToolWindowId::Run => app.run_panel.render(frame, r, focused, theme, app.run.selected.as_deref()),

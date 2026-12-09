@@ -11,8 +11,8 @@ use super::{Area, Btn, GitPanel, GitTab, ListRow, put, render_diff, render_diff_
 use crate::config::theme::Theme;
 use crate::ctx::Ctx;
 use crate::event::{Effect, Level, Mouse};
-use crate::git::model::{ChangeEntry, DiffKey, FileStatus, Section, StatusSnapshot};
-use crate::git::{GitOp, GitRequest};
+use crate::git::model::{ChangeEntry, DiffKey, FileStatus, Section};
+use crate::git::{GitOp, GitRequest, GitService};
 use crate::ui::dialog::{Dialog, DialogId};
 
 /// Shown in the Commit tab's diff area for a conflicted entry.
@@ -21,32 +21,24 @@ pub(super) const CONFLICT_HINT: &str = "Conflicted: Enter opens the resolver";
 impl GitPanel {
     // ---- data from the service -------------------------------------------
 
-    /// Apply a status result. Returns false when it is older than one
-    /// already applied.
-    pub fn set_status(&mut self, seq: u64, result: anyhow::Result<StatusSnapshot>, cx: &mut Ctx) -> bool {
-        if seq < self.status_seq {
-            return false;
-        }
-        self.status_seq = seq;
-        let prev = self.selected_entry().map(|e| (e.section, e.rel.clone()));
+    /// The section and path of the selected Changes entry in the service's
+    /// snapshot: taken before a status lands, so `status_changed` can keep it.
+    pub fn selected_change(&self, git: &GitService) -> Option<(Section, String)> {
+        self.selected_entry(git).map(|e| (e.section, e.rel.clone()))
+    }
+
+    /// The service applied a status: rebuild the rows from its snapshot and
+    /// keep `prev` selected.
+    pub fn status_changed(&mut self, prev: Option<(Section, String)>, cx: &mut Ctx) {
+        let git = cx.git;
         let prev_index = self.list.selected;
-        match result {
-            Ok(s) => {
-                self.snapshot = Some(s);
-                self.status_error = None;
-            }
-            Err(e) => {
-                self.snapshot = None;
-                self.status_error = Some(format!("{e:#}"));
-            }
-        }
-        self.rebuild_rows();
+        self.rebuild_rows(git);
         // Keep the same entry selected; when it moved to another section
         // (staged/unstaged) keep the row position instead.
         let again = prev.and_then(|(sec, rel)| {
             self.rows
                 .iter()
-                .position(|r| matches!(r, ListRow::Entry(i) if self.entry(*i).is_some_and(|e| e.section == sec && e.rel == rel)))
+                .position(|r| matches!(r, ListRow::Entry(i) if self.entry(git, *i).is_some_and(|e| e.section == sec && e.rel == rel)))
         });
         match again {
             Some(i) => self.list.select(i),
@@ -59,12 +51,11 @@ impl GitPanel {
             }
         }
         self.sync_diff(true, cx);
-        true
     }
 
-    fn rebuild_rows(&mut self) {
+    fn rebuild_rows(&mut self, git: &GitService) {
         self.rows.clear();
-        if let Some(s) = &self.snapshot {
+        if let Some(s) = git.snapshot() {
             for sec in Section::ALL {
                 let n = s.count(sec);
                 if n == 0 {
@@ -81,35 +72,35 @@ impl GitPanel {
         self.list.set_len(self.rows.len());
     }
 
-    fn entry(&self, i: usize) -> Option<&ChangeEntry> {
-        self.snapshot.as_ref().and_then(|s| s.entries.get(i))
+    fn entry<'g>(&self, git: &'g GitService, i: usize) -> Option<&'g ChangeEntry> {
+        git.snapshot().and_then(|s| s.entries.get(i))
     }
 
-    fn selected_entry(&self) -> Option<&ChangeEntry> {
+    fn selected_entry<'g>(&self, git: &'g GitService) -> Option<&'g ChangeEntry> {
         match self.rows.get(self.list.selected)? {
-            ListRow::Entry(i) => self.entry(*i),
+            ListRow::Entry(i) => self.entry(git, *i),
             ListRow::Header(..) => None,
         }
     }
 
     /// What the selected entry opens as a diff: its key, or (a conflicted
     /// file) its absolute path, which goes to the resolver.
-    pub(super) fn change_diff_target(&self) -> Option<Result<DiffKey, std::path::PathBuf>> {
-        let e = self.selected_entry()?;
+    pub(super) fn change_diff_target(&self, git: &GitService) -> Option<Result<DiffKey, std::path::PathBuf>> {
+        let e = self.selected_entry(git)?;
         if e.status == FileStatus::Conflicted {
             return Some(Err(e.abs.clone()));
         }
         Some(Ok(DiffKey::Change { section: e.section, rel: e.rel.clone(), old: e.old_rel.clone() }))
     }
 
-    fn staged_count(&self) -> usize {
-        self.snapshot.as_ref().map(|s| s.count(Section::Staged)).unwrap_or(0)
+    fn staged_count(&self, git: &GitService) -> usize {
+        git.snapshot().map(|s| s.count(Section::Staged)).unwrap_or(0)
     }
 
     /// Show the diff of the selected entry. With `reload` the current one is
     /// fetched again (its content may have changed).
     pub(super) fn sync_diff(&mut self, reload: bool, cx: &mut Ctx) {
-        let key = match self.change_diff_target() {
+        let key = match self.change_diff_target(cx.git) {
             Some(Err(_)) => return self.diff.clear(),
             Some(Ok(k)) => Some(k),
             None => None,
@@ -189,7 +180,7 @@ impl GitPanel {
             return;
         }
         // Amending may only reword HEAD.
-        if !self.amend && self.snapshot.is_some() && self.staged_count() == 0 {
+        if !self.amend && cx.git.snapshot().is_some() && self.staged_count(cx.git) == 0 {
             cx.notify(Level::Warn, "Nothing to commit: no staged changes (Space stages the selected file)");
             return;
         }
@@ -268,7 +259,7 @@ impl GitPanel {
     /// Stage or unstage the selected entry, or a whole section on its header.
     pub(super) fn toggle_selected(&mut self, cx: &mut Ctx) {
         let Some(row) = self.rows.get(self.list.selected).copied() else { return };
-        let Some(s) = &self.snapshot else { return };
+        let Some(s) = cx.git.snapshot() else { return };
         let (section, rels): (Section, Vec<String>) = match row {
             ListRow::Entry(i) => (s.entries[i].section, s.entries[i].paths()),
             ListRow::Header(sec, _) => (sec, s.entries.iter().filter(|e| e.section == sec).flat_map(|e| e.paths()).collect()),
@@ -281,7 +272,7 @@ impl GitPanel {
     /// only the selected lines.
     pub(super) fn line_op(&mut self, discard: bool, cx: &mut Ctx) {
         const HINT: &str = "Only lines of a modified text file can be staged one by one";
-        let Some(e) = self.selected_entry() else { return };
+        let Some(e) = self.selected_entry(cx.git) else { return };
         if e.status != FileStatus::Modified || e.section == Section::Untracked || e.old_rel.is_some() {
             cx.notify(Level::Info, HINT);
             return;
@@ -315,7 +306,7 @@ impl GitPanel {
         if self.diff.line.is_some() {
             return self.line_op(discard, cx);
         }
-        let Some(e) = self.selected_entry() else { return };
+        let Some(e) = self.selected_entry(cx.git) else { return };
         if e.status != FileStatus::Modified || e.section == Section::Untracked {
             return if discard { self.discard_selected(cx) } else { self.toggle_selected(cx) };
         }
@@ -356,7 +347,7 @@ impl GitPanel {
     /// Ask to discard the selected entry, or a whole section on its header.
     pub(super) fn discard_selected(&mut self, cx: &mut Ctx) {
         let Some(row) = self.rows.get(self.list.selected).copied() else { return };
-        let Some(s) = &self.snapshot else { return };
+        let Some(s) = cx.git.snapshot() else { return };
         let entries: Vec<&ChangeEntry> = match row {
             ListRow::Entry(i) => vec![&s.entries[i]],
             ListRow::Header(sec, _) => s.entries.iter().filter(|e| e.section == sec).collect(),
@@ -391,11 +382,11 @@ impl GitPanel {
         }
         let part = self.area == Area::Diff
             && self
-                .selected_entry()
+                .selected_entry(cx.git)
                 .is_some_and(|e| e.status == FileStatus::Modified && e.section != Section::Untracked && e.old_rel.is_none())
             && self.diff.doc.as_ref().is_some_and(|d| !d.binary && !d.lossy);
         if part {
-            let Some(e) = self.selected_entry() else { return };
+            let Some(e) = self.selected_entry(cx.git) else { return };
             if e.section == Section::Staged {
                 cx.notify(Level::Error, "Unstage the change first (Space), then shelve it");
                 return;
@@ -427,7 +418,7 @@ impl GitPanel {
             cx.notify(Level::Info, "No changes selected");
             return;
         };
-        let Some(s) = &self.snapshot else { return };
+        let Some(s) = cx.git.snapshot() else { return };
         let entries: Vec<&ChangeEntry> = match row {
             ListRow::Entry(i) => vec![&s.entries[i]],
             ListRow::Header(sec, _) => s.entries.iter().filter(|e| e.section == sec).collect(),
@@ -469,7 +460,7 @@ impl GitPanel {
     /// Open the selected entry's file; a conflicted one opens the
     /// conflict resolver.
     pub(super) fn open_selected_file(&mut self, cx: &mut Ctx) {
-        let Some(e) = self.selected_entry() else { return };
+        let Some(e) = self.selected_entry(cx.git) else { return };
         if e.status == FileStatus::Conflicted {
             cx.effects.push(Effect::OpenOrResolve(e.abs.clone()));
         } else if e.abs.is_file() {
@@ -506,7 +497,7 @@ impl GitPanel {
         }
     }
 
-    pub(super) fn render_commit_tab(&mut self, frame: &mut Frame, body: Rect, focused: bool, theme: &Theme) {
+    pub(super) fn render_commit_tab(&mut self, frame: &mut Frame, body: Rect, focused: bool, theme: &Theme, git: &GitService) {
         let left_w = if body.width >= 70 { (body.width * 2 / 5).max(30) } else { body.width };
         let left = Rect::new(body.x, body.y, left_w, body.height);
         if body.width > left_w + 1 {
@@ -516,7 +507,7 @@ impl GitPanel {
             }
             let right = Rect::new(sep_x + 1, body.y, body.right() - sep_x - 1, body.height);
             self.diff_rect = right;
-            let conflicted = self.selected_entry().is_some_and(|e| e.status == FileStatus::Conflicted);
+            let conflicted = self.selected_entry(git).is_some_and(|e| e.status == FileStatus::Conflicted);
             let header = self.diff.key.as_ref().map(|k| match k {
                 DiffKey::Change { section: Section::Staged, .. } => format!("{}  (HEAD ↔ staged)", k.label()),
                 DiffKey::Change { section: Section::Unstaged, .. } => format!("{}  (staged ↔ working tree)", k.label()),
@@ -555,7 +546,7 @@ impl GitPanel {
         let buf = frame.buffer_mut();
         let mut y = left.y + list_h;
         self.changes_rect = Rect::new(left.x, left.y, left.width, list_h);
-        self.render_changes(buf, self.changes_rect, focused, theme);
+        self.render_changes(buf, self.changes_rect, focused, theme, git);
         if !small {
             let mut x = left.x;
             let r = put(buf, &mut x, y, left.right(), "[Stage all]", theme.title);
@@ -593,7 +584,7 @@ impl GitPanel {
         if y < left.bottom() {
             let buf = frame.buffer_mut();
             let mut x = left.x;
-            let style = if self.staged_count() > 0 || self.amend { theme.tab_active } else { theme.tab };
+            let style = if self.staged_count(git) > 0 || self.amend { theme.tab_active } else { theme.tab };
             let (commit, commit_push) = if self.amend { (" Amend ", " Amend and Push ") } else { (" Commit ", " Commit and Push ") };
             let r = put(buf, &mut x, y, left.right(), commit, style);
             self.hits.push((Btn::Commit, r));
@@ -603,16 +594,16 @@ impl GitPanel {
         }
     }
 
-    fn render_changes(&mut self, buf: &mut Screen, r: Rect, focused: bool, theme: &Theme) {
+    fn render_changes(&mut self, buf: &mut Screen, r: Rect, focused: bool, theme: &Theme, git: &GitService) {
         self.list.set_viewport(r.height as usize);
         if r.height == 0 {
             return;
         }
-        if let Some(e) = &self.status_error {
+        if let Some(e) = git.status_error() {
             buf.set_stringn(r.x, r.y, crate::util::text::fit(e, r.width as usize), r.width as usize, theme.dim);
             return;
         }
-        let Some(snap) = &self.snapshot else {
+        let Some(snap) = git.snapshot() else {
             buf.set_stringn(r.x, r.y, "Loading…", r.width as usize, theme.dim);
             return;
         };

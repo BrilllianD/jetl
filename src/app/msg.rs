@@ -182,16 +182,12 @@ impl App {
             GitMsg::Status { seq, result, .. } => {
                 self.git.status_done();
                 let prev_head = self.git.snapshot().map(|s| s.head.clone());
+                let prev_sel = self.git_panel.selected_change(&self.git);
                 if !self.git.apply_status(seq, result) {
                     return;
                 }
-                let mirror = match self.git.snapshot() {
-                    Some(s) => Ok(s.clone()),
-                    None => Err(anyhow::anyhow!("{}", self.git.status_error().unwrap_or_default())),
-                };
                 let mut cx = ctx!(self);
-                // Mirrors the service's gate until the panel reads GitService (Slice 13).
-                self.git_panel.set_status(seq, mirror, &mut cx);
+                self.git_panel.status_changed(prev_sel, &mut cx);
                 let fx = cx.effects;
                 self.apply_effects(fx);
                 self.offer_conflicts();
@@ -257,12 +253,18 @@ impl App {
                 Ok(text) => self.open_patch(title, spans, text),
                 Err(e) => self.notify(Level::Error, format!("Diff: {e:#}")),
             },
-            GitMsg::CommitDetails { sha, result, .. } => self.git_panel.set_details(&sha, result, &self.workspace.root),
+            GitMsg::CommitDetails { sha, result, .. } => {
+                self.git_panel.set_details(&sha, result, self.git.snapshot().map_or(self.workspace.root.as_path(), |s| s.workdir.as_path()))
+            }
             GitMsg::CommitsFiles { tab: Some(title), result, .. } => match result {
                 Ok(rows) => self.open_diff_tab(title, rows.into_iter().map(|(_, k)| k).collect(), 0),
                 Err(e) => self.notify(Level::Error, format!("Diff: {e:#}")),
             },
-            GitMsg::CommitsFiles { spans, tab: None, result, .. } => self.git_panel.set_log_files(&spans, result, &self.workspace.root),
+            GitMsg::CommitsFiles { spans, tab: None, result, .. } => self.git_panel.set_log_files(
+                &spans,
+                result,
+                self.git.snapshot().map_or(self.workspace.root.as_path(), |s| s.workdir.as_path()),
+            ),
             GitMsg::PushRemote { branch, result, .. } => self.push_remote_known(branch, result),
             GitMsg::RebasePlan { result, .. } => self.rebase_plan_loaded(result),
             GitMsg::HeadMessage { seq, result, .. } => {
