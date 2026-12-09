@@ -22,13 +22,13 @@ use std::time::{Duration, Instant};
 use lsp_types::{Position, TextEdit};
 use serde_json::{Value, json};
 
-use super::lsp::Inflight;
 use super::lsp_nav::{FORMATTING, RANGE_FORMATTING};
 use super::{App, Ctx};
 use crate::dispatch::Mode;
 use crate::editor::buffer::BufferId;
 use crate::editor::format::{FormatRequest, Formatter, PipeRequest, Snapshot, fit_output, pipe_ranges};
 use crate::event::{AppMsg, Level};
+use crate::lsp::Inflight;
 use crate::lsp::client::State;
 use crate::lsp::transport::ResponseError;
 use crate::lsp::{DocTag, PendingTag, pos};

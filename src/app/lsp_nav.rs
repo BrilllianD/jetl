@@ -5,7 +5,7 @@
 //! A request is sent after a sync, so the server has the text it refers
 //! to, and carries a [`DocTag`]: its answer is used only while the buffer,
 //! its version and the caret are what they were, and only for the newest
-//! request of its purpose ([`super::lsp::Inflight`]; a newer one cancels the
+//! request of its purpose ([`crate::lsp::Inflight`]; a newer one cancels the
 //! older with `$/cancelRequest`). Locations open in the Locations palette
 //! with a preview of their line (from the open buffer, else read from disk
 //! off the main thread); a single definition is jumped to, and a definition
@@ -422,7 +422,7 @@ impl App {
         params: Value,
         tag: impl FnOnce(DocTag) -> PendingTag,
         newest: bool,
-    ) -> Result<super::lsp::Inflight, String> {
+    ) -> Result<crate::lsp::Inflight, String> {
         let (server, uri) = self.lsp_check(id, method)?;
         self.send_checked(server, uri, id, pos, method, params, tag, newest)
     }
@@ -438,7 +438,7 @@ impl App {
         params: Value,
         tag: impl FnOnce(DocTag) -> PendingTag,
         newest: bool,
-    ) -> Result<super::lsp::Inflight, String> {
+    ) -> Result<crate::lsp::Inflight, String> {
         let uri = self.lsp_check_on(id, server, method)?;
         self.send_checked(server.to_string(), uri, id, pos, method, params, tag, newest)
     }
@@ -455,7 +455,7 @@ impl App {
         mut params: Value,
         tag: impl FnOnce(DocTag) -> PendingTag,
         newest: bool,
-    ) -> Result<super::lsp::Inflight, String> {
+    ) -> Result<crate::lsp::Inflight, String> {
         let version = self.editor.index_of_id(id).map(|i| self.editor.buffers[i].version()).ok_or_else(String::new)?;
         self.lsp.last_seq += 1;
         let seq = self.lsp.last_seq;
@@ -475,7 +475,7 @@ impl App {
         }
         let client = self.lsp.clients.get_mut(&server).expect("checked above");
         let rid = client.request(method, params, tag);
-        let sent = super::lsp::Inflight { server, id: rid, seq };
+        let sent = crate::lsp::Inflight { server, id: rid, seq };
         if newest {
             self.lsp.inflight.insert(slot, sent.clone());
         }

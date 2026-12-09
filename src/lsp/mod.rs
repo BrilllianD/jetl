@@ -27,7 +27,7 @@ pub mod symbols;
 pub mod sync;
 pub mod transport;
 
-pub use service::Inflight;
+pub use service::{Inflight, LspService};
 
 use std::collections::BTreeMap;
 

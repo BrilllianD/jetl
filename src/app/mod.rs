@@ -326,7 +326,7 @@ pub struct App {
     /// The Terminal window and its shell.
     pub terminal: crate::terminal::tabs::TerminalTabs,
     /// Language servers and the documents open on them.
-    pub(crate) lsp: lsp::LspService,
+    pub(crate) lsp: crate::lsp::LspService,
     /// The Quick Documentation popup at the caret (`app/lsp_nav.rs`).
     pub hover: Option<crate::ui::hover::HoverPopup>,
     /// The code completion popup at the caret (`app/completion.rs`).
@@ -508,7 +508,7 @@ impl App {
             hierarchy: None,
             hierarchy_panel: Default::default(),
             terminal: crate::terminal::tabs::TerminalTabs::new(config.terminal.scrollback),
-            lsp: lsp::LspService::with_inlays(config.lsp.inlay_hints),
+            lsp: crate::lsp::LspService::with_inlays(config.lsp.inlay_hints),
             hover: None,
             completion: None,
             snippets,
