@@ -4,6 +4,7 @@
 //! start order real adapters use. `config` is the adapter table and the debug blocks that choose and launch one. `console`
 //! turns the program's `output` events into Console lines on a thread of its own; `panel` is the Debug tool window, `vars` the model of its Variables tab and `disasm` that of its Disassembly tab. `procs` lists the processes Attach to Process offers and words a refused attach. `build` reads the output of a Debug build step and the executables it names. `launch_json` reads `.vscode/launch.json` into run configurations and debug blocks.
 
+pub(crate) mod breakpoints;
 pub(crate) mod build;
 pub mod client;
 pub mod config;
@@ -21,6 +22,8 @@ pub mod vars;
 use std::path::PathBuf;
 
 use serde_json::Value;
+
+use crate::run::process::clean;
 
 use config::StartRequest;
 use protocol::{Breakpoint, BreakpointEvent, Capabilities, OutputEvent, ProcessEvent, StoppedEvent};
@@ -78,4 +81,25 @@ pub enum DapBody {
     Ended {
         reason: String,
     },
+}
+
+/// An adapter's message as one display line: each of its lines cleaned of escape sequences and control
+/// characters, the non-empty ones joined by a space.
+pub(crate) fn one_line(message: &str) -> String {
+    let lines: Vec<String> = message.split(['\n', '\r']).map(|l| clean(l.as_bytes())).filter(|l| !l.is_empty()).collect();
+    lines.join(" ")
+}
+
+/// Most characters of an adapter's name, type, value or error that are looked at: a value can be megabytes.
+pub(crate) const MAX_TEXT: usize = 1024;
+
+/// An adapter's text for a variable row: cut to `MAX_TEXT` characters first so a huge value is not walked, then
+/// one clean line; `…` ends a cut one.
+pub(crate) fn var_text(raw: &str) -> String {
+    let cut = raw.char_indices().nth(MAX_TEXT).map_or(raw, |(i, _)| &raw[..i]);
+    let mut text = one_line(cut);
+    if cut.len() < raw.len() {
+        text.push('…');
+    }
+    text
 }
