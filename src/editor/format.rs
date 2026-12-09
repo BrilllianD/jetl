@@ -525,6 +525,14 @@ mod tests {
     }
 
     #[test]
+    fn format_never_names_the_app() {
+        let needle = concat!("crate", "::", "app");
+        let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/editor/format.rs");
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(!text.contains(needle), "{} names {needle}", file.display());
+    }
+
+    #[test]
     fn pipe_output_count_mismatch_warns() {
         use crate::config::Config;
         use crate::config::theme::Theme;

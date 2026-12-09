@@ -418,6 +418,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_older_format_result_is_not_applied() {
+        let (mut app, dir, _path) = app_with("format-older", "sleep 5; tr a-z A-Z", "fn a() {}\n");
+        act(&mut app, EditorAction::Format);
+        let s1 = app.format.seq;
+        act(&mut app, EditorAction::Format);
+        let s2 = app.format.seq;
+        assert!(s2 > s1);
+        let id = app.editor.active_buffer().unwrap().id;
+        let g = app.workspace.generation;
+        app.handle_msg(AppMsg::Formatted { generation: g, id, seq: s1, result: Ok("old\n".into()) });
+        assert_eq!(text(&app), "fn a() {}\n");
+        assert!(app.format.running(Some(id)));
+        app.handle_msg(AppMsg::Formatted { generation: g, id, seq: s2, result: Ok("new\n".into()) });
+        assert_eq!(text(&app), "new\n");
+        assert!(!app.format.running(Some(id)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
     async fn edits_while_formatting_drop_the_format() {
         let (mut app, dir, path) = app_with("format-stale", "tr a-z A-Z", "fn a() {}\n");
         crate::app::tests::with_history(&mut app);
