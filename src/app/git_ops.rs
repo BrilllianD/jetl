@@ -286,6 +286,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn init_from_the_menu_turns_the_git_rows_on() {
+        let (mut app, dir) = test_app("git-init-flow");
+        // `App::new` already asked for the first status: a second request would queue a follow-up that the waits below drop.
+        handle_next(&mut app, |m| matches!(m, AppMsg::Git(GitMsg::Status { .. }))).await;
+        assert_eq!(app.git.has_repo(), Some(false));
+        let git_rows = |app: &App| {
+            let bar = app.build_main_menu();
+            let menu = bar.menus().iter().find(|m| m.title == "Git").unwrap().clone();
+            menu.items.into_iter().filter(|i| matches!(i.action, Some(Action::Git(_)))).collect::<Vec<_>>()
+        };
+        let rows = git_rows(&app);
+        let enabled: Vec<&str> = rows.iter().filter(|i| i.enabled).map(|i| i.label.as_str()).collect();
+        assert_eq!(enabled, vec!["Initialize Git Repository"]);
+        let init = rows.iter().find(|i| i.enabled).unwrap().action.clone().unwrap();
+        app.perform(init);
+        handle_next(&mut app, op_done).await;
+        handle_next(&mut app, |m| matches!(m, AppMsg::Git(GitMsg::Status { .. }))).await;
+        assert!(app.workspace.root.join(".git").is_dir());
+        assert!(app.notifications.iter().any(|n| (n.level, n.text.as_str()) == (Level::Info, "Initialized a Git repository")));
+        assert_eq!(app.git.has_repo(), Some(true));
+        let rows = git_rows(&app);
+        let on = |label: &str| rows.iter().any(|i| i.label == label && i.enabled);
+        assert!(rows.iter().any(|i| i.action == Some(Action::Git(GitAction::Init)) && !i.enabled));
+        for label in ["Commit…", "Push", "Pull", "Fetch", "Branches…"] {
+            assert!(on(label), "{label} should be enabled");
+        }
+        assert!(has(&app, "git.push"));
+        assert!(!has(&app, "git.init"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
     async fn no_repo_gates_context_menus_and_keys() {
         use crate::actions::AppAction;
         use crate::event::Effect;
