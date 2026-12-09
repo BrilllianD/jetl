@@ -546,6 +546,30 @@ static NO_OVERRIDE: ServerOverride = ServerOverride { command: None, languages: 
 mod tests {
     use crate::config::Config;
 
+    /// Every `.rs` file under `dir`, recursively.
+    fn rust_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                rust_files(&path, out);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                out.push(path);
+            }
+        }
+    }
+
+    #[test]
+    fn lsp_never_names_the_app() {
+        let needle = concat!("crate", "::", "app");
+        let mut files = Vec::new();
+        rust_files(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/lsp"), &mut files);
+        assert!(!files.is_empty());
+        for file in files {
+            let text = std::fs::read_to_string(&file).unwrap();
+            assert!(!text.contains(needle), "{} names {needle}", file.display());
+        }
+    }
+
     #[cfg(all(
         feature = "lang-rust",
         feature = "lang-js",
