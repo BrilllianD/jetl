@@ -686,7 +686,18 @@ impl ProjectPanel {
         }
     }
 
+    /// With `files.preview_on_select`, asks for the selected file as the preview tab.
+    fn preview_selected(&self, cx: &mut Ctx) {
+        if !cx.config.files.preview_on_select {
+            return;
+        }
+        if let Some(r) = self.selected_row().filter(|r| !r.is_dir) {
+            cx.effects.push(Effect::PreviewFile(r.path.clone()));
+        }
+    }
+
     pub fn handle_action(&mut self, a: &TreeAction, cx: &mut Ctx) -> bool {
+        let before = self.selected_row().map(|r| r.path.clone());
         let page = self.list.viewport.max(1);
         match a {
             TreeAction::Up => self.list.up(1),
@@ -738,6 +749,9 @@ impl ProjectPanel {
             | TreeAction::ContextMenu => self.file_action(a, cx),
             TreeAction::SelectInProject | TreeAction::NewFromTemplate => return false,
         }
+        if self.selected_row().map(|r| &r.path) != before.as_ref() {
+            self.preview_selected(cx);
+        }
         true
     }
 
@@ -781,6 +795,8 @@ impl ProjectPanel {
                     } else {
                         cx.effects.push(Effect::OpenOrResolve(r.path));
                     }
+                } else if m.clicks == 1 {
+                    self.preview_selected(cx);
                 }
                 true
             }
@@ -1150,6 +1166,60 @@ mod tests {
                 "{a:?}: {effects:?}"
             );
         }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn moving_onto_a_file_asks_for_a_preview_only_with_the_key_on() {
+        let root = tmp_tree("preview-key");
+        let mut p = ProjectPanel::new(root.clone(), false, false);
+        p.refresh();
+        let mut t = crate::ctx::TestCtx::new();
+        t.config.files.preview_on_select = true;
+        let fx = t.run(|cx| {
+            p.handle_action(&TreeAction::End, cx);
+        });
+        assert!(matches!(fx.as_slice(), [Effect::PreviewFile(f)] if *f == root.join("z.txt")), "{fx:?}");
+        let fx = t.run(|cx| {
+            p.handle_action(&TreeAction::End, cx);
+        });
+        assert!(fx.is_empty(), "{fx:?}");
+        let fx = t.run(|cx| {
+            p.handle_action(&TreeAction::Up, cx);
+        });
+        assert!(fx.is_empty(), "{fx:?}");
+        t.config.files.preview_on_select = false;
+        for a in [TreeAction::Home, TreeAction::End] {
+            let fx = t.run(|cx| {
+                p.handle_action(&a, cx);
+            });
+            assert!(fx.is_empty(), "{a:?}: {fx:?}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_single_click_on_a_file_asks_for_a_preview() {
+        let root = tmp_tree("preview-click");
+        let mut p = ProjectPanel::new(root.clone(), false, false);
+        p.refresh();
+        let theme = Theme::default();
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(24, 8)).unwrap();
+        term.draw(|f| p.render(f, Rect::new(0, 0, 24, 8), true, &theme, None)).unwrap();
+        let mut t = crate::ctx::TestCtx::new();
+        t.config.files.preview_on_select = true;
+        let click = |p: &mut ProjectPanel, y: u16, clicks: u8| {
+            let m = Mouse { kind: MouseEventKind::Down(MouseButton::Left), x: 3, y, clicks, mods: crossterm::event::KeyModifiers::NONE };
+            t.run(|cx| {
+                p.handle_mouse(&m, Rect::new(0, 0, 24, 8), cx);
+            })
+        };
+        let fx = click(&mut p, 4, 1);
+        assert!(matches!(fx.as_slice(), [Effect::PreviewFile(f)] if *f == root.join("z.txt")), "{fx:?}");
+        let fx = click(&mut p, 4, 2);
+        assert!(matches!(fx.as_slice(), [Effect::OpenOrResolve(f)] if *f == root.join("z.txt")), "{fx:?}");
+        let fx = click(&mut p, 2, 1);
+        assert!(fx.is_empty(), "{fx:?}");
         let _ = std::fs::remove_dir_all(&root);
     }
 
