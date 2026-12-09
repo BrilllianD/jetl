@@ -274,12 +274,14 @@ mod tests {
         };
         let rows = git_rows(&app);
         assert!(!rows.is_empty());
-        assert!(rows.iter().all(|i| !i.enabled), "{:?}", rows.iter().filter(|i| i.enabled).map(|i| &i.label).collect::<Vec<_>>());
+        let enabled: Vec<&str> = rows.iter().filter(|i| i.enabled).map(|i| i.label.as_str()).collect();
+        assert_eq!(enabled, vec!["Initialize Git Repository"]);
         init_repo(&app, &[("a.txt", "a\n")]);
         feed_status(&mut app, 2);
         assert_eq!(app.git.has_repo(), Some(true));
         assert!(has(&app, "git.push"));
         assert!(git_rows(&app).iter().any(|i| i.label.starts_with("Push") && i.enabled));
+        assert!(git_rows(&app).iter().any(|i| i.action == Some(Action::Git(GitAction::Init)) && !i.enabled));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

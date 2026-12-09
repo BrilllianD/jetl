@@ -242,6 +242,8 @@ pub const MAIN_MENU: &[(&str, char, &[Row])] = &[
         "Git",
         'G',
         &[
+            Item("Initialize Git Repository", "git.init"),
+            Sep,
             Item("Commit…", "git.commit_box"),
             Item("Commit and Push", "git.commit_and_push"),
             Item("Push", "git.push"),
@@ -676,6 +678,14 @@ mod tests {
         let labels: Vec<&str> = rows.iter().filter_map(|r| if let Item(l, _) = r { Some(*l) } else { None }).collect();
         let at = |l| labels.iter().position(|x| *x == l).unwrap();
         assert_eq!(at("Toolbar") + 1, at("Zen Mode"));
+    }
+
+    #[test]
+    fn git_menu_starts_with_initialize() {
+        let (_, _, rows) = MAIN_MENU.iter().find(|m| m.0 == "Git").unwrap();
+        assert!(matches!(rows[0], Item("Initialize Git Repository", "git.init")));
+        assert!(matches!(rows[1], Sep));
+        assert!(matches!(rows[2], Item("Commit…", "git.commit_box")));
     }
 
     #[test]
