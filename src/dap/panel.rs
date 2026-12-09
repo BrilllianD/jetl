@@ -3,7 +3,7 @@
 //! output, at most `MAX_LINES` lines. Locations are underlined and open on a click, a double click or Enter, as in
 //! the Run window. The selection follows new output while it sits on the last line and that line is in view.
 //! Frames, while the program is paused, is a thread row (it opens the thread menu) above the selected thread's
-//! stack, as rows the App made (`FrameRow`); a choice comes back as `Effect::DebugFrame`. The tab row has a row to
+//! stack, as rows the App made (`FrameRow`); a choice comes back as `Effect::DebugFrame`. That thread is the one steps and Pause act on, so it stays through a resume. The tab row has a row to
 //! itself because the toolbar leaves no room for it at 80 columns. Variables, while paused, is the selected frame's
 //! scopes as a tree (`vars::VarsView`) whose children are read when a node opens; the App asks (`debug_sync_vars`)
 //! and the tree goes with the selection seq: every frame choice, thread choice and stop replaces it (`bump`), and
@@ -170,6 +170,8 @@ pub struct DebugPanel {
     /// Rises on every frame choice, thread choice and stop: an answer asked under another value is stale. Only
     /// `bump` raises it.
     seq: u64,
+    /// The seq at the last `stop_began`: another value means a frame or thread was chosen since, or the program ran.
+    stop_seq: u64,
     /// The Variables tab's tree, for the current `seq` only.
     vars: VarsView,
     /// The Disassembly tab's listing, for the current `seq` only (its rows stay across a `bump` for the anchor).
@@ -178,7 +180,8 @@ pub struct DebugPanel {
     can_disassemble: bool,
     /// The selected thread's choices, from `threads`.
     threads: Vec<Thread>,
-    /// The thread whose stack the list shows.
+    /// The selected thread: the stop's, or the one chosen since. Its stack is the list; steps, Run to Cursor and
+    /// Pause act on it. `resumed` keeps it, `clear_stack` drops it.
     thread: Option<i64>,
     frames: Vec<FrameRow>,
     frames_state: ListState,
@@ -455,9 +458,17 @@ impl DebugPanel {
         self.bump();
     }
 
+    /// The program runs again: as `clear_stack`, but the thread stays, since Pause acts on it.
+    pub fn resumed(&mut self) {
+        let thread = self.thread;
+        self.clear_stack();
+        self.thread = thread;
+    }
+
     /// A stop begins: the old stack goes, and the stack of `thread` is awaited.
     pub fn stop_began(&mut self, thread: Option<i64>) {
         self.clear_stack();
+        self.stop_seq = self.seq;
         self.thread = thread;
         self.loading = true;
     }
@@ -468,6 +479,12 @@ impl DebugPanel {
         self.loading = true;
     }
 
+    /// No frame or thread was chosen since the stop began, and the program has not run.
+    pub fn stop_stands(&self) -> bool {
+        self.seq == self.stop_seq
+    }
+
+    /// The thread steps, Run to Cursor and Pause act on, and whose stack is shown; kept through `Running`.
     pub fn thread(&self) -> Option<i64> {
         self.thread
     }
@@ -1803,6 +1820,43 @@ mod tests {
     }
 
     #[test]
+    fn resumed_keeps_only_the_thread() {
+        let mut p = suspended_with(three());
+        p.set_threads(vec![Thread { id: 1, name: "t".into() }, Thread { id: 4, name: "u".into() }]);
+        p.select_thread(4);
+        let seq = p.selection_seq();
+        p.resumed();
+        assert_eq!(p.thread(), Some(4));
+        assert!(p.frame(0).is_none());
+        assert!(p.threads().is_empty());
+        assert!(p.selection_seq() > seq);
+        assert!(!p.stop_stands());
+    }
+
+    #[test]
+    fn stop_stands_until_a_choice() {
+        let mut p = started();
+        p.set_tab(DebugTab::Frames);
+        p.stop_began(Some(1));
+        assert!(p.stop_stands());
+        p.show_stack(1, three());
+        p.select_stop_frame(0);
+        assert!(p.stop_stands(), "the stop's own answer is no choice");
+        draw(&mut p, 60, 10, Some(Phase::Suspended));
+        with_cx(|cx| {
+            p.handle_action(&DebugAction::Down, PAUSED, cx);
+        });
+        assert!(!p.stop_stands(), "a frame choice");
+        p.stop_began(Some(1));
+        assert!(p.stop_stands(), "a new stop");
+        p.select_thread(4);
+        assert!(!p.stop_stands(), "a thread choice");
+        p.stop_began(Some(1));
+        p.clear_stack();
+        assert!(!p.stop_stands(), "clear_stack");
+    }
+
+    #[test]
     fn the_thread_row_opens_the_menu() {
         let mut p = suspended_with(three());
         let term = draw(&mut p, 60, 10, Some(Phase::Suspended));
@@ -2084,8 +2138,9 @@ mod tests {
     #[test]
     fn each_seq_rise_drops_the_tree() {
         type Rise = fn(&mut DebugPanel);
-        let rises: [(&str, Rise); 6] = [
+        let rises: [(&str, Rise); 7] = [
             ("clear_stack", |p| p.clear_stack()),
+            ("resumed", |p| p.resumed()),
             ("stop_began", |p| p.stop_began(Some(1))),
             ("select_thread", |p| {
                 p.select_thread(4);

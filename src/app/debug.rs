@@ -153,10 +153,6 @@ pub(super) struct Live {
     pub(super) open: BTreeSet<PathBuf>,
     /// The epoch of the last `Stopped` or `Running`; the tag of the requests the App makes.
     pub(super) epoch: u64,
-    /// The thread steps and pause use: the last stop's, or the one the user chose since. Kept through `Running`.
-    pub(super) thread: Option<i64>,
-    /// The panel's selection seq when this stop began: another value means the user has chosen since.
-    pub(super) stop_seq: u64,
     /// The program's output goes to the Console thread; dropping this ends it after it flushed what it holds.
     pub(super) console: std::sync::mpsc::Sender<OutputEvent>,
     /// The bytes of `output` events not yet fed to the Console thread; `dap_msg` gives back a line it hides.
@@ -1573,8 +1569,6 @@ impl App {
             sent,
             open,
             epoch: 0,
-            thread: None,
-            stop_seq: 0,
             console,
             gate,
             trusted_paging,
@@ -2102,11 +2096,8 @@ impl App {
         }
         self.debug_panel.stop_began(event.thread_id);
         self.editor.set_selected_frame(None);
-        let stop_seq = self.debug_panel.selection_seq();
         let Some(live) = self.debug.session.as_mut() else { return };
         live.epoch = epoch;
-        live.thread = event.thread_id;
-        live.stop_seq = stop_seq;
         live.last_stop = Some(event.clone());
         // The stack first: the selector's list is the lesser answer. With no thread, the `threads` answer asks the stack.
         if let Some(t) = event.thread_id {
@@ -2170,15 +2161,20 @@ impl App {
             live.instruction_step = live.instruction_wanted;
             live.last_stop = None;
         }
-        self.debug_clear_views();
+        self.debug_clear_views(true);
     }
 
-    /// The Frames, Variables and Disassembly views show no stop: a resume, or another session's turn.
-    fn debug_clear_views(&mut self) {
+    /// The Frames, Variables and Disassembly views show no stop: a resume, or another session's turn. A resume keeps
+    /// the thread for steps and Pause.
+    fn debug_clear_views(&mut self, resumed: bool) {
         self.debug.view = None;
         self.debug_panel.set_reason(None);
         self.editor.set_execution_point(None);
-        self.debug_panel.clear_stack();
+        if resumed {
+            self.debug_panel.resumed();
+        } else {
+            self.debug_panel.clear_stack();
+        }
         self.editor.set_selected_frame(None);
         self.debug.inline_extra = InlineExtra::default();
         self.debug_sync_inline_values();
@@ -2215,7 +2211,7 @@ impl App {
             None => self.debug.session = Some(self.debug.parked.remove(i)),
         }
         self.debug.parked.sort_by_key(|l| l.id.0);
-        self.debug_clear_views();
+        self.debug_clear_views(false);
         true
     }
 
@@ -2292,8 +2288,6 @@ impl App {
             sent,
             open,
             epoch: 0,
-            thread: None,
-            stop_seq: 0,
             console,
             gate,
             trusted_paging,
@@ -2318,7 +2312,7 @@ impl App {
     /// on the bus when a step is sent is applied too, and the step's `Running` then clears the point.
     ///
     /// There are two stack answers. The stop's (`StackTrace`) always sets the execution point at the stop frame (`stop_frame`), and opens the file and
-    /// fills the list only if the user has not chosen since the stop (`Live::stop_seq`). A chosen thread's (`Frames`)
+    /// fills the list only if the user has not chosen since the stop (`DebugPanel::stop_stands`). A chosen thread's (`Frames`)
     /// fills the list and shows row 0, and is dropped unless it carries the panel's current selection seq.
     fn debug_response(&mut self, tag: DapTag, result: Result<Value, String>) {
         let phase = self.debug.phase();
@@ -2355,7 +2349,7 @@ impl App {
         if matches!(tag.kind, TagKind::Scopes { .. } | TagKind::Variables { .. } | TagKind::Watch { .. }) {
             return self.debug_vars_answer(tag.kind, result);
         }
-        let known = self.debug.session.as_ref().is_some_and(|l| l.thread.is_some());
+        let known = self.debug.session.is_some() && self.debug_panel.thread().is_some();
         let body = match result {
             Ok(b) => b,
             Err(e) => {
@@ -2412,17 +2406,12 @@ impl App {
                         let list = threads.into_iter().map(|t| Thread { id: t.id, name: one_line(&t.name) }).collect();
                         self.debug_panel.set_threads(list);
                         if !known {
-                            if let Some(live) = self.debug.session.as_mut() {
-                                live.thread = Some(first);
-                            }
                             self.debug_panel.set_thread(first);
                             self.debug_ask_stack(tag.epoch, first);
                         }
                     }
                     Some(Phase::Running) => {
-                        if let Some(live) = self.debug.session.as_mut() {
-                            live.thread = Some(first);
-                        }
+                        self.debug_panel.set_thread(first);
                         self.debug.send(Command::Pause { thread: first });
                     }
                     _ => {}
@@ -2770,7 +2759,7 @@ impl App {
 
     /// No frame or thread was chosen since the stop began, so the stop's own answer may fill the list and open the file.
     fn debug_stop_stands(&self) -> bool {
-        self.debug.session.as_ref().is_some_and(|l| l.stop_seq == self.debug_panel.selection_seq())
+        self.debug.session.is_some() && self.debug_panel.stop_stands()
     }
 
     /// Sets the execution point from the frame, and opens its file without taking focus when `open`.
@@ -2882,9 +2871,7 @@ impl App {
         if !self.debug.suspended() || !known || self.debug_panel.thread() == Some(thread) {
             return;
         }
-        let Some(live) = self.debug.session.as_mut() else { return };
-        live.thread = Some(thread);
-        let epoch = live.epoch;
+        let Some(epoch) = self.debug.session.as_ref().map(|l| l.epoch) else { return };
         let seq = self.debug_panel.select_thread(thread);
         self.editor.set_selected_frame(None);
         self.debug.view = None;
@@ -2922,7 +2909,7 @@ impl App {
             return self.notify(Level::Info, "No paused debug session");
         }
         let Some(live) = self.debug.session.as_ref() else { return };
-        let Some(thread) = live.thread else {
+        let Some(thread) = self.debug_panel.thread() else {
             // The stop's `threads` may have failed or come back empty: ask again, so the next key can work.
             let epoch = live.epoch;
             self.debug_ask_threads(epoch);
@@ -2948,7 +2935,7 @@ impl App {
             Err(hint) => return self.notify(Level::Info, hint),
         };
         let Some(live) = self.debug.session.as_ref() else { return };
-        if live.thread.is_none() {
+        if self.debug_panel.thread().is_none() {
             // As `debug_resume` does: the stop's `threads` may have failed, so ask again.
             let epoch = live.epoch;
             self.debug_ask_threads(epoch);
@@ -3036,7 +3023,7 @@ impl App {
         }
         let Some(live) = self.debug.session.as_mut() else { return };
         live.instruction_step = false;
-        match live.thread {
+        match self.debug_panel.thread() {
             Some(thread) => self.debug.send(Command::Pause { thread }),
             None => {
                 let epoch = live.epoch;
@@ -4809,7 +4796,7 @@ pub(crate) mod tests {
     }
 
     fn thread_of(app: &App) -> Option<i64> {
-        app.debug.session.as_ref().and_then(|l| l.thread)
+        app.debug_panel.thread()
     }
 
     fn point(app: &App) -> Option<(PathBuf, usize)> {
@@ -5909,7 +5896,7 @@ pub(crate) mod tests {
         ctrl_f2(&mut app);
         next_request_is_not_threads(&mut fake).await;
         assert_eq!(not_started(&app), 0);
-        assert_eq!(app.debug.session.as_ref().unwrap().thread, None);
+        assert_eq!(app.debug_panel.thread(), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -7581,10 +7568,9 @@ pub(crate) mod tests {
             pump_until(&mut app, |x| point(x).is_none() && x.debug.phase() == Some(Phase::Running)).await;
             assert!(app.debug_panel.frame(0).is_none(), "step {step}");
             assert!(app.debug_panel.threads().is_empty(), "step {step}");
-            assert_eq!(app.debug_panel.thread(), None, "step {step}");
+            assert_eq!(app.debug_panel.thread(), Some(7), "step {step}: the thread stays for Pause");
             assert_eq!(selected(&app), None, "step {step}");
             assert!(app.debug_panel.selection_seq() > seq, "step {step}");
-            assert_eq!(thread_of(&app), Some(7), "the thread stays for Pause");
             app.perform(Action::Debug(DebugAction::Pause));
             assert_eq!(fake.recv("pause").await["arguments"]["threadId"], 7);
             let _ = std::fs::remove_dir_all(&dir);
@@ -8810,8 +8796,12 @@ pub(crate) mod tests {
         fake.respond(&req, json!({}));
         let before = epoch_of(app);
         fake.event("stopped", json!({"reason": "breakpoint", "threadId": 7}));
-        // The thread is known again once the stop is handled; the `next` answer alone also raises the epoch.
-        pump_until(app, |a| epoch_of(a) > before && a.debug_panel.thread() == Some(7)).await;
+        // The stop is handled once `last_stop` is set again; the `next` answer alone also raises the epoch, and the
+        // thread stays through `Running`.
+        pump_until(app, |a| {
+            epoch_of(a) > before && a.debug.session.as_ref().is_some_and(|l| l.last_stop.is_some()) && a.debug_panel.thread() == Some(7)
+        })
+        .await;
         for _ in 0..2 {
             let m = fake.next().await;
             match m["command"].as_str() {
