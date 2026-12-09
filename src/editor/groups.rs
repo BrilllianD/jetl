@@ -13,10 +13,10 @@ use super::{Editor, nav_pos};
 use crate::actions::{Action, EditorAction};
 use crate::ctx::Ctx;
 use crate::event::{Effect, Level};
+use crate::session::{SessionNode, SessionSplits};
 use crate::ui::dialog::{Dialog, DialogId};
 use crate::ui::menu::{ContextMenu, MenuItem};
 use crate::ui::tabs::{TabHit, TabHits};
-use crate::workspace::{SessionNode, SessionSplits};
 
 pub type GroupId = u32;
 

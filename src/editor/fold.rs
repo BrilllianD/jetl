@@ -20,7 +20,7 @@ use super::buffer::{Buffer, map_one};
 use super::rows::Rows;
 use super::selection::{Selections, indent_of, line_len_no_eol};
 use super::syntax::Syntax;
-use crate::workspace::SessionFold;
+use crate::session::SessionFold;
 
 /// A region of the text, in chars: a collapsed fold or one that can fold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

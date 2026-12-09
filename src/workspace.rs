@@ -9,7 +9,11 @@ use std::time::{Duration, Instant};
 use crate::app::App;
 use crate::editor::split::SplitNode;
 use crate::event::{AppMsg, Level};
-pub(crate) use crate::session::*;
+use crate::session::{
+    BranchSet, NOT_PLACED, ReadFile, SESSION_VERSION, Session, SessionBookmark, SessionClosedFile, SessionFile, SessionGroup,
+    SessionGroupBookmark, SessionLayout, SessionLetterBookmark, SessionNode, SessionSplits, SessionTasks, SessionView, SessionWriter,
+    closed_bookmarks_of, loaded_specs, session_specs,
+};
 use crate::ui::dialog::{Dialog, DialogId};
 use crate::ui::focus::{Dock, PanelId, Side, ToolWindowId};
 pub use crate::util::hash::fnv1a64;
@@ -770,6 +774,7 @@ mod tests {
     use crate::editor::split::Axis;
     use crate::git::panel::GitTab;
     use crate::session::tests::{file_names, set_of};
+    use crate::session::*;
     use std::collections::BTreeMap;
 
     #[test]

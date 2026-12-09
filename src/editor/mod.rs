@@ -689,7 +689,7 @@ impl Editor {
         i: usize,
         (line, col): (usize, usize),
         (scroll_line, scroll_col): (usize, usize),
-        folds: &[crate::workspace::SessionFold],
+        folds: &[crate::session::SessionFold],
         wrap: Option<bool>,
     ) {
         let Some(b) = self.buffers.get_mut(i) else { return };

@@ -385,9 +385,9 @@ pub(crate) mod tests {
     use crate::actions::{Action, EditorAction};
     use crate::event::AppMsg;
     use crate::recovery::{RecoverySnapshot, SnapBuffer};
+    use crate::session::{Session, SessionFile};
     use crate::ui::dialog::{DialogId, DialogResult};
     use crate::ui::focus::PanelId;
-    use crate::workspace::{Session, SessionFile};
 
     /// Above any Linux `pid_max`, so never a live process.
     pub(crate) const DEAD_PID: u32 = 999_999_999;
@@ -421,7 +421,7 @@ pub(crate) mod tests {
     fn session_with(app: &App, rels: &[&str]) -> AppMsg {
         let root = app.workspace.root.clone();
         let files = rels.iter().map(|r| SessionFile { path: root.join(r), ..Default::default() }).collect();
-        let bytes = rels.iter().map(|r| crate::workspace::ReadFile::read(&root.join(r))).collect();
+        let bytes = rels.iter().map(|r| crate::session::ReadFile::read(&root.join(r))).collect();
         AppMsg::SessionLoaded {
             generation: app.workspace.generation,
             session: Box::new(Session { root, files, ..Default::default() }),

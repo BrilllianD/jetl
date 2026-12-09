@@ -27,6 +27,7 @@ use crate::actions::{Action, TasksAction};
 use crate::config::theme::Theme;
 use crate::ctx::Ctx;
 use crate::event::{Effect, Level, Mouse};
+use crate::session::SessionTasks;
 use crate::ui::dialog::{Dialog, DialogId, DialogKind};
 use crate::ui::focus::PanelId;
 use crate::ui::hover::{self, Highlight, Kind};
@@ -34,7 +35,6 @@ use crate::ui::menu::{ContextMenu, MenuItem};
 use crate::ui::tool_window_block;
 use crate::ui::widgets::list::ListState;
 use crate::util::text::{fit, wrap_phrases};
-use crate::workspace::SessionTasks;
 
 /// Below this body width only the focused area is shown.
 const NARROW: u16 = 90;

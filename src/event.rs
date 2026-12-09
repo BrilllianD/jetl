@@ -109,8 +109,8 @@ pub enum AppMsg {
     /// before its read, like `FileLoaded.mtime`.
     SessionLoaded {
         generation: u64,
-        session: Box<crate::workspace::Session>,
-        files: Vec<crate::workspace::ReadFile>,
+        session: Box<crate::session::Session>,
+        files: Vec<crate::session::ReadFile>,
     },
     /// The files of a branch's editor set (`files[i]` belongs to
     /// `set.files[i]`), read for branch swap `seq` (`App::sync_branch_set`),
@@ -119,8 +119,8 @@ pub enum AppMsg {
     BranchSetLoaded {
         generation: u64,
         seq: u64,
-        set: crate::workspace::BranchSet,
-        files: Vec<crate::workspace::ReadFile>,
+        set: crate::session::BranchSet,
+        files: Vec<crate::session::ReadFile>,
     },
     /// Config files changed (`config::watch::ConfigWatcher`): which kinds,
     /// sorted. No generation: not tied to the root, and the reload reads

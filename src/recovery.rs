@@ -1182,7 +1182,7 @@ mod tests {
     #[test]
     fn root_key_matches_the_session_file() {
         let root = PathBuf::from("/tmp/some/project");
-        let file = crate::workspace::Session::file_for(Path::new("/tmp/sessions"), &root);
+        let file = crate::session::Session::file_for(Path::new("/tmp/sessions"), &root);
         assert_eq!(file.file_name().unwrap().to_string_lossy(), format!("{}.json", root_key(&root)));
     }
 

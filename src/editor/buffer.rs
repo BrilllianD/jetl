@@ -14,7 +14,7 @@ use super::indent::{FileSettings, IndentStyle};
 use super::selection::{self, Selection, Selections, Virt, line_len_no_eol, line_range};
 use super::undo::{Change, Transaction, TxKind, UndoMark, UndoStack};
 use super::view_state::{EditLog, LogEdit, ViewState};
-use crate::workspace::SessionFold;
+use crate::session::SessionFold;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LineEnding {

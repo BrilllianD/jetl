@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::ui::focus::{Side, ToolWindowId};
 use crate::util::named_store::{Named, NamedOp, NamedStore};
 
-/// The placement part of [`crate::workspace::SessionLayout`]: same field names
+/// The placement part of [`crate::session::SessionLayout`]: same field names
 /// and serde attributes (a parity test in `workspace.rs` keeps them equal).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LayoutPlacement {
@@ -30,13 +30,13 @@ pub struct LayoutPlacement {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sides: Vec<(ToolWindowId, Side)>,
     /// Tool strip order when it is not the default.
-    #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "crate::workspace::known_tool_windows")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "crate::session::known_tool_windows")]
     pub order: Vec<ToolWindowId>,
     /// Unpinned tool windows.
-    #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "crate::workspace::known_tool_windows")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "crate::session::known_tool_windows")]
     pub unpinned: Vec<ToolWindowId>,
     /// Windows in their side's second pane.
-    #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "crate::workspace::known_tool_windows")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "crate::session::known_tool_windows")]
     pub split: Vec<ToolWindowId>,
     /// Left Bottom window.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -57,7 +57,7 @@ pub struct LayoutPlacement {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub right2_h: Option<u16>,
     /// Undocked (slide-over) tool windows.
-    #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "crate::workspace::known_tool_windows")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "crate::session::known_tool_windows")]
     pub undocked: Vec<ToolWindowId>,
 }
 

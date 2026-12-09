@@ -1942,7 +1942,7 @@ async fn palette_breakpoints_disabled() {
 
 #[tokio::test]
 async fn palette_breakpoints_filters() {
-    use crate::workspace::SavedFilter;
+    use crate::session::SavedFilter;
     let mut fx = stable_app("palette-breakpoints-filters");
     let app = &mut fx.app;
     load(app, "loop.log", "a\nb\nc\nd\ne\nf\ng\n");
@@ -2503,7 +2503,7 @@ async fn recovery_dialog() {
     let (generation, root) = (app.workspace.generation, app.workspace.root.clone());
     app.handle_msg(AppMsg::SessionLoaded {
         generation,
-        session: Box::new(crate::workspace::Session { root, ..Default::default() }),
+        session: Box::new(crate::session::Session { root, ..Default::default() }),
         files: vec![],
     });
     let term = draw_app(app, 80, 24);

@@ -44,13 +44,13 @@ use crate::event::{AppMsg, Effect, Level};
 use crate::lsp::client::{Conn, spawn_process, spawn_tied_to_thread};
 use crate::run::matcher::{RunLine, Severity};
 use crate::run::process::{RunEnd, Spec};
+use crate::session::SavedFilter;
 use crate::ui::dialog::{BreakpointField, Dialog, DialogId};
 use crate::ui::focus::{PanelId, ToolWindowId};
 use crate::ui::menu::{ContextMenu, MenuItem};
 use crate::ui::palette::{BreakpointItem, ExceptionFilterItem, ProcessItem, Source, display_path};
 use crate::util::proc::kill_group;
 use crate::util::text::quote_word;
-use crate::workspace::SavedFilter;
 
 /// How adapters are reached: processes, or in-process fakes in tests.
 #[derive(Default)]
@@ -10202,12 +10202,12 @@ pub(crate) mod tests {
         let other = std::fs::canonicalize(dir.join("other")).unwrap();
         let generation = app.workspace.generation;
         let root = app.workspace.root.clone();
-        app.session_loaded(generation, crate::workspace::Session { root, ..Default::default() }, vec![]);
+        app.session_loaded(generation, crate::session::Session { root, ..Default::default() }, vec![]);
         app.debug.exception_filters.insert("fake".into(), vec![saved("throw", true)]);
         assert_eq!(app.exception_filter_items().len(), 1);
         app.do_switch_root(other.clone());
         let generation = app.workspace.generation;
-        app.session_loaded(generation, crate::workspace::Session { root: other, ..Default::default() }, vec![]);
+        app.session_loaded(generation, crate::session::Session { root: other, ..Default::default() }, vec![]);
         assert!(app.exception_filter_items().is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }

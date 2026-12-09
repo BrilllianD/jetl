@@ -4,8 +4,8 @@
 use super::App;
 use crate::event::{AppMsg, LayoutDone, Level};
 use crate::layouts::{LayoutOp, NamedLayout};
+use crate::session::NOT_PLACED;
 use crate::ui::dialog::{Dialog, DialogId, DialogResult};
-use crate::workspace::NOT_PLACED;
 
 impl App {
     /// Read the layouts file off the main thread (`main.rs` at startup; tests

@@ -9,7 +9,7 @@ use super::session::{SourceBreakpoint, chosen_filters};
 use crate::editor::BreakpointEntry;
 use crate::editor::buffer::{BpState, BpVerdict, BreakpointMark, BreakpointSpec};
 use crate::run::matcher::{Link, RunLine, Severity};
-use crate::workspace::SavedFilter;
+use crate::session::SavedFilter;
 
 /// `entries` (lines ascending, one per line) with a plain entry on `line`, in place of one already there.
 pub(crate) fn with_run_to(mut entries: Vec<SourceBreakpoint>, line: usize) -> Vec<SourceBreakpoint> {
