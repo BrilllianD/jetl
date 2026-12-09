@@ -492,12 +492,17 @@ mod tests {
         let needle = ["git", "panel"].join("::");
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/editor");
         let mut files = 0;
-        for entry in std::fs::read_dir(&dir).unwrap() {
-            let path = entry.unwrap().path();
-            if path.extension().is_some_and(|e| e == "rs") {
-                let text = std::fs::read_to_string(&path).unwrap();
-                assert!(!text.contains(&needle), "{} mentions {needle}", path.display());
-                files += 1;
+        let mut dirs = vec![dir.clone()];
+        while let Some(d) = dirs.pop() {
+            for entry in std::fs::read_dir(&d).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    dirs.push(path);
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    let text = std::fs::read_to_string(&path).unwrap();
+                    assert!(!text.contains(&needle), "{} mentions {needle}", path.display());
+                    files += 1;
+                }
             }
         }
         assert!(files > 30, "read only {files} files from {}", dir.display());
