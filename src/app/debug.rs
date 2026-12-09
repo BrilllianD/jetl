@@ -7657,6 +7657,38 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn steps_and_pause_follow_the_shown_thread() {
+        let (mut app, dir, mut fake, _a, c) = paused_in_two("frames-follow-thread").await;
+        app.perform(Action::Debug(DebugAction::SelectThread(4)));
+        let ask = fake.recv("stackTrace").await;
+        assert_eq!(ask["arguments"]["threadId"], 4);
+        fake.respond(&ask, json!({"stackFrames": [frame_at(0, "w", &c, 6)]}));
+        pump_until(&mut app, |x| x.debug_panel.frame(0).is_some()).await;
+        press(&mut app, F8);
+        let next = fake.recv("next").await;
+        assert_eq!(next["arguments"]["threadId"], 4);
+        fake.respond(&next, json!({}));
+        pump_until(&mut app, |x| point(x).is_none() && x.debug.phase() == Some(Phase::Running)).await;
+        assert_eq!(app.debug_panel.thread(), Some(4), "the thread stays through Running");
+        app.perform(Action::Debug(DebugAction::Pause));
+        let pause = fake.next().await;
+        assert_eq!(pause["command"], "pause", "no threads request before the pause");
+        assert_eq!(pause["arguments"]["threadId"], 4);
+        fake.respond(&pause, json!({}));
+        let before = epoch_of(&app);
+        fake.event("stopped", json!({"reason": "breakpoint", "threadId": 9}));
+        pump_until(&mut app, |x| epoch_of(x) > before && x.debug_panel.thread() == Some(9)).await;
+        let stack = fake.recv("stackTrace").await;
+        assert_eq!(stack["arguments"]["threadId"], 9);
+        fake.respond(&stack, json!({"stackFrames": [frame_at(0, "nine", &c, 2)]}));
+        pump_until(&mut app, |x| x.debug_panel.frame(0).is_some()).await;
+        assert_eq!(app.debug_panel.thread(), Some(9));
+        press(&mut app, F8);
+        assert_eq!(fake.recv("next").await["arguments"]["threadId"], 9);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
     async fn an_older_choice_is_dropped() {
         for (n, order_swapped) in [false, true].into_iter().enumerate() {
             let (mut app, dir, _fake, _a, c) = paused_in_two(&format!("frames-older-{n}")).await;
