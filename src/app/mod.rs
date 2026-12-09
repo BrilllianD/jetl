@@ -286,6 +286,8 @@ pub struct App {
     pub editor: Editor,
     /// Watches the root for outside changes; `None` when off or failed.
     watcher: Option<crate::files::watch::Watcher>,
+    /// Watches the targets outside the root of open symlink tabs (app/watch.rs).
+    link_watch: watch::LinkWatch,
     /// Clipboard tools, jetl's copy register and the paste in flight.
     clipboard: clipboard::ClipboardState,
     /// Formatter runs in flight.
@@ -479,6 +481,7 @@ impl App {
             pending_template: None,
             editor: Editor::new(&config),
             watcher: None,
+            link_watch: Default::default(),
             clipboard: Default::default(),
             format: Default::default(),
             run: Default::default(),
@@ -725,6 +728,7 @@ impl App {
             }
             self.recovery_snapshot();
             self.lsp_sync();
+            self.watch_link_targets();
             if self.needs_clear {
                 if let Err(e) = term.clear() {
                     if crate::tui::is_hangup(&e) {
@@ -3101,6 +3105,42 @@ pub(crate) mod tests {
         let d = app.dialog.take().expect("a save over a newer target asks");
         assert_eq!(d.id, DialogId::OverwriteExternal(app.editor.buffers[0].id));
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "B\n");
+        let _ = std::fs::remove_dir_all(&outside);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn link_targets_follow_outside_symlink_tabs_only() {
+        let (mut app, dir) = test_app("link-targets");
+        let outside = std::fs::canonicalize(std::env::temp_dir()).unwrap().join(format!("jetl-test-link-targets-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&outside);
+        std::fs::create_dir_all(&outside).unwrap();
+        let root = app.workspace.root.clone();
+        let target = outside.join("t.txt");
+        std::fs::write(&target, "A\n").unwrap();
+        std::fs::write(root.join("plain.txt"), "A\n").unwrap();
+        std::fs::write(root.join("in.txt"), "A\n").unwrap();
+        std::os::unix::fs::symlink("in.txt", root.join("in-link.txt")).unwrap();
+        std::os::unix::fs::symlink(&target, root.join("out-link.txt")).unwrap();
+        let g = app.workspace.generation;
+        for name in ["plain.txt", "in-link.txt", "out-link.txt"] {
+            let path = root.join(name);
+            app.handle_msg(AppMsg::FileLoaded {
+                generation: g,
+                path: path.clone(),
+                mtime: crate::editor::buffer::file_mtime(&path),
+                result: Ok(b"A\n".to_vec()),
+                focus: true,
+                view: None,
+            });
+        }
+        app.config.files.watch = true;
+        app.watch_link_targets();
+        assert_eq!(app.link_watch.targets(), [target]);
+        app.config.files.watch = false;
+        app.watch_link_targets();
+        assert!(app.link_watch.targets().is_empty());
         let _ = std::fs::remove_dir_all(&outside);
         let _ = std::fs::remove_dir_all(&dir);
     }

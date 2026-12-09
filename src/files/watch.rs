@@ -124,6 +124,51 @@ pub fn start_outside(dirs: &[(PathBuf, bool)], generation: u64, tx: UnboundedSen
     }
 }
 
+/// Watch the files of `files` (symlink targets outside the root) through
+/// their parent folders, non-recursively, so a save by rename over a file
+/// is seen too. Each batch sends `FsChanged` with only those exact paths.
+/// Synchronous is fine: one watch per distinct folder, no tree walk. A
+/// folder that cannot be watched is logged and skipped; `Err` when none could be.
+pub fn start_targets(files: &[PathBuf], generation: u64, tx: UnboundedSender<AppMsg>) -> anyhow::Result<Watcher> {
+    let wanted: HashSet<PathBuf> = files.iter().cloned().collect();
+    let mut debouncer = new_debouncer(DEBOUNCE, None, move |res: DebounceEventResult| match res {
+        Ok(events) => {
+            let mut paths: Vec<PathBuf> = Vec::new();
+            for p in events.iter().filter(|e| changes_content(&e.kind)).flat_map(|e| e.paths.iter()) {
+                if wanted.contains(p) && !paths.contains(p) {
+                    paths.push(p.clone());
+                }
+            }
+            if !paths.is_empty() {
+                let _ = tx.send(AppMsg::FsChanged { generation, changes: Changes { paths, ..Default::default() } });
+            }
+        }
+        Err(errors) => {
+            for e in errors {
+                tracing::warn!("target watcher: {e}");
+            }
+        }
+    })?;
+    let mut dirs: Vec<&Path> = files.iter().filter_map(|f| f.parent()).collect();
+    dirs.sort();
+    dirs.dedup();
+    let mut watched = 0;
+    let mut last_err = None;
+    for dir in dirs {
+        match debouncer.watch(dir, RecursiveMode::NonRecursive) {
+            Ok(()) => watched += 1,
+            Err(e) => {
+                tracing::warn!("target watcher: cannot watch {}: {e}", dir.display());
+                last_err = Some(e);
+            }
+        }
+    }
+    match last_err {
+        Some(e) if watched == 0 => Err(e.into()),
+        _ => Ok(Watcher { _debouncer: debouncer }),
+    }
+}
+
 /// The root `.gitignore` and `.git/info/exclude` as one matcher.
 fn ignore_matcher(root: &Path) -> Gitignore {
     let mut b = GitignoreBuilder::new(root);
@@ -384,6 +429,47 @@ mod tests {
         assert_eq!(c(&["/main/.git/objects/ab/cdef", "/main/.git/logs/refs/heads/main"]), Changes::default());
         let both = c(&["/p/src/a.rs", "/p/src/a.rs", "/p/.git/HEAD", "/elsewhere/x"]);
         assert_eq!(both, Changes { paths: vec![PathBuf::from("/p/src/a.rs")], git: true, ..Default::default() });
+    }
+
+    #[tokio::test]
+    async fn start_targets_reports_only_its_files() {
+        let dir = std::fs::canonicalize(std::env::temp_dir()).unwrap().join(format!("jetl-test-start-targets-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (t, other) = (dir.join("t.txt"), dir.join("other.txt"));
+        std::fs::write(&t, "0").unwrap();
+        std::fs::write(&other, "0").unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let _w = start_targets(std::slice::from_ref(&t), 7, tx).unwrap();
+        let mut seen: Vec<Changes> = Vec::new();
+        async fn until_t(rx: &mut tokio::sync::mpsc::UnboundedReceiver<AppMsg>, t: &Path, seen: &mut Vec<Changes>) {
+            loop {
+                match tokio::time::timeout(Duration::from_secs(5), rx.recv()).await {
+                    Ok(Some(AppMsg::FsChanged { generation, changes })) => {
+                        assert_eq!(generation, 7);
+                        let hit = changes.paths.iter().any(|p| p == t);
+                        seen.push(changes);
+                        if hit {
+                            return;
+                        }
+                    }
+                    other => panic!("no batch naming {} in time: {:?}", t.display(), other.map(|m| m.is_some())),
+                }
+            }
+        }
+        std::fs::write(&other, "1").unwrap();
+        std::fs::write(&t, "1").unwrap();
+        until_t(&mut rx, &t, &mut seen).await;
+        let tmp = dir.join("t.tmp");
+        std::fs::write(&tmp, "2").unwrap();
+        std::fs::rename(&tmp, &t).unwrap();
+        until_t(&mut rx, &t, &mut seen).await;
+        // The renamed-in file is a new inode: a later in-place write is still seen.
+        std::fs::write(&t, "3").unwrap();
+        until_t(&mut rx, &t, &mut seen).await;
+        assert!(seen.iter().all(|c| !c.git && c.renames.is_empty() && c.events.is_empty()));
+        assert!(seen.iter().all(|c| c.paths.iter().all(|p| *p == t)), "only the target is reported: {seen:?}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

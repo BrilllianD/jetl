@@ -8,11 +8,44 @@ use crate::editor::DiskChange;
 use crate::event::{AppMsg, Level};
 use crate::files::watch::{self, Changes, Watcher};
 
+/// Watches the symlink targets outside the root of the open tabs (see
+/// [`App::watch_link_targets`]): the tab paths the targets were computed
+/// from, the targets, and the running watcher.
+#[derive(Debug, Default)]
+pub(super) struct LinkWatch {
+    tabs: Vec<PathBuf>,
+    targets: Vec<PathBuf>,
+    watcher: Option<Watcher>,
+}
+
+impl LinkWatch {
+    #[cfg(test)]
+    pub(super) fn targets(&self) -> &[PathBuf] {
+        &self.targets
+    }
+}
+
+/// The canonical targets of the symlink tabs that lie outside the root, sorted and deduplicated.
+fn link_targets(buffers: &[crate::editor::buffer::Buffer], root: &Path) -> Vec<PathBuf> {
+    let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let mut targets: Vec<PathBuf> = buffers
+        .iter()
+        .filter_map(|b| b.path.as_deref())
+        .filter(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink()))
+        .filter_map(|p| std::fs::canonicalize(p).ok())
+        .filter(|t| !t.starts_with(&root))
+        .collect();
+    targets.sort();
+    targets.dedup();
+    targets
+}
+
 impl App {
     /// (Re)start watching the current root, off the main thread; the
     /// previous watch stops. Without a watcher, focus gain refreshes instead.
     pub fn start_watcher(&mut self) {
         self.watcher = None;
+        self.link_watch = LinkWatch::default();
         self.lsp_set_watch_files(self.config.files.watch);
         if !self.config.files.watch {
             return;
@@ -22,6 +55,33 @@ impl App {
             let result = watch::start(&root, generation, tx.clone());
             let _ = tx.send(AppMsg::WatcherStarted { generation, result });
         });
+    }
+
+    /// Watch the targets outside the root of open symlink tabs, so a write
+    /// there reaches `fs_changed` like an in-root change. Cheap per loop
+    /// turn: it touches the file system only when the open tab paths changed.
+    pub(crate) fn watch_link_targets(&mut self) {
+        if !self.config.files.watch {
+            self.link_watch = LinkWatch::default();
+            return;
+        }
+        let tabs: Vec<PathBuf> = self.editor.buffers.iter().filter_map(|b| b.path.clone()).collect();
+        if tabs == self.link_watch.tabs {
+            return;
+        }
+        self.link_watch.tabs = tabs;
+        let targets = link_targets(&self.editor.buffers, &self.workspace.root);
+        if targets == self.link_watch.targets {
+            return;
+        }
+        self.link_watch.watcher = None;
+        if !targets.is_empty() {
+            match watch::start_targets(&targets, self.workspace.generation, self.bus_tx.clone()) {
+                Ok(w) => self.link_watch.watcher = Some(w),
+                Err(e) => tracing::warn!("cannot watch symlink targets outside the project: {e:#}"),
+            }
+        }
+        self.link_watch.targets = targets;
     }
 
     pub(super) fn watcher_started(&mut self, result: anyhow::Result<Watcher>) {
