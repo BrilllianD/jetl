@@ -157,6 +157,14 @@ struct ScipRowsJob {
 }
 
 impl ScipRowsJob {
+    /// Text of line `line` of `abs` (no line break): the open buffer's, else the file's on disk.
+    fn line(&self, abs: &Path, line: usize, disk: &mut DiskLines) -> Option<String> {
+        match self.open.get(abs).filter(|r| line < r.len_lines()) {
+            Some(r) => Some(rope_line(r, line)),
+            None => disk.line(abs, line).map(str::to_string),
+        }
+    }
+
     /// The rows of the fresh files, in index order.
     fn run(self) -> Vec<(String, LocationItem)> {
         let mut fresh: HashMap<&str, bool> = HashMap::new();
@@ -170,16 +178,48 @@ impl ScipRowsJob {
                 continue;
             }
             let abs = self.root.join(rel);
-            let line = occ.span.line as usize;
-            let open = self.open.get(&abs).filter(|r| line < r.len_lines());
-            let text = match open {
-                Some(r) => Some(rope_line(r, line)),
-                None => disk.line(&abs, line).map(str::to_string),
-            };
+            let text = self.line(&abs, occ.span.line as usize, &mut disk);
             let enc = self.ix.doc(rel).map_or(scip::Encoding::Utf16, |d| d.encoding);
             rows.push((rel.to_string(), scip_row(abs, text.as_deref(), occ, enc, self.word_len)));
         }
         rows
+    }
+}
+
+/// Everything SCIP Go to Definition reads to build its declarations; owned, runs in `spawn_blocking`.
+struct ScipDefsJob {
+    rows: ScipRowsJob,
+    word: String,
+    /// Reader copy of the symbol index, for the files that are not fresh.
+    names: crate::symbols::index::SymbolIndex,
+}
+
+impl ScipDefsJob {
+    /// The declarations of the symbol: exact rows of fresh files, the symbol index's rows of files that are not
+    /// fresh (once per file), deduped by position, first kept.
+    fn run(self) -> Vec<LocationItem> {
+        let Self { rows, word, names } = self;
+        let mut disk = DiskLines::default();
+        let mut seen_stale: HashSet<&str> = HashSet::new();
+        let mut items: Vec<LocationItem> = Vec::new();
+        for (rel, occ) in rows.ix.occurrences_of(rows.sym).into_iter().filter(|(_, o)| o.definition) {
+            let abs = rows.root.join(rel);
+            if scip::file_fresh(&abs, rows.dirty.contains(rel), rows.ix.mtime()) {
+                let text = rows.line(&abs, occ.span.line as usize, &mut disk);
+                let enc = rows.ix.doc(rel).map_or(scip::Encoding::Utf16, |d| d.encoding);
+                items.push(scip_row(abs, text.as_deref(), occ, enc, rows.word_len));
+            } else if seen_stale.insert(rel) {
+                for (r, s) in names.defs_named(&word) {
+                    if r == rel {
+                        let text = rows.line(&abs, s.line, &mut disk);
+                        items.push(LocationItem::at_name(abs.clone(), s.line, s.col, rows.word_len, text.as_deref()));
+                    }
+                }
+            }
+        }
+        let mut keys = HashSet::new();
+        items.retain(|i| keys.insert((i.path.clone(), i.line, i.col)));
+        items
     }
 }
 
@@ -461,10 +501,7 @@ impl App {
                 }
                 let word = self.editor.active_buffer().map(|b| word_at(b, b.view.sel().head)).unwrap_or_default();
                 if !self.lsp.docs.contains_key(&id) && !word.is_empty() {
-                    self.open_palette(PaletteKind::Symbols);
-                    if let Some(p) = &mut self.palette {
-                        p.set_query(&word);
-                    }
+                    self.open_symbols_on(&word);
                 } else if !why.is_empty() {
                     self.lsp_hint(why);
                 }
@@ -549,12 +586,13 @@ impl App {
     /// None without an active buffer.
     pub(super) fn fallback_spawn(&mut self, name: &str, from: &Path, purpose: UsagesFor) -> Option<u64> {
         let job = self.usages_job(name, from);
-        self.usages_spawn(Some(job), None, purpose)
+        self.usages_spawn(move || (purpose, job.run()))
     }
 
-    /// [`Self::fallback_spawn`] with the jobs given: the tags `fallback` (none: no candidates) and the
-    /// SCIP `scip` rows (stored in `purpose`'s `rows`).
-    fn usages_spawn(&mut self, fallback: Option<UsagesJob>, scip: Option<ScipRowsJob>, purpose: UsagesFor) -> Option<u64> {
+    /// Run `job` off the main thread; its `(purpose, items)` come back as `AppMsg::FallbackUsages`, tagged with the
+    /// active buffer's caret and a new seq, which is returned (the caller stores it where `purpose` says). None
+    /// without an active buffer.
+    pub(super) fn usages_spawn(&mut self, job: impl FnOnce() -> (UsagesFor, Vec<LocationItem>) + Send + 'static) -> Option<u64> {
         let (buffer, pos) = self.caret_position()?;
         let version = self.editor.active_buffer()?.version();
         self.lsp.last_seq += 1;
@@ -562,11 +600,7 @@ impl App {
         let tag = DocTag { buffer, version, pos, seq, group: self.editor.focused_group().id };
         let (tx, generation) = (self.bus_tx.clone(), self.workspace.generation);
         tokio::task::spawn_blocking(move || {
-            let mut purpose = purpose;
-            if let (Some(j), UsagesFor::Scip { rows, .. }) = (scip, &mut purpose) {
-                *rows = j.run();
-            }
-            let items = fallback.map_or_else(Vec::new, UsagesJob::run);
+            let (purpose, items) = job();
             let _ = tx.send(AppMsg::FallbackUsages(Box::new(FallbackUsages { generation, tag, purpose, items })));
         });
         Some(seq)
@@ -589,7 +623,9 @@ impl App {
         }
         let newest = match &purpose {
             UsagesFor::TextRename { .. } => self.lsp.edit.text_rename_seq,
-            UsagesFor::Plain { .. } | UsagesFor::Scip { .. } => self.lsp.nav_seq,
+            UsagesFor::Plain { .. } | UsagesFor::Scip { .. } | UsagesFor::ScipDefinition { .. } | UsagesFor::CallRoots { .. } => {
+                self.lsp.nav_seq
+            }
         };
         if tag.seq != newest {
             return tracing::debug!("dropping superseded fallback usages");
@@ -610,6 +646,8 @@ impl App {
             UsagesFor::Plain { word } => self.fallback_usages_show(word, items),
             UsagesFor::Scip { word, from_rel, rows } => self.scip_usages_show(word, from_rel, rows, items),
             UsagesFor::TextRename { old, new, path, caret, .. } => self.text_rename_answer(old, new, path, caret, items),
+            UsagesFor::ScipDefinition { word } => self.scip_definition_show(word, items),
+            UsagesFor::CallRoots { roots } => self.call_roots_show(tag.seq, roots),
         }
     }
 
@@ -660,52 +698,29 @@ impl App {
         Some((rel, symbol, definition, span))
     }
 
-    /// The row for a SCIP occurrence in `rel`, columns converted to chars with
-    /// the line's text; `word_len` marks a multi-line span.
-    fn scip_item(&self, rel: &str, occ: &Occ, word_len: usize, disk: &mut DiskLines) -> LocationItem {
-        let abs = self.workspace.root.join(rel);
-        let line = occ.span.line as usize;
-        let text = self.line_of(&abs, line, disk);
-        let enc = self.scip.index.as_ref().and_then(|ix| ix.doc(rel)).map_or(scip::Encoding::Utf16, |d| d.encoding);
-        scip_row(abs, text.as_deref(), occ, enc, word_len)
-    }
-
     /// Go to Definition without a server document, from the SCIP index. On a
-    /// definition: its usages. Definitions in files that are not fresh come
-    /// from the symbol index instead. True when handled (the caller falls
-    /// back to the Go to Symbol palette otherwise).
+    /// definition: its usages. Otherwise the declarations are built off the
+    /// loop (definitions in files that are not fresh come from the symbol
+    /// index) and answer as `AppMsg::FallbackUsages`. True when handled (the
+    /// caller falls back to the Go to Symbol palette otherwise).
     fn scip_definition(&mut self, id: BufferId) -> bool {
         let Some((_, sym, definition, _)) = self.scip_caret(id) else { return false };
         if definition {
             return self.lsp_usages_without_server(id);
         }
         let word = self.editor.buffers.iter().find(|b| b.id == id).map(|b| word_at(b, b.view.sel().head)).unwrap_or_default();
-        let wlen = word.chars().count();
-        let root = self.workspace.root.clone();
-        let defs: Vec<(String, Occ)> = match &self.scip.index {
-            Some(ix) => ix.occurrences_of(sym).into_iter().filter(|(_, o)| o.definition).map(|(r, o)| (r.to_string(), o.clone())).collect(),
-            None => return false,
-        };
-        let mut disk = DiskLines::default();
-        let mut seen_stale: HashSet<String> = HashSet::new();
-        let mut items: Vec<LocationItem> = Vec::new();
-        for (rel, occ) in &defs {
-            if self.scip_fresh(rel) {
-                items.push(self.scip_item(rel, occ, wlen, &mut disk));
-            } else if seen_stale.insert(rel.clone()) {
-                for (r, s) in self.symbols.defs_named(&word) {
-                    if r == rel {
-                        let abs = root.join(rel);
-                        let text = self.line_of(&abs, s.line, &mut disk);
-                        items.push(LocationItem::at_name(abs, s.line, s.col, wlen, text.as_deref()));
-                    }
-                }
-            }
-        }
-        let mut keys = HashSet::new();
-        items.retain(|i| keys.insert((i.path.clone(), i.line, i.col)));
+        let Some(rows) = self.scip_rows_job(sym, word.chars().count()) else { return false };
+        let job = ScipDefsJob { rows, word: word.clone(), names: self.symbols.reader() };
+        let Some(seq) = self.usages_spawn(move || (UsagesFor::ScipDefinition { word }, job.run())) else { return false };
+        self.lsp.nav_seq = seq;
+        true
+    }
+
+    /// The answer of [`Self::scip_definition`]: one declaration jumps, several are listed, none opens Go to Symbol.
+    fn scip_definition_show(&mut self, word: String, mut items: Vec<LocationItem>) {
         match items.len() {
-            0 => return false,
+            0 if word.is_empty() => self.lsp_hint("Cannot find declaration to go to"),
+            0 => self.open_symbols_on(&word),
             1 => {
                 let one = items.remove(0);
                 self.editor.push_nav_here();
@@ -713,7 +728,14 @@ impl App {
             }
             _ => self.show_locations("Choose Declaration".into(), items),
         }
-        true
+    }
+
+    /// Go to Symbol with `word` typed in.
+    fn open_symbols_on(&mut self, word: &str) {
+        self.open_palette(PaletteKind::Symbols);
+        if let Some(p) = &mut self.palette {
+            p.set_query(word);
+        }
     }
 
     /// Find Usages from the SCIP index: exact occurrences in fresh files plus
@@ -725,7 +747,22 @@ impl App {
         let Some(path) = b.path.clone() else { return false };
         let word = word_at(b, b.view.sel().head);
         let has_tags = b.language().is_some_and(|d| d.tags.is_some());
-        let Some(ix) = self.scip.index.clone() else { return false };
+        let Some(job) = self.scip_rows_job(sym, word.chars().count()) else { return false };
+        let fallback = (has_tags && !word.is_empty()).then(|| self.usages_job(&word, &path));
+        let Some(seq) = self.usages_spawn(move || {
+            let rows = job.run();
+            let items = fallback.map_or_else(Vec::new, UsagesJob::run);
+            (UsagesFor::Scip { word, from_rel, rows }, items)
+        }) else {
+            return false;
+        };
+        self.lsp.nav_seq = seq;
+        true
+    }
+
+    /// Snapshot for [`ScipRowsJob`] on `sym`: only O(1) clones and the dirty paths. None without an index.
+    fn scip_rows_job(&self, sym: SymId, word_len: usize) -> Option<ScipRowsJob> {
+        let ix = self.scip.index.clone()?;
         let root = self.workspace.root.clone();
         let mut dirty = HashSet::new();
         let mut open = HashMap::new();
@@ -738,12 +775,7 @@ impl App {
                 dirty.insert(r.to_string_lossy().replace('\\', "/"));
             }
         }
-        let job = ScipRowsJob { ix, root, sym, word_len: word.chars().count(), dirty, open };
-        let fallback = (has_tags && !word.is_empty()).then(|| self.usages_job(&word, &path));
-        let purpose = UsagesFor::Scip { word, from_rel, rows: Vec::new() };
-        let Some(seq) = self.usages_spawn(fallback, Some(job), purpose) else { return false };
-        self.lsp.nav_seq = seq;
-        true
+        Some(ScipRowsJob { ix, root, sym, word_len, dirty, open })
     }
 
     /// The SCIP rows `rows` (rel path, row) plus the index candidates `extra` of files that are not fresh,
@@ -1897,7 +1929,7 @@ mod tests {
         runs[runs.len() / 2]
     }
 
-    /// Main-thread cost of SCIP Go to Definition over 2000 occurrences in 500 files. Run in release:
+    /// Main-thread cost of the SCIP Go to Definition request over 2000 occurrences in 500 files. Run in release:
     /// `cargo test --release --lib scip_definition_timing -- --ignored --nocapture`.
     #[tokio::test]
     #[ignore]
@@ -1910,6 +1942,7 @@ mod tests {
             let handled = app.scip_definition(id);
             runs.push(t.elapsed().as_secs_f64() * 1000.0);
             assert!(handled);
+            handle_next(&mut app, is_fallback).await;
             let p = app.palette.as_ref().expect("Locations");
             assert_eq!(p.kind, PaletteKind::Locations);
             assert_eq!(p.shown_locations().len(), 2000);
@@ -1980,6 +2013,7 @@ mod tests {
         app.palette = None;
         goto(&mut app, 2, 26);
         act(&mut app, LspAction::GotoDefinition);
+        handle_next(&mut app, is_fallback).await;
         handle_next(&mut app, |m| matches!(m, AppMsg::FileLoaded { .. })).await;
         assert_eq!(app.editor.active_buffer().unwrap().path, Some(root.join("src/util.rs")));
         assert_eq!(caret(&app), (0, 15));
@@ -2014,6 +2048,7 @@ mod tests {
         run_tags_job(&mut app);
         goto(&mut app, 2, 26);
         act(&mut app, LspAction::GotoDefinition);
+        handle_next(&mut app, is_fallback).await;
         handle_next(&mut app, |m| matches!(m, AppMsg::FileLoaded { .. })).await;
         assert_eq!(app.editor.active_buffer().unwrap().path, Some(util));
         assert_eq!(caret(&app), (1, 15));

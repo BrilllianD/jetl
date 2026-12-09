@@ -83,6 +83,17 @@ impl App {
         true
     }
 
+    /// The answer of the roots job (`UsagesFor::CallRoots`, request `seq`): opens the index call tree, unless a
+    /// tree newer than the request is shown.
+    pub(super) fn call_roots_show(&mut self, seq: u64, roots: Vec<(graph::Def, Option<String>)>) {
+        if self.hierarchy.as_ref().is_some_and(|t| t.id > seq) {
+            return tracing::debug!("dropping call roots: a newer hierarchy is shown");
+        }
+        let items = self.def_items(roots);
+        let id = self.hierarchy_next_id();
+        self.hierarchy_show(HierarchyTree::new(id, String::new(), Direction::Callers, items));
+    }
+
     fn rel_path(&self, p: &Path) -> Option<String> {
         p.strip_prefix(&self.workspace.root).ok().map(|r| r.to_string_lossy().replace('\\', "/"))
     }

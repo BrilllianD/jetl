@@ -135,6 +135,10 @@ pub enum UsagesFor {
     /// Textual rename of `old` to `new` from `path`; `caret` is the caret word's start (line, char column) in
     /// `path` at the spawn; `find_seq` is `FindPanel::current_seq()` at the spawn.
     TextRename { old: String, new: String, path: PathBuf, caret: Option<(usize, usize)>, find_seq: u64 },
+    /// SCIP Go to Definition on a non-definition occurrence of `word`: the items are the declarations, built off the loop.
+    ScipDefinition { word: String },
+    /// The roots of an index call hierarchy, each with its line read from disk (`None` when unreadable).
+    CallRoots { roots: Vec<(crate::symbols::graph::Def, Option<String>)> },
 }
 
 /// `AppMsg::FallbackUsages`: the candidates of one fallback job.
