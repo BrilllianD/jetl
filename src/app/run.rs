@@ -4,7 +4,7 @@
 //! roots kill it too, and so does dropping the app.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::AtomicU32;
 
 use super::App;
 use crate::actions::PaletteKind;
@@ -13,12 +13,12 @@ use crate::run::caret::{self, RustTest};
 use crate::run::matcher::{Matcher, RunLine};
 use crate::run::panel::Status;
 use crate::run::process::{self, RunEnd, RunGate, Spec};
+use crate::run::service::{Job, StdinBytes};
 use crate::run::testing::{Runner, rerun_failed};
 use crate::run::{MatcherKind, Origin, RunTask, TaskCommand};
 use crate::ui::focus::{PanelId, ToolWindowId};
 use crate::ui::palette::Source;
-use crate::util::proc::kill_group;
-use crate::util::seq::{Applied, is_newest};
+use crate::util::seq::is_newest;
 use crate::util::text::quote_word;
 
 /// The process words to start and the command shown in the Run window. A
@@ -35,136 +35,6 @@ fn spawn_argv(task: &RunTask) -> (Vec<String>, String) {
         return (argv, shown);
     }
     (argv, task.display())
-}
-
-/// The bytes a run got on stdin. They may hold secrets (request headers), so `Debug` prints the length only.
-#[derive(Clone, Default)]
-pub(crate) struct StdinBytes(Vec<u8>);
-
-impl std::fmt::Debug for StdinBytes {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "StdinBytes({} bytes)", self.0.len())
-    }
-}
-
-impl From<Vec<u8>> for StdinBytes {
-    fn from(bytes: Vec<u8>) -> Self {
-        Self(bytes)
-    }
-}
-
-#[derive(Debug, Default)]
-pub struct RunState {
-    /// Runs started so far; output of any but the current one is dropped.
-    pub(crate) seq: u64,
-    job: Option<Job>,
-    /// What `run.rerun` starts.
-    pub(crate) last: Option<RunTask>,
-    /// The bytes `last` got on stdin; Rerun sends them again.
-    last_input: Option<StdinBytes>,
-    /// Run id of the SCIP build (`run.build_scip_index` or its Rerun); only its clean exit reloads the index.
-    pub(crate) scip_run: Option<u64>,
-    /// `last` is the SCIP build, so Rerun marks its run.
-    pub(crate) last_is_scip: bool,
-    /// The picker's tasks from the last load, and the loads' order.
-    pub(crate) tasks: Vec<RunTask>,
-    tasks_requested: u64,
-    tasks_seq: Applied,
-    /// The Run window's selected configuration, by name: the last one
-    /// picked, kept in the session.
-    pub(crate) selected: Option<String>,
-    /// A task list has arrived for this root.
-    tasks_loaded: bool,
-    /// `run.run_selected` waits for the list.
-    run_selected_pending: bool,
-    /// The dropdown waits for the list: its anchor.
-    menu_pending: Option<(u16, u16)>,
-    /// The launch.json warnings of the last list; only new ones are toasted.
-    launch_warned: Vec<String>,
-}
-
-#[derive(Debug)]
-struct Job {
-    run: u64,
-    name: String,
-    /// The process group; 0 once its leader was reaped.
-    pid: Arc<AtomicU32>,
-    task: tokio::task::AbortHandle,
-    /// The gauge over the output lines on their way to the panel; `run_output` gives their charge back.
-    gate: Arc<RunGate>,
-    /// `run.stop` killed it.
-    stopped: bool,
-}
-
-impl Job {
-    fn kill(&self) {
-        kill_group(self.pid.load(Ordering::SeqCst));
-    }
-}
-
-impl RunState {
-    pub fn running(&self) -> bool {
-        self.job.is_some()
-    }
-
-    pub(crate) fn current_id(&self) -> Option<u64> {
-        self.job.as_ref().map(|j| j.run)
-    }
-
-    /// A loaded task list without the background load, for tests that draw.
-    #[cfg(test)]
-    pub(crate) fn set_loaded_tasks(&mut self, tasks: Vec<RunTask>) {
-        self.tasks = tasks;
-        self.tasks_loaded = true;
-    }
-
-    /// The running task's name.
-    pub fn running_name(&self) -> Option<&str> {
-        self.job.as_ref().map(|j| j.name.as_str())
-    }
-
-    /// A running job without a process (pid 0, so kill does nothing), for
-    /// tests of the running state. Needs a tokio runtime.
-    #[cfg(test)]
-    pub(crate) fn fake_running(&mut self, name: &str) {
-        self.seq += 1;
-        let task = tokio::spawn(std::future::pending::<()>()).abort_handle();
-        self.job = Some(Job {
-            run: self.seq,
-            name: name.to_string(),
-            pid: Arc::new(AtomicU32::new(0)),
-            task,
-            gate: Arc::new(RunGate::new(process::MAX_QUEUED)),
-            stopped: false,
-        });
-    }
-
-    /// `run.stop` was pressed on the running job (the exit may not have arrived).
-    #[cfg(test)]
-    pub(crate) fn stop_requested(&self) -> bool {
-        self.job.as_ref().is_some_and(|j| j.stopped)
-    }
-
-    /// The running task's process group id, if any.
-    #[cfg(test)]
-    pub fn pid(&self) -> Option<u32> {
-        self.job.as_ref().map(|j| j.pid.load(Ordering::SeqCst)).filter(|p| *p != 0)
-    }
-
-    /// Kill the running task's process group and forget it: its remaining
-    /// output and exit are dropped (quit, root switch, a new run).
-    pub(crate) fn kill(&mut self) {
-        if let Some(job) = self.job.take() {
-            job.kill();
-            job.task.abort();
-        }
-    }
-}
-
-impl Drop for RunState {
-    fn drop(&mut self) {
-        self.kill();
-    }
 }
 
 impl App {
@@ -565,17 +435,6 @@ mod tests {
             assert!(std::time::Instant::now() < deadline, "no pid in {}", file.display());
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-    }
-
-    #[test]
-    #[allow(clippy::field_reassign_with_default)] // RunState has a Drop impl: struct update syntax cannot move out of it
-    fn run_state_debug_never_prints_the_input() {
-        let input = b"Authorization: Bearer s3cr3t".to_vec();
-        let mut run = RunState::default();
-        run.last_input = Some(input.into());
-        let shown = format!("{run:?}");
-        assert!(!shown.contains("s3cr3t"), "the stored input leaked as text: {shown}");
-        assert!(!shown.contains("115, 51, 99"), "the stored input leaked as a byte list: {shown}");
     }
 
     #[tokio::test]

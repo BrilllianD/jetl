@@ -9,6 +9,7 @@ pub mod edit;
 pub mod matcher;
 pub mod panel;
 pub mod process;
+pub mod service;
 pub mod testing;
 
 use std::collections::BTreeMap;

@@ -304,7 +304,7 @@ pub struct App {
     /// Formatter runs in flight.
     pub(crate) format: crate::editor::format::FormatState,
     /// The running task, the last one and the picker's tasks.
-    pub(crate) run: run::RunState,
+    pub(crate) run: crate::run::service::RunState,
     pub(crate) debug: debug::DebugState,
     pub run_panel: crate::run::panel::RunPanel,
     /// The Debug window's Console and toolbar.
