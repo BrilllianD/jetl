@@ -62,11 +62,19 @@ impl App {
 
     /// Draw the Terminal window, starting the shell when there is none.
     pub(crate) fn render_terminal(&mut self, frame: &mut Frame, area: Rect, focused: bool, theme: &Theme) {
+        self.terminal_shown(area);
+        self.terminal.render(frame, area, focused, theme, self.theme_truecolor);
+    }
+
+    /// A frame drew the Terminal window at `area`: start the active tab's shell when it has none.
+    /// Returns whether it started one.
+    pub(super) fn terminal_shown(&mut self, area: Rect) -> bool {
         let inner = self.terminal.text_area(area);
         if self.terminal.active().status == Status::Idle && inner.width > 0 && inner.height > 0 {
             self.start_terminal(inner.height, inner.width);
+            return true;
         }
-        self.terminal.render(frame, area, focused, theme, self.theme_truecolor);
+        false
     }
 
     /// A key while the terminal has focus: the `[terminal]` keymap table's

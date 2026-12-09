@@ -163,6 +163,8 @@ pub struct App {
     /// The run loop itself saw EIO from the terminal: nothing may be written to it.
     tty_failed: bool,
     pub dirty_frame: bool,
+    /// Tool windows the last frame drew, with the area each got; `ui::render` fills it, `on_shown` takes it.
+    pub(crate) drawn: Vec<(ToolWindowId, Rect)>,
     needs_clear: bool,
     pub bus_tx: UnboundedSender<AppMsg>,
     bus_rx: UnboundedReceiver<AppMsg>,
@@ -424,6 +426,7 @@ impl App {
             exit_signal: None,
             tty_failed: false,
             dirty_frame: true,
+            drawn: Vec::new(),
             needs_clear: false,
             bus_tx,
             bus_rx,
@@ -762,9 +765,25 @@ impl App {
                 crate::tui::set_caret_style(self.caret_style());
                 self.dirty_frame = false;
                 pacer.drawn(now);
+                self.on_shown();
             }
         }
         Ok(())
+    }
+
+    /// Runs after each drawn frame for every tool window that frame drew; rendering starts no work, this hook
+    /// does. Each arm is idempotent: it runs on every frame the window is drawn.
+    pub(crate) fn on_shown(&mut self) {
+        let mut started = false;
+        for (tw, area) in std::mem::take(&mut self.drawn) {
+            started |= match tw {
+                ToolWindowId::Terminal => self.terminal_shown(area),
+                _ => false,
+            };
+        }
+        if started {
+            self.dirty_frame = true;
+        }
     }
 
     /// True once the run loop saw EIO from the tty: nothing may be written to it.
@@ -6576,6 +6595,27 @@ mod strip_tests {
 
     fn draw(app: &mut super::App) -> ratatui::buffer::Buffer {
         draw_at(app, 100, 24)
+    }
+
+    #[tokio::test]
+    async fn a_frame_records_the_windows_it_drew() {
+        use crate::ui::focus::ToolWindowId::{Problems, Todo};
+        let (mut app, dir) = test_app("frame-records-windows");
+        app.layout.show(Problems);
+        draw(&mut app);
+        let of = |app: &super::App, tw| app.drawn.iter().filter(|(t, _)| *t == tw).map(|(_, r)| *r).collect::<Vec<_>>();
+        let rects = of(&app, Problems);
+        assert_eq!(rects.len(), 1);
+        let r = rects[0];
+        assert!(r.width > 0 && r.height > 0);
+        assert!(r.right() <= 100 && r.bottom() <= 24, "{r:?} outside the frame");
+        assert!(of(&app, Todo).is_empty());
+        app.layout.hide(Problems);
+        draw(&mut app);
+        assert!(of(&app, Problems).is_empty());
+        app.on_shown();
+        assert!(app.drawn.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]

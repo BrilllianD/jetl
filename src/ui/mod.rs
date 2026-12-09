@@ -54,6 +54,9 @@ pub fn tool_window_block<'a>(title: &'a str, focused: bool, theme: &Theme) -> Bl
 /// window renders on any side.
 pub fn render_tool_window(app: &mut App, frame: &mut Frame, tw: ToolWindowId, r: Rect, theme: &Theme) {
     let focused = app.focus.is(tw.panel());
+    if r.width > 0 && r.height > 0 {
+        app.drawn.push((tw, r));
+    }
     match tw {
         ToolWindowId::Project => app.project.render(frame, r, focused, theme, app.git.snapshot().map(|s| &s.tree)),
         ToolWindowId::Worktrees => app.worktrees.render(frame, r, focused, theme),
@@ -93,6 +96,7 @@ pub fn render_tool_window(app: &mut App, frame: &mut Frame, tw: ToolWindowId, r:
 
 pub fn render(app: &mut App, frame: &mut Frame) {
     let area = frame.area();
+    app.drawn.clear();
     let theme = app.theme.clone();
     frame.buffer_mut().set_style(area, Style::default().bg(theme.bg).fg(theme.fg));
     app.layout.keep_unpinned(&app.focus);
