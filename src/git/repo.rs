@@ -12,10 +12,28 @@ use super::model::{
     Blame, BlameCommit, BranchInfo, ChangeEntry, FileStatus, InProgress, InProgressKind, Section, StashEntry, StatusSnapshot, tree_status,
 };
 
+/// `open` found no repository above the root; the one error `GitService::has_repo` tells apart.
+#[derive(Debug)]
+pub struct NotARepo(pub String);
+
+impl std::fmt::Display for NotARepo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "not a git repository ({})", self.0)
+    }
+}
+
+impl std::error::Error for NotARepo {}
+
 /// Open the repository containing `root` and return it with its canonical
 /// work tree.
 pub fn open(root: &Path) -> Result<(Repository, PathBuf)> {
-    let repo = Repository::discover(root).map_err(|e| anyhow!("not a git repository ({})", e.message()))?;
+    let repo = Repository::discover(root).map_err(|e| {
+        if e.code() == git2::ErrorCode::NotFound {
+            anyhow::Error::new(NotARepo(e.message().to_string()))
+        } else {
+            anyhow!("not a git repository ({})", e.message())
+        }
+    })?;
     let wd = repo.workdir().ok_or_else(|| anyhow!("bare repository has no work tree"))?;
     let wd = std::fs::canonicalize(wd).unwrap_or_else(|_| wd.to_path_buf());
     Ok((repo, wd))

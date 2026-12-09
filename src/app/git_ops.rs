@@ -7,6 +7,11 @@ use crate::git::model::{InProgressKind, ProgressAction, ResetMode};
 use crate::git::{GitOp, GitRequest};
 use crate::ui::dialog::{Dialog, DialogId, DialogKind, DialogResult};
 
+/// Whether a Git action needs a repository; Escape only moves focus.
+pub(super) fn needs_repo(g: &GitAction) -> bool {
+    !matches!(g, GitAction::Escape)
+}
+
 /// What Stage and Continue shows: `git add <rels> && git <continue args>`,
 /// each word shell-quoted, `--` only when a path starts with `-`.
 fn stage_and_continue_label(rels: &[String], args: &[String]) -> String {
@@ -87,8 +92,17 @@ impl App {
         }
     }
 
-    /// Whether `action` makes sense now: the operation actions need one in progress.
+    /// Whether `action` is a Git action and the root is known to be in no repository.
+    pub(super) fn git_repo_missing(&self, action: &Action) -> bool {
+        matches!(action, Action::Git(g) if needs_repo(g)) && self.git.has_repo() == Some(false)
+    }
+
+    /// Whether `action` makes sense now: Git actions need a repository, the operation actions
+    /// need one in progress.
     pub(super) fn git_action_available(&self, action: &Action) -> bool {
+        if self.git_repo_missing(action) {
+            return false;
+        }
         let wanted = match action {
             Action::Git(GitAction::ContinueOperation) => ProgressAction::Continue,
             Action::Git(GitAction::SkipOperation) => ProgressAction::Skip,
@@ -227,6 +241,31 @@ mod tests {
 
     fn has(app: &App, id: &str) -> bool {
         app.palette_actions().iter().any(|e| e.id == id)
+    }
+
+    #[tokio::test]
+    async fn no_repo_disables_git_rows_until_a_repo_appears() {
+        let (mut app, dir) = test_app("no-repo-rows");
+        feed_status(&mut app, 1);
+        assert_eq!(app.git.has_repo(), Some(false));
+        assert!(!has(&app, "git.push"));
+        assert!(!has(&app, "git.file_history"));
+        assert!(has(&app, "git.escape"));
+        assert!(has(&app, "tool_window.git"));
+        let git_rows = |app: &App| {
+            let bar = app.build_main_menu();
+            let menu = bar.menus().iter().find(|m| m.title == "Git").unwrap().clone();
+            menu.items.into_iter().filter(|i| matches!(i.action, Some(Action::Git(_)))).collect::<Vec<_>>()
+        };
+        let rows = git_rows(&app);
+        assert!(!rows.is_empty());
+        assert!(rows.iter().all(|i| !i.enabled), "{:?}", rows.iter().filter(|i| i.enabled).map(|i| &i.label).collect::<Vec<_>>());
+        init_repo(&app, &[("a.txt", "a\n")]);
+        feed_status(&mut app, 2);
+        assert_eq!(app.git.has_repo(), Some(true));
+        assert!(has(&app, "git.push"));
+        assert!(git_rows(&app).iter().any(|i| i.label.starts_with("Push") && i.enabled));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]

@@ -489,6 +489,9 @@ pub struct GitService {
     status_error: Option<String>,
     /// Seq of the last applied status (0 after set_root).
     status_applied: u64,
+    /// Whether the root is in a repository: None before the first status of the root,
+    /// Some(false) when the last status failed because it is in none.
+    has_repo: Option<bool>,
     blob_seq: SeqSource,
     blame_seq: SeqSource,
     /// Orders branch list loads.
@@ -526,6 +529,7 @@ impl GitService {
             snapshot: None,
             status_error: None,
             status_applied: 0,
+            has_repo: None,
             blob_seq: SeqSource::new(),
             blame_seq: SeqSource::new(),
             branches_seq: SeqSource::new(),
@@ -550,6 +554,7 @@ impl GitService {
         self.snapshot = None;
         self.status_error = None;
         self.status_applied = 0;
+        self.has_repo = None;
     }
 
     #[cfg(test)]
@@ -604,8 +609,10 @@ impl GitService {
             Ok(s) => {
                 self.snapshot = Some(s);
                 self.status_error = None;
+                self.has_repo = Some(true);
             }
             Err(e) => {
+                self.has_repo = Some(e.downcast_ref::<repo::NotARepo>().is_none());
                 self.snapshot = None;
                 self.status_error = Some(format!("{e:#}"));
             }
@@ -621,6 +628,12 @@ impl GitService {
     /// The error text (`{:#}`) of the last applied status walk, when it failed.
     pub fn status_error(&self) -> Option<&str> {
         self.status_error.as_deref()
+    }
+
+    /// Whether the root is in a repository: `None` before the first status and after a root switch,
+    /// `Some(false)` when the last applied status failed because it is in none, else `Some(true)`.
+    pub fn has_repo(&self) -> Option<bool> {
+        self.has_repo
     }
 
     /// The merge, rebase or other operation in progress, from the snapshot.
@@ -1106,6 +1119,26 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn has_repo_follows_the_last_applied_status() {
+        let dir = std::env::temp_dir().join(format!("jetl-has-repo-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let guard = TmpDir(dir.clone());
+        let (mut g, _rx) = service(&dir, 1);
+        assert_eq!(g.has_repo(), None);
+        assert!(g.apply_status(1, repo::status(&dir)));
+        assert_eq!(g.has_repo(), Some(false));
+        assert!(g.apply_status(2, Err(anyhow::anyhow!("boom"))));
+        assert_eq!(g.has_repo(), Some(true));
+        assert!(g.apply_status(3, Err(repo::status(&dir).unwrap_err().context("outer"))));
+        assert_eq!(g.has_repo(), Some(false));
+        assert!(!g.apply_status(2, Ok(Default::default())));
+        assert_eq!(g.has_repo(), Some(false));
+        g.set_root(dir.clone(), 2);
+        assert_eq!(g.has_repo(), None);
+        drop(guard);
     }
 
     #[test]
