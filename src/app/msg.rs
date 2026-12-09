@@ -1245,6 +1245,54 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[tokio::test]
+    async fn key_check_previews_leave_one_tab_and_never_close_an_edited_one() {
+        use crate::actions::{Action, EditorAction, TreeAction};
+        async fn step(app: &mut App, a: TreeAction) {
+            app.perform(Action::Tree(a));
+            handle_next(app, |m| matches!(m, AppMsg::PreviewLoaded { .. })).await;
+        }
+        let (mut app, dir) = test_app("preview-key-check");
+        let root = app.workspace.root.clone();
+        let [a, b, c, d] = ["a.txt", "b.txt", "c.txt", "d.txt"].map(|n| root.join(n));
+        for p in [&a, &b, &c, &d] {
+            std::fs::write(p, "line\n").unwrap();
+        }
+        app.config.files.preview_on_select = true;
+        list_tree(&mut app);
+        app.focus.set(PanelId::Project);
+        for want in [&b, &c, &d] {
+            step(&mut app, TreeAction::Down).await;
+            assert_eq!(app.editor.buffers.len(), 1);
+            assert_eq!(app.editor.buffers[0].path.as_ref(), Some(want));
+            assert_eq!(app.editor.preview(), Some(app.editor.buffers[0].id));
+            assert!(app.focus.is(PanelId::Project));
+        }
+        app.perform(Action::Editor(EditorAction::InsertChar('x')));
+        let id_d = app.editor.buffers[app.editor.index_of(&d).unwrap()].id;
+        assert!(app.editor.buffers[app.editor.index_of(&d).unwrap()].dirty());
+        assert_eq!(app.editor.preview(), None);
+        step(&mut app, TreeAction::Up).await;
+        assert_eq!(app.editor.buffers.len(), 2);
+        assert!(app.editor.buffers[app.editor.index_of(&d).unwrap()].dirty());
+        let ic = app.editor.index_of(&c).unwrap();
+        assert_eq!(app.editor.preview(), Some(app.editor.buffers[ic].id));
+        assert!(app.dialog.is_none());
+        step(&mut app, TreeAction::Up).await;
+        assert!(app.editor.index_of(&c).is_none());
+        let ib = app.editor.index_of(&b).unwrap();
+        assert_eq!(app.editor.preview(), Some(app.editor.buffers[ib].id));
+        assert_eq!(app.editor.index_of_id(id_d).map(|i| app.editor.buffers[i].dirty()), Some(true));
+        assert_eq!(app.editor.buffers.len(), 2);
+        app.perform(Action::Tree(TreeAction::Open));
+        assert_eq!(app.editor.preview(), None);
+        step(&mut app, TreeAction::Up).await;
+        assert_eq!(app.editor.buffers.len(), 3);
+        let ia = app.editor.index_of(&a).unwrap();
+        assert_eq!(app.editor.preview(), Some(app.editor.buffers[ia].id));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn error_line_prefers_fatal_and_error_lines() {
         assert_eq!(error_line("  \nhint: x\nfatal: y\nerror: z"), "fatal: y");
