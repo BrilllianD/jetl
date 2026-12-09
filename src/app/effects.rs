@@ -214,7 +214,7 @@ impl App {
                 self.branch_op(branch, op);
             }
             GitRequest::BranchOps(b) => {
-                let ops = crate::git::model::BranchOp::for_branch(&b, self.git_panel.snapshot().and_then(|s| s.branch.as_deref()));
+                let ops = crate::git::model::BranchOp::for_branch(&b, self.git.snapshot().and_then(|s| s.branch.as_deref()));
                 let mut ops = ops;
                 let mut message = String::new();
                 if let Some(ip) = self.in_progress().filter(|ip| ip.kind.blocks_switching()) {

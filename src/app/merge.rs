@@ -19,13 +19,13 @@ use crate::ui::focus::PanelId;
 impl App {
     /// The conflicted paths of the last status (relative to the work tree).
     pub(super) fn conflicted(&self) -> Vec<String> {
-        let Some(s) = self.git_panel.snapshot() else { return Vec::new() };
+        let Some(s) = self.git.snapshot() else { return Vec::new() };
         s.entries.iter().filter(|e| e.section == Section::Unstaged && e.status == FileStatus::Conflicted).map(|e| e.rel.clone()).collect()
     }
 
     /// Whether `path` is conflicted in the last status.
     pub(super) fn is_conflicted(&self, path: &std::path::Path) -> bool {
-        self.git_panel.snapshot().is_some_and(|s| s.entries.iter().any(|e| e.status == FileStatus::Conflicted && e.abs == path))
+        self.git.snapshot().is_some_and(|s| s.entries.iter().any(|e| e.status == FileStatus::Conflicted && e.abs == path))
     }
 
     /// Open `path`, or the conflict resolver when the last status lists it
@@ -65,7 +65,7 @@ impl App {
     pub(super) fn finish_merge_dialog(&mut self, id: &DialogId, res: &DialogResult) -> bool {
         match (id, res) {
             (DialogId::ResolveConflictPick(rels), DialogResult::Choice(i)) => {
-                let (Some(rel), Some(wd)) = (rels.get(*i), self.git_panel.snapshot().map(|s| s.workdir.clone())) else { return true };
+                let (Some(rel), Some(wd)) = (rels.get(*i), self.git.snapshot().map(|s| s.workdir.clone())) else { return true };
                 self.resolve_conflict_dialog(wd.join(rel), rel.clone(), true);
             }
             (DialogId::ResolveConflict { abs, rel, merge }, DialogResult::Button(b)) => {
@@ -147,7 +147,7 @@ impl App {
     /// waits, and so does a failed one (the files left are unknown). Nothing is offered over a dialog or the resolver.
     pub(super) fn offer_next_conflict(&mut self) {
         let Some(rel) = &self.resolved_conflict else { return };
-        if self.git_panel.snapshot().is_none() {
+        if self.git.snapshot().is_none() {
             return;
         }
         let left = self.conflicted();

@@ -619,12 +619,12 @@ impl App {
 
     /// Current branch, or the short sha when HEAD is detached.
     pub fn branch_label(&self) -> Option<String> {
-        self.git_panel.branch_label()
+        self.git.branch_label()
     }
 
     /// The git operation in progress, from the last status.
     pub fn in_progress(&self) -> Option<crate::git::model::InProgress> {
-        self.git_panel.in_progress()
+        self.git.in_progress()
     }
 
     /// The busy spinner's current frame.

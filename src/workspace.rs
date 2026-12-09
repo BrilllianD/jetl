@@ -1278,7 +1278,7 @@ impl App {
         if self.session_save.loaded != Some(self.workspace.generation) || self.editor.merge_active() {
             return;
         }
-        let Some(branch) = self.git_panel.snapshot().and_then(|s| s.branch.clone()) else { return };
+        let Some(branch) = self.git.snapshot().and_then(|s| s.branch.clone()) else { return };
         let old = match self.session_branch.replace(branch.clone()) {
             Some(old) if old == branch => return,
             Some(old) => old,
