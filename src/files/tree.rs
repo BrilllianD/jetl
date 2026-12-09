@@ -77,7 +77,6 @@ pub struct ProjectPanel {
     inner: Rect,
     show_hidden: bool,
     show_ignored: bool,
-    status: HashMap<PathBuf, FileStatus>,
     /// Expanded directories whose last read failed, with the io error text.
     unreadable: HashMap<PathBuf, String>,
     /// Speed search: typed text narrows the rows to matching names (and
@@ -137,7 +136,6 @@ impl ProjectPanel {
             inner: Rect::default(),
             show_hidden,
             show_ignored,
-            status: HashMap::new(),
             unreadable: HashMap::new(),
             filter: String::new(),
             refresh: Default::default(),
@@ -168,10 +166,6 @@ impl ProjectPanel {
 
     pub fn root(&self) -> &Path {
         &self.root
-    }
-
-    pub fn set_git_status(&mut self, status: HashMap<PathBuf, FileStatus>) {
-        self.status = status;
     }
 
     /// Start a refresh: the root and every expanded directory, to be read
@@ -802,7 +796,14 @@ impl ProjectPanel {
         }
     }
 
-    pub fn render(&mut self, frame: &mut Frame, area: Rect, focused: bool, theme: &Theme) {
+    pub fn render(
+        &mut self,
+        frame: &mut Frame,
+        area: Rect,
+        focused: bool,
+        theme: &Theme,
+        git_status: Option<&HashMap<PathBuf, FileStatus>>,
+    ) {
         let title = format!(" Project: {} ", self.root.file_name().map(|n| n.to_string_lossy()).unwrap_or_default());
         let block = tool_window_block(&title, focused, theme);
         let mut inner = block.inner(area);
@@ -844,7 +845,7 @@ impl ProjectPanel {
                 x += 2;
             }
             let mut name_style = base;
-            if let Some(st) = self.status.get(&r.path) {
+            if let Some(st) = git_status.and_then(|m| m.get(&r.path)) {
                 let s = st.style(theme);
                 if let Some(fg) = s.fg {
                     name_style = name_style.fg(fg);
@@ -1106,7 +1107,7 @@ mod tests {
         assert!(err.contains("Permission denied"), "{err}");
         let theme = Theme::default();
         let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 10)).unwrap();
-        let buf = term.draw(|f| p.render(f, Rect::new(0, 0, 60, 10), true, &theme)).unwrap().buffer.clone();
+        let buf = term.draw(|f| p.render(f, Rect::new(0, 0, 60, 10), true, &theme, None)).unwrap().buffer.clone();
         let y = 1 + p.rows.iter().position(|r| r.path == locked).unwrap() as u16;
         let line: String = (1..59).map(|x| buf[(x, y)].symbol()).collect();
         assert!(line.contains("(cannot read: "), "{line}");
@@ -1167,7 +1168,7 @@ mod tests {
         ] {
             p.file_icons = mode;
             let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(24, 8)).unwrap();
-            let buf = term.draw(|f| p.render(f, Rect::new(0, 0, 24, 8), true, &theme)).unwrap().buffer.clone();
+            let buf = term.draw(|f| p.render(f, Rect::new(0, 0, 24, 8), true, &theme, None)).unwrap().buffer.clone();
             assert_eq!(row(&buf, 1), dir_row, "{mode:?}");
             assert_eq!(row(&buf, 4), file_row, "{mode:?}");
             if mode == FileIcons::Ascii {

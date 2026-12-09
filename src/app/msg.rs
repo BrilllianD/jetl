@@ -193,7 +193,6 @@ impl App {
                 self.offer_conflicts();
                 self.offer_next_conflict();
                 let snap = self.git.snapshot();
-                self.project.set_git_status(snap.map(|s| s.tree.clone()).unwrap_or_default());
                 // A new HEAD changes every gutter base.
                 if snap.map(|s| s.head.clone()) != prev_head {
                     for (p, base) in self.editor.open_bases() {
@@ -473,7 +472,6 @@ impl App {
         self.git.set_root(root, self.workspace.generation);
         self.git_panel.reset();
         self.resolved_conflict = None;
-        self.project.set_git_status(Default::default());
         for b in &mut self.editor.buffers {
             b.diff_base = None;
             b.gutter.clear();

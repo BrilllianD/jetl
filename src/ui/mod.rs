@@ -55,7 +55,7 @@ pub fn tool_window_block<'a>(title: &'a str, focused: bool, theme: &Theme) -> Bl
 pub fn render_tool_window(app: &mut App, frame: &mut Frame, tw: ToolWindowId, r: Rect, theme: &Theme) {
     let focused = app.focus.is(tw.panel());
     match tw {
-        ToolWindowId::Project => app.project.render(frame, r, focused, theme),
+        ToolWindowId::Project => app.project.render(frame, r, focused, theme, app.git.snapshot().map(|s| &s.tree)),
         ToolWindowId::Worktrees => app.worktrees.render(frame, r, focused, theme),
         ToolWindowId::Structure => app.structure.render(frame, r, focused, theme),
         ToolWindowId::Git => app.git_panel.render(frame, r, focused, theme, &app.git),
