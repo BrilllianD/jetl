@@ -1486,14 +1486,22 @@ fn area_text(term: &Terminal<TestBackend>, r: Rect) -> String {
 
 /// The first cell of `r` where `name` starts on a row (ASCII text only).
 fn find_in_area(term: &Terminal<TestBackend>, r: Rect, name: &str) -> Option<(u16, u16)> {
-    let rows = area_text(term, r);
-    rows.lines().enumerate().find_map(|(i, line)| line.find(name).map(|col| (r.x + col as u16, r.y + i as u16)))
+    // Walk the cells, not the row text: a wide icon or a border before the name shifts byte offsets.
+    let buf = term.backend().buffer();
+    let want: Vec<char> = name.chars().collect();
+    (r.y..r.bottom()).find_map(|y| {
+        let cells: Vec<&str> = (r.x..r.right()).map(|x| buf[(x, y)].symbol()).collect();
+        (0..cells.len()).find_map(|start| {
+            let hit = want.iter().enumerate().all(|(k, c)| cells.get(start + k).is_some_and(|s| s.chars().eq(std::iter::once(*c))));
+            hit.then(|| (r.x + start as u16, y))
+        })
+    })
 }
 
-/// The foreground of the cell where `name` starts in `r`.
+/// The foreground of the cell where `name` starts in `r`; panics when `name` is not drawn there.
 fn name_fg(term: &Terminal<TestBackend>, r: Rect, name: &str) -> Option<ratatui::style::Color> {
-    let (x, y) = find_in_area(term, r, name)?;
-    term.backend().buffer()[(x, y)].fg.into()
+    let (x, y) = find_in_area(term, r, name).unwrap_or_else(|| panic!("{name} not drawn in {r:?}"));
+    Some(term.backend().buffer()[(x, y)].fg)
 }
 
 #[tokio::test]
@@ -1541,7 +1549,11 @@ async fn stale_git_status_changes_neither_panel_tree_nor_conflicts() {
 
     // The next fresh status B changes all three.
     app.handle_msg(AppMsg::Git(GitMsg::Status { generation, seq: 3, result: Ok(b) }));
-    assert!(app.dialog.is_some(), "the conflict offer opens with the fresh status");
+    let offer = app.dialog.as_ref().map(|d| &d.id);
+    assert!(
+        matches!(offer, Some(crate::ui::dialog::DialogId::ResolveConflictPick(_))),
+        "the conflict offer opens with the fresh status: {offer:?}"
+    );
     app.dialog = None;
     app.notifications.clear();
     app.notification_shown = false;
