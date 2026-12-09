@@ -574,6 +574,10 @@ impl App {
             return self.notify(Level::Info, crate::editor::merge::BUSY);
         }
         if let Some(i) = self.editor.index_of(&path) {
+            // An explicit open promotes the preview tab.
+            if self.editor.preview() == Some(self.editor.buffers[i].id) {
+                self.editor.set_preview(None);
+            }
             let mut cx = ctx!(self);
             self.editor.activate(i, &mut cx);
             if focus {
@@ -1087,6 +1091,21 @@ mod tests {
         app.handle_msg(AppMsg::CleanTexts { generation, seq, texts });
         let i = app.editor.index_of(&path).unwrap();
         assert_eq!(app.editor.buffers[i].rope().to_string(), "one\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn explicit_open_promotes_the_preview_tab() {
+        let (mut app, dir) = test_app("open-promotes-preview");
+        let a = load(&mut app, "a.txt", "a\n");
+        let b = load(&mut app, "b.txt", "b\n");
+        let id = app.editor.buffers[app.editor.index_of(&a).unwrap()].id;
+        app.editor.set_preview(Some(id));
+        assert_eq!(app.editor.preview(), Some(id));
+        app.open_file(b, true);
+        assert_eq!(app.editor.preview(), Some(id));
+        app.open_file(a, true);
+        assert_eq!(app.editor.preview(), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
