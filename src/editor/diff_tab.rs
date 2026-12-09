@@ -17,7 +17,7 @@ use crate::ctx::Ctx;
 use crate::event::{Level, Mouse};
 use crate::git::diff::DiffDoc;
 use crate::git::model::{DiffKey, Section};
-use crate::git::panel::{DiffOpts, DiffPane, DiffToggle, render_diff, render_diff_header};
+use crate::ui::diff::{DiffOpts, DiffPane, DiffToggle, render_diff, render_diff_header};
 
 /// Columns one sideways wheel step or Left/Right key scrolls.
 const HSTEP: usize = 4;

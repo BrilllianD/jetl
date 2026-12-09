@@ -35,7 +35,7 @@ use crate::ctx::Ctx;
 use crate::event::{Effect, Level, Mouse};
 use crate::git::DiffKey;
 use crate::git::diff::DiffDoc;
-use crate::git::panel::{DiffOpts, DiffPane, DiffToggle, render_diff, render_diff_header};
+use crate::ui::diff::{DiffOpts, DiffPane, DiffToggle, render_diff, render_diff_header};
 use crate::ui::focus::PanelId;
 use crate::ui::menu::{ContextMenu, MenuItem};
 use crate::ui::tool_window_block;

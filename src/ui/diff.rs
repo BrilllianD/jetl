@@ -1,5 +1,5 @@
-//! The diff pane of the Git window's Commit, Log and Stash tabs and of the
-//! Local History window: side-by-side or unified
+//! The diff pane of the Git window's tabs, the Local History window and the
+//! editor's diff tab: side-by-side or unified
 //! rows sharing one vertical scroll, unchanged runs folded into one row
 //! (a click unfolds it), the current change (what hunk staging and F7 work
 //! on), syntax colors, and the changed characters of modified lines.
@@ -13,13 +13,13 @@ use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use unicode_width::UnicodeWidthChar;
 
-use super::put;
 use crate::config::theme::Theme;
 use crate::ctx::Ctx;
 use crate::event::Effect;
 use crate::git::GitRequest;
 use crate::git::diff::{DiffDoc, DiffRow, RowKind, strip_eol};
 use crate::git::model::DiffKey;
+use crate::ui::widgets::put;
 
 /// Equal lines kept around a change when unchanged runs are folded.
 const CONTEXT: usize = 3;

@@ -237,7 +237,7 @@ pub struct Editor {
     /// tool window), set by `ui::render`; the terminal cursor stays out of it.
     pub(crate) covered: Rect,
     /// The layout options a new diff tab starts with (the Git window's, set by `App` before opening one).
-    pub(crate) diff_opts: crate::git::panel::DiffOpts,
+    pub(crate) diff_opts: crate::ui::diff::DiffOpts,
     /// `ui.file_icons`, set by `App::sync_file_icons` (not by `apply_config`).
     pub file_icons: FileIcons,
 }
@@ -329,7 +329,7 @@ impl Editor {
             snippet: None,
             center: Rect::default(),
             covered: Rect::default(),
-            diff_opts: crate::git::panel::DiffOpts { unified: None, collapse: true },
+            diff_opts: crate::ui::diff::DiffOpts { unified: None, collapse: true },
         };
         ed.apply_config(config);
         ed

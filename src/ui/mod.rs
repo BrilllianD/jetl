@@ -1,5 +1,6 @@
 pub mod completion;
 pub mod dialog;
+pub mod diff;
 pub mod event_log;
 pub mod file_icons;
 pub mod focus;

@@ -7,9 +7,9 @@
 //! Shelf: the shelved patches and the files of one.
 //! Console: output of CLI operations.
 //!
-//! This module holds the shared state, input routing, the header, the
-//! console and the diff renderer (`diff_view.rs`, also used by the Local
-//! History window); `commit.rs`, `log.rs`, `stash.rs` and `shelf.rs` hold the tabs.
+//! This module holds the shared state, input routing, the header and the
+//! console; the diff pane comes from `crate::ui::diff`; `commit.rs`, `log.rs`,
+//! `stash.rs` and `shelf.rs` hold the tabs.
 //!
 //! The panel only holds state; all git work is requested through
 //! `Effect::Git` and the results are fed back by the app.
@@ -32,6 +32,7 @@ use crate::config::FileIcons;
 use crate::config::theme::Theme;
 use crate::ctx::Ctx;
 use crate::event::{Effect, Level, Mouse};
+use crate::ui::diff::{DiffOpts, DiffPane, DiffToggle, render_diff, render_diff_header};
 use crate::ui::focus::PanelId;
 use crate::ui::menu::MenuItem;
 use crate::ui::tool_window_block;
@@ -41,13 +42,11 @@ use crate::ui::widgets::text_input::TextInput;
 
 mod branches;
 mod commit;
-mod diff_view;
 mod file_tree;
 mod log;
 mod shelf;
 mod stash;
 
-pub(crate) use diff_view::{DiffOpts, DiffPane, DiffToggle, render_diff, render_diff_header};
 use log::{CommitAction, LogFilterPart};
 use stash::StashAction;
 
