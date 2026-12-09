@@ -2946,6 +2946,41 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn an_ended_or_replaced_sessions_messages_are_dropped() {
+        let (mut app, dir, mut fakes, mut fake1) = live("debug-old-replaced", Order::LaunchDeferred).await;
+        let id_a = live_of(&app).id;
+        shift_f9(&mut app);
+        cooperate(&mut fake1).await;
+        dap_until(&mut app, |a| a.debug.active()).await;
+        let id_b = live_of(&app).id;
+        assert_ne!(id_b, id_a);
+        assert!(app.debug.live(id_a).is_none());
+        let generation = app.workspace.generation;
+        for body in
+            [DapBody::Error("old A".into()), DapBody::Exited(7), DapBody::Phase(Phase::Ended), DapBody::Ended { reason: "old A".into() }]
+        {
+            app.dap_msg(DapMsg { generation, session: id_a, body });
+            assert!(!texts(&app).iter().any(|t| t.contains("old A")), "{:?}", texts(&app));
+            assert_eq!(live_of(&app).id, id_b);
+            assert!(live_of(&app).exit_code.is_none());
+            assert!(app.debug.active());
+        }
+        dap_until(&mut app, |a| a.debug.phase().is_some_and(|p| p != Phase::Initializing)).await;
+        let mut fake2 = fakes.try_recv().expect("the replacing adapter");
+        fake2.event("terminated", Value::Null);
+        let disconnect = fake2.recv("disconnect").await;
+        fake2.respond(&disconnect, Value::Null);
+        dap_until(&mut app, gone).await;
+        let before = app.notifications.len();
+        for body in [DapBody::Error("old B".into()), DapBody::Exited(9)] {
+            app.dap_msg(DapMsg { generation, session: id_b, body });
+        }
+        assert_eq!(app.notifications.len(), before);
+        assert!(app.debug.session.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
     async fn ready_of_another_generation_is_dropped() {
         let (mut app, dir) = test_app("debug-ready-generation");
         let mut fakes = with_fake_adapters(&mut app, caps(), Order::LaunchDeferred);

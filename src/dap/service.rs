@@ -506,4 +506,35 @@ mod tests {
         assert_eq!(w.answered(None), None);
         assert!(w.ask(t0 + Duration::from_millis(1000)), "a failed read clears `asking`");
     }
+
+    #[test]
+    fn session_ids_are_never_reused_after_the_tree_is_taken() {
+        let mut s = DebugState::<()>::default();
+        let a = s.new_session_id();
+        let b = s.new_session_id();
+        assert!(b.0 > a.0);
+        assert!(s.take_tree().is_empty());
+        let c = s.new_session_id();
+        assert!(c.0 > b.0);
+        assert!(s.live(a).is_none());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn dropping_a_build_group_kills_the_whole_group() {
+        use std::process::Stdio;
+        use tokio::io::AsyncBufReadExt;
+
+        let mut cmd = tokio::process::Command::new("sh");
+        cmd.args(["-c", "sleep 30 & echo $!; wait"]).stdout(Stdio::piped());
+        crate::util::proc::new_session(&mut cmd);
+        let mut child = cmd.spawn().expect("spawn sh");
+        let leader = child.id().expect("leader pid");
+        let mut lines = tokio::io::BufReader::new(child.stdout.take().expect("piped stdout")).lines();
+        let line = tokio::time::timeout(Duration::from_secs(10), lines.next_line()).await.expect("sh printed no pid within 10 s");
+        let grandchild: u32 = line.expect("read").expect("a pid line").trim().parse().expect("numeric pid");
+        drop(BuildGroup(Arc::new(AtomicU32::new(leader))));
+        assert!(crate::util::process_gone(grandchild).await, "the grandchild still runs after the group was dropped");
+        assert!(crate::util::process_gone(leader).await, "the group leader still runs after the group was dropped");
+    }
 }
