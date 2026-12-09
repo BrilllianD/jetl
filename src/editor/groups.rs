@@ -896,8 +896,14 @@ impl Editor {
             return slot;
         }
         let n = group.pinned_count();
+        let id = group.views[slot].id;
         group.views[slot].pinned = pinned;
-        group.move_tab(slot, if pinned { n } else { n - 1 })
+        let at = group.move_tab(slot, if pinned { n } else { n - 1 });
+        // A pinned tab is a normal tab; unpinning does not restore the mark.
+        if pinned && self.preview_tab.is_some_and(|(p, _)| p == id) {
+            self.preview_tab = None;
+        }
+        at
     }
 
     /// [`Editor::set_pinned_slot`] for buffer `i`'s tab in the focused group.

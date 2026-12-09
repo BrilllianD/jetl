@@ -85,12 +85,17 @@ impl Editor {
     /// text replaced goes to `sink` as a local history snapshot.
     pub fn reload_clean(&mut self, path: &Path, text: String, sink: &mut Vec<Capture>) -> bool {
         let Some(i) = self.index_of(path) else { return false };
+        let id = self.buffers[i].id;
+        let keep = self.preview() == Some(id);
         let b = &mut self.buffers[i];
         if b.dirty() || !b.changed_on_disk() {
             return false;
         }
         if let Some(old) = replace_with_disk_text(b, text, false, path) {
             sink.push(Capture::rope(path.to_path_buf(), old, Kind::BeforeReload));
+        }
+        if keep {
+            self.set_preview(Some(id));
         }
         true
     }
@@ -100,6 +105,8 @@ impl Editor {
     /// binary and the tab is left alone.
     pub fn reload_clean_bytes(&mut self, path: &Path, bytes: Vec<u8>, sink: &mut Vec<Capture>) -> bool {
         let Some(i) = self.index_of(path) else { return false };
+        let id = self.buffers[i].id;
+        let keep = self.preview() == Some(id);
         let b = &mut self.buffers[i];
         // A tab opened for a missing file has no mtime; the file now exists.
         let appeared = b.disk_mtime.is_none() && super::buffer::file_mtime(path).is_some();
@@ -112,6 +119,9 @@ impl Editor {
         };
         if let Some(old) = replace_with_disk_text(b, text, lossy, path) {
             sink.push(Capture::rope(path.to_path_buf(), old, Kind::BeforeReload));
+        }
+        if keep {
+            self.set_preview(Some(id));
         }
         true
     }

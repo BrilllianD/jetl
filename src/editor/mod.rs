@@ -47,7 +47,7 @@ use std::time::{Duration, Instant};
 use crossterm::event::{KeyModifiers, MouseButton, MouseEventKind};
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use ratatui::style::Style;
+use ratatui::style::{Modifier, Style};
 use unicode_width::UnicodeWidthStr;
 
 use crate::actions::EditorAction;
@@ -141,6 +141,10 @@ pub struct Editor {
     pub buffers: Vec<Buffer>,
     /// Number of the last `clean_reload_requests`; older results are dropped.
     clean_reload_seq: u64,
+    /// The preview tab: its buffer and the buffer's `version()` when it was
+    /// marked. Read through `preview()`, which drops it once the buffer
+    /// changed.
+    preview_tab: Option<(BufferId, u64)>,
     /// The panes; at least one, each a leaf of `tree`.
     groups: Vec<TabGroup>,
     tree: SplitNode,
@@ -277,6 +281,7 @@ impl Editor {
         let mut ed = Self {
             buffers: Vec::new(),
             clean_reload_seq: 0,
+            preview_tab: None,
             find_action: None,
             groups: vec![TabGroup::new(0)],
             tree: SplitNode::Leaf(0),
@@ -452,6 +457,26 @@ impl Editor {
 
     pub fn index_of_id(&self, id: BufferId) -> Option<usize> {
         self.buffers.iter().position(|b| b.id == id)
+    }
+
+    /// The buffer shown in the preview tab. It is a preview only while it
+    /// has a path, no unsaved edits and the version it was marked at: any
+    /// edit (even one undone) promotes it to a normal tab for good.
+    pub fn preview(&self) -> Option<BufferId> {
+        let (id, v) = self.preview_tab?;
+        let b = self.buffers.iter().find(|b| b.id == id)?;
+        (b.path.is_some() && !b.dirty() && b.version() == v).then_some(id)
+    }
+
+    /// Mark the tab of buffer `id` as the preview, or clear the mark with
+    /// `None`. An unknown buffer, one without a path and one pinned in any
+    /// group are not marked. Opens, closes and activates nothing.
+    pub fn set_preview(&mut self, id: Option<BufferId>) {
+        self.preview_tab = id.and_then(|id| {
+            let b = self.buffers.iter().find(|b| b.id == id)?;
+            let pinned = self.groups.iter().any(|g| g.views.iter().any(|v| v.id == id && v.pinned));
+            (b.path.is_some() && !pinned).then(|| (id, b.version()))
+        });
     }
     /// Open paths with the path whose HEAD version is their git base after
     /// an uncommitted rename (`Buffer::base_path`).
@@ -2049,8 +2074,9 @@ impl Editor {
         // The dragged tab is the shown one of the focused group it came from.
         let ghost = (self.tab_drop == Some(self.groups[gi].id)).then(|| self.active_buffer().map(|b| b.name.to_string())).flatten();
         let icons = self.file_icons;
+        let preview = self.preview();
         let group = &mut self.groups[gi];
-        render_tabs(group, &self.buffers, ghost.as_deref(), icons, frame, tabs, theme);
+        render_tabs(group, &self.buffers, (ghost.as_deref(), preview), icons, frame, tabs, theme);
         group.tab_area = tabs;
         group.last_area = Rect::new(area.x, tabs.y, area.width, tabs.height + area.height);
         group.caret_cell = None;
@@ -2262,7 +2288,7 @@ fn wheel(b: &mut Buffer, kind: MouseEventKind) -> bool {
 fn render_tabs(
     group: &mut TabGroup,
     buffers: &[Buffer],
-    ghost: Option<&str>,
+    (ghost, preview): (Option<&str>, Option<BufferId>),
     icons: FileIcons,
     frame: &mut Frame,
     area: Rect,
@@ -2323,7 +2349,8 @@ fn render_tabs(
             screen.set_string(cx, area.y, &icon, st);
             cx += 2;
         }
-        screen.set_stringn(cx, area.y, &b.name, (area.right() - cx) as usize, style);
+        let name_style = if preview == Some(b.id) { style.add_modifier(Modifier::ITALIC) } else { style };
+        screen.set_stringn(cx, area.y, &b.name, (area.right() - cx) as usize, name_style);
         cx += b.name.width() as u16 + 1;
         let close_style = if active { style } else { theme.dim.bg(theme.panel_bg) };
         // A pinned tab shows a pin in place of its close button; a click
@@ -4025,6 +4052,95 @@ mod tests {
     fn bump_mtime(p: &Path) {
         let at = crate::editor::buffer::file_mtime(p).unwrap() + std::time::Duration::from_secs(5);
         std::fs::File::options().write(true).open(p).unwrap().set_modified(at).unwrap();
+    }
+
+    fn mark_preview(ed: &mut Editor, name: &str) -> BufferId {
+        let id = ed.buffers.iter().find(|b| b.name == name).unwrap().id;
+        ed.set_preview(Some(id));
+        id
+    }
+
+    #[test]
+    fn preview_ends_on_an_edit_even_after_undo() {
+        let mut ed = editor_tabs(&Config::default(), 2);
+        let id = mark_preview(&mut ed, "b.txt");
+        assert_eq!(ed.preview(), Some(id));
+        act(&mut ed, EditorAction::InsertChar('x'));
+        assert_eq!(ed.preview(), None);
+        act(&mut ed, EditorAction::Undo);
+        assert!(!ed.active_buffer().unwrap().dirty());
+        assert_eq!(ed.preview(), None);
+        ed.set_preview(Some(9999));
+        assert_eq!(ed.preview(), None);
+        let id = mark_preview(&mut ed, "a.txt");
+        assert_eq!(ed.preview(), Some(id));
+        ed.set_preview(None);
+        assert_eq!(ed.preview(), None);
+    }
+
+    #[test]
+    fn pinning_the_preview_promotes_it() {
+        let mut ed = editor_tabs(&Config::default(), 2);
+        let id = mark_preview(&mut ed, "b.txt");
+        act(&mut ed, EditorAction::TogglePinTab);
+        assert_eq!(ed.preview(), None);
+        act(&mut ed, EditorAction::TogglePinTab);
+        assert_eq!(ed.preview(), None);
+        act(&mut ed, EditorAction::TogglePinTab);
+        ed.set_preview(Some(id));
+        assert_eq!(ed.preview(), None);
+    }
+
+    #[test]
+    fn closing_the_preview_clears_it() {
+        let mut ed = editor_tabs(&Config::default(), 2);
+        mark_preview(&mut ed, "b.txt");
+        ed.close_under(Path::new("/tmp/b.txt"));
+        assert_eq!(ed.preview(), None);
+    }
+
+    #[test]
+    fn a_clean_reload_keeps_the_preview() {
+        let dir = reload_dir("reload-keeps-preview");
+        let path = dir.join("a.txt");
+        std::fs::write(&path, "old\n").unwrap();
+        let mut ed = Editor::new(&Config::default());
+        ed.open_text(path.clone(), "old\n", false, &Theme::default());
+        let id = mark_preview(&mut ed, "a.txt");
+        let mut sink = Vec::new();
+        ed.buffers[0].disk_mtime = Some(std::time::UNIX_EPOCH);
+        assert!(ed.reload_clean(&path, "new\n".into(), &mut sink));
+        assert_eq!(ed.buffers[0].text(), "new\n");
+        assert_eq!(ed.preview(), Some(id));
+        ed.buffers[0].disk_mtime = Some(std::time::UNIX_EPOCH);
+        assert!(ed.reload_clean_bytes(&path, b"newer\n".to_vec(), &mut sink));
+        assert_eq!(ed.buffers[0].text(), "newer\n");
+        assert_eq!(ed.preview(), Some(id));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn preview_tab_title_is_italic() {
+        let mut ed = editor_tabs(&Config::default(), 2);
+        let theme = Theme::default();
+        mark_preview(&mut ed, "a.txt");
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(40, 6)).unwrap();
+        let mut draw = |ed: &mut Editor| {
+            term.draw(|f| ed.render(f, Rect::new(0, 0, 40, 1), Rect::new(0, 1, 40, 5), true, &theme)).unwrap().buffer.clone()
+        };
+        let italic = |s: &ratatui::buffer::Buffer, x: u16| s[(x, 0)].modifier.contains(Modifier::ITALIC);
+        let screen = draw(&mut ed);
+        let wa = "a.txt".len() as u16 + 5;
+        assert_eq!(screen[(2, 0)].symbol(), "a");
+        assert_eq!(screen[(wa + 2, 0)].symbol(), "b");
+        assert!(italic(&screen, 2));
+        assert!(!italic(&screen, wa + 2));
+        // The `*` and close cells of the preview tab stay upright.
+        assert!(!italic(&screen, 1));
+        assert!(!italic(&screen, wa - 2));
+        ed.set_preview(None);
+        let screen = draw(&mut ed);
+        assert!(!italic(&screen, 2));
     }
 
     fn reload_dir(name: &str) -> PathBuf {
