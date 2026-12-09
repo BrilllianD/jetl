@@ -9,7 +9,8 @@
 //!
 //! Without a server for the buffer, the call hierarchy is computed from the
 //! symbol index (`symbols/graph.rs`): an index tree
-//! (`HierarchyTree::is_from_index`) whose Callers and Callees children are computed in `spawn_blocking` from a copy of
+//! (`HierarchyTree::is_from_index`). Its roots' lines are read in `spawn_blocking` and arrive as `UsagesFor::CallRoots`;
+//! its Callers and Callees children are computed in `spawn_blocking` from a copy of
 //! the index (`SymbolIndex::reader`) and arrive as `AppMsg::HierarchyIndexChildren`; the node shows `…` meanwhile.
 //! In files covered by a fresh SCIP index the edges follow SCIP symbols (`scip_callers` / `scip_callees`).
 
@@ -29,6 +30,7 @@ use crate::lsp::PendingTag;
 use crate::lsp::caps::{PREPARE_CALL_HIERARCHY, PREPARE_TYPE_HIERARCHY};
 use crate::lsp::hierarchy::HierarchyItem;
 use crate::lsp::hierarchy::{Direction, HierarchyTree, parse_calls, parse_items, parse_types};
+use crate::lsp::locations::UsagesFor;
 use crate::lsp::transport::ResponseError;
 use crate::symbols::graph;
 use crate::symbols::index::SymbolIndex;
@@ -77,9 +79,14 @@ impl App {
             });
             return true;
         }
-        let items = self.hierarchy_items(roots);
-        let id = self.hierarchy_next_id();
-        self.hierarchy_show(HierarchyTree::new(id, String::new(), Direction::Callers, items));
+        let root = self.workspace.root.clone();
+        let Some(seq) = self.usages_spawn(move || {
+            let lines = def_lines(&root, &roots);
+            (UsagesFor::CallRoots { roots: roots.into_iter().zip(lines).collect() }, Vec::new())
+        }) else {
+            return false;
+        };
+        self.lsp.nav_seq = seq;
         true
     }
 
@@ -391,13 +398,6 @@ impl App {
         let id = self.hierarchy_next_id();
         let root = self.file_item(&rel);
         self.hierarchy_show(HierarchyTree::new(id, String::new(), Direction::Imports, vec![root]));
-    }
-
-    /// Index definitions as items on the main thread (the roots of a call tree): their lines from disk, then
-    /// [`App::def_items`].
-    pub(super) fn hierarchy_items(&mut self, defs: Vec<graph::Def>) -> Vec<HierarchyItem> {
-        let lines = def_lines(&self.workspace.root, &defs);
-        self.def_items(defs.into_iter().zip(lines).collect())
     }
 
     /// Index definitions as items, each with its line as read from disk: `raw` is null and the selection is the name
@@ -1077,6 +1077,11 @@ mod tests {
         std::fs::File::options().write(true).open(p).unwrap().set_modified(t).unwrap();
     }
 
+    /// Handle the `FallbackUsages` answer of the roots job (`UsagesFor::CallRoots`) that opens the index tree.
+    async fn answer_roots(app: &mut App) {
+        handle_next(app, |m| matches!(m, AppMsg::FallbackUsages(_))).await;
+    }
+
     /// Handle `HierarchyIndexChildren` messages until no node of the current tree is loading. Only those: a startup
     /// file index or index run would change the files under the test.
     async fn settle(app: &mut App) {
@@ -1099,6 +1104,7 @@ mod tests {
         goto(&mut app, 0, 8);
         app.toasts = Default::default();
         app.perform(Action::Lsp(LspAction::CallHierarchy));
+        answer_roots(&mut app).await;
         // 1. The children are not computed on the main thread.
         let t = app.hierarchy.as_ref().unwrap();
         assert!(t.nodes[0].loading && t.nodes[0].children.is_none());
@@ -1178,6 +1184,7 @@ mod tests {
         set_mtime(&root.join("src/a.rs"), now - std::time::Duration::from_secs(100));
         goto(&mut app, 0, 8);
         app.perform(Action::Lsp(LspAction::CallHierarchy));
+        answer_roots(&mut app).await;
         settle(&mut app).await;
         assert_eq!(app.hierarchy.as_ref().unwrap().nodes[0].item.name, "helper");
         assert_eq!(app.hierarchy.as_ref().unwrap().nodes[0].item.path, root.join("src/a.rs"));
@@ -1187,6 +1194,7 @@ mod tests {
         set_mtime(&root.join("src/b.rs"), now - std::time::Duration::from_secs(100));
         goto(&mut app, 0, 8);
         app.perform(Action::Lsp(LspAction::CallHierarchy));
+        answer_roots(&mut app).await;
         settle(&mut app).await;
         assert_eq!(child_names(&app, 0), ["main"]);
         // (c) main calls b::helper only.
@@ -1194,6 +1202,7 @@ mod tests {
         set_mtime(&root.join("src/main.rs"), now - std::time::Duration::from_secs(100));
         goto(&mut app, 4, 4);
         app.perform(Action::Lsp(LspAction::CallHierarchy));
+        answer_roots(&mut app).await;
         settle(&mut app).await;
         app.perform(Action::Hierarchy(HierarchyAction::ToggleDirection));
         settle(&mut app).await;
@@ -1207,12 +1216,14 @@ mod tests {
         set_mtime(&root.join("src/a.rs"), now - std::time::Duration::from_secs(100));
         goto(&mut app, 0, 8);
         app.perform(Action::Lsp(LspAction::CallHierarchy));
+        answer_roots(&mut app).await;
         settle(&mut app).await;
         assert_eq!(child_names(&app, 0), ["main"]);
         crate::app::tests::load(&mut app, "src/main.rs", main);
         set_mtime(&root.join("src/main.rs"), now);
         goto(&mut app, 4, 4);
         app.perform(Action::Lsp(LspAction::CallHierarchy));
+        answer_roots(&mut app).await;
         settle(&mut app).await;
         app.perform(Action::Hierarchy(HierarchyAction::ToggleDirection));
         settle(&mut app).await;
@@ -1227,6 +1238,7 @@ mod tests {
         set_mtime(&root.join("src/a.rs"), now - std::time::Duration::from_secs(100));
         goto(&mut app, 0, 8);
         app.perform(Action::Lsp(LspAction::CallHierarchy));
+        answer_roots(&mut app).await;
         settle(&mut app).await;
         assert_eq!(child_names(&app, 0), ["main"]);
         let _ = std::fs::remove_dir_all(&dir);
@@ -1240,6 +1252,7 @@ mod tests {
         goto(&mut app, 0, 8);
         app.toasts = Default::default();
         app.perform(Action::Lsp(LspAction::CallHierarchy));
+        answer_roots(&mut app).await;
         settle(&mut app).await;
         let t = app.hierarchy.as_ref().expect("an index tree");
         assert!(t.is_from_index() && t.server.is_empty());
@@ -1276,6 +1289,7 @@ mod tests {
         crate::app::tests::load(&mut app, "src/main.rs", IDX_MAIN);
         goto(&mut app, 3, 4);
         app.perform(Action::Lsp(LspAction::CallHierarchy));
+        answer_roots(&mut app).await;
         settle(&mut app).await;
         app.perform(Action::Hierarchy(HierarchyAction::ToggleDirection));
         settle(&mut app).await;
@@ -1376,6 +1390,7 @@ mod tests {
         crate::app::tests::load(&mut app, "src/b.rs", IDX_B);
         goto(&mut app, 0, 8);
         app.perform(Action::Lsp(LspAction::CallHierarchy));
+        answer_roots(&mut app).await;
         settle(&mut app).await;
         let t = app.hierarchy.as_mut().unwrap();
         assert!(t.is_from_index() && t.direction == Direction::Callers);
