@@ -34,7 +34,8 @@ impl Image {
         if width == 0 || height == 0 {
             return None;
         }
-        let expected = usize::try_from(u64::from(width) * u64::from(height) * 4).ok()?;
+        let px = u64::from(width).checked_mul(u64::from(height))?.checked_mul(4)?;
+        let expected = usize::try_from(px).ok()?;
         if rgba.len() != expected {
             return None;
         }
@@ -48,19 +49,31 @@ fn rgba_fits(w: u32, h: u32) -> bool {
     u64::from(w) * u64::from(h) * 4 <= MAX_ALLOC
 }
 
-/// Decode a PNG, JPEG or GIF (first frame) by its magic bytes.
+/// A reader over `bytes` with its format guessed from the magic bytes.
+fn reader(bytes: &[u8]) -> Result<::image::ImageReader<Cursor<&[u8]>>, String> {
+    ::image::ImageReader::new(Cursor::new(bytes)).with_guessed_format().map_err(|e| e.to_string())
+}
+
+/// Decode a PNG, JPEG or GIF (first frame) by its magic bytes. Other formats are refused
+/// even if a decoder for them gets compiled in, and the header's size is checked against
+/// the RGBA cap before any pixel is decoded.
 pub fn decode(bytes: &[u8]) -> Result<Image, String> {
-    let mut reader = ::image::ImageReader::new(Cursor::new(bytes)).with_guessed_format().map_err(|e| e.to_string())?;
+    use ::image::ImageFormat;
+    let probe = reader(bytes)?;
+    if !matches!(probe.format(), Some(ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::Gif)) {
+        return Err("not a PNG, JPEG or GIF image".to_string());
+    }
+    let (w, h) = probe.into_dimensions().map_err(|e| e.to_string())?;
+    if w > MAX_SIDE || h > MAX_SIDE || !rgba_fits(w, h) {
+        return Err(format!("image {w}x{h} is too large"));
+    }
+    let mut reader = reader(bytes)?;
     let mut limits = ::image::Limits::default();
     limits.max_image_width = Some(MAX_SIDE);
     limits.max_image_height = Some(MAX_SIDE);
     limits.max_alloc = Some(MAX_ALLOC);
     reader.limits(limits);
-    let dynamic = reader.decode().map_err(|e| e.to_string())?;
-    if !rgba_fits(dynamic.width(), dynamic.height()) {
-        return Err(format!("image {}x{} is too large", dynamic.width(), dynamic.height()));
-    }
-    let rgba = dynamic.into_rgba8();
+    let rgba = reader.decode().map_err(|e| e.to_string())?.into_rgba8();
     Ok(Image { rgba })
 }
 
@@ -136,12 +149,20 @@ mod tests {
     }
 
     #[test]
+    fn decode_refuses_formats_outside_the_allowlist() {
+        let mut bmp = b"BM".to_vec();
+        bmp.resize(64, 0);
+        assert_eq!(decode(&bmp), Err("not a PNG, JPEG or GIF image".to_string()));
+    }
+
+    #[test]
     fn from_rgba_checks_length() {
         let i = Image::from_rgba(2, 2, vec![0; 16]).unwrap();
         assert_eq!((i.width(), i.height()), (2, 2));
         assert!(Image::from_rgba(2, 2, vec![0; 15]).is_none());
         assert!(Image::from_rgba(2, 2, vec![0; 17]).is_none());
         assert!(Image::from_rgba(0, 1, vec![]).is_none());
+        assert!(Image::from_rgba(u32::MAX, u32::MAX, vec![]).is_none(), "overflow is None, not a panic");
     }
 
     #[test]
@@ -190,7 +211,7 @@ mod tests {
         let src = ::image::GrayImage::new(12000, 12000);
         let mut buf = Vec::new();
         src.write_to(&mut Cursor::new(&mut buf), ImageFormat::Png).unwrap();
-        assert!(decode(&buf).is_err());
+        assert_eq!(decode(&buf), Err("image 12000x12000 is too large".to_string()));
     }
 
     fn img(w: u32, h: u32, px: &[[u8; 4]]) -> Image {
