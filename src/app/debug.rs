@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::AtomicU32;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -29,11 +29,13 @@ use crate::dap::panel::{BuildStage, DebugTab, FrameRow, MAX_WATCHES};
 use crate::dap::prepare::{AttachJob, Job, TestStart, asks_for_json, gdb_cd_fails, launch_cwd, prepare, prepare_attach};
 use crate::dap::procs::{self, vm_rss_kb};
 use crate::dap::protocol::{
-    Breakpoint, BreakpointEvent, Capabilities, DisassembleBody, EvaluateBody, OutputEvent, ScopesBody, StackFrame, StackTraceBody,
-    StoppedEvent, Thread, ThreadsBody, VariablesBody, body_of,
+    Breakpoint, BreakpointEvent, Capabilities, DisassembleBody, EvaluateBody, ScopesBody, StackFrame, StackTraceBody, StoppedEvent, Thread,
+    ThreadsBody, VariablesBody, body_of,
 };
 use crate::dap::rows::{disasm_rows, frame_location, frame_row, stop_frame, var_item, var_item_of_scope, watch_item};
-use crate::dap::service::{Live, MemWatch, RunTo, RunToQuiet, SessionRow};
+use crate::dap::service::{
+    BuildGroup, Building, Choice, Connector, INLINE_EVAL_CAP, InlineExtra, InlineKey, Live, MemWatch, Members, RunTo, RunToQuiet,
+};
 use crate::dap::session::{CONNECT_WAIT, Command, DapTag, Phase, ResumeKind, SessionId, SessionSpec, SourceBreakpoints, TagKind};
 use crate::dap::vars::{MAX_CHILDREN, UNPAGED_LIMIT, scopes_to_open};
 use crate::dap::{DapBody, DapMsg, one_line, var_text};
@@ -43,22 +45,11 @@ use crate::event::{AppMsg, Effect, Level};
 use crate::lsp::client::{Conn, spawn_process, spawn_tied_to_thread};
 use crate::run::matcher::{RunLine, Severity};
 use crate::run::process::{RunEnd, Spec};
-use crate::session::SavedFilter;
 use crate::ui::dialog::{BreakpointField, Dialog, DialogId};
 use crate::ui::focus::{PanelId, ToolWindowId};
 use crate::ui::menu::{ContextMenu, MenuItem};
 use crate::ui::palette::{BreakpointItem, ExceptionFilterItem, ProcessItem, Source, display_path};
-use crate::util::proc::kill_group;
 use crate::util::text::quote_word;
-
-/// How adapters are reached: processes, or in-process fakes in tests.
-#[derive(Default)]
-enum Connector {
-    #[default]
-    Process,
-    #[cfg(test)]
-    Fake(Box<dyn FnMut() -> std::io::Result<Conn> + Send>),
-}
 
 /// Whether `output` is one of gdb's lines about the quiet window's breakpoint, as `early_gdb_line` does for the start's:
 /// `Breakpoint <id> at 0x<hex>: file <name>, line <n>.` when it is placed, else `No compiled code for line <n> in file
@@ -83,74 +74,6 @@ fn run_to_gdb_line(output: &str, quiet: &RunToQuiet) -> bool {
     line.strip_suffix('.').is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
 }
 
-/// Kills the build's process group when dropped: a replace, a Stop, a root switch, a quit, or the app going.
-/// The id is 0 once the leader is reaped, so a reused id is never signalled.
-struct BuildGroup(Arc<AtomicU32>);
-
-impl Drop for BuildGroup {
-    fn drop(&mut self) {
-        kill_group(self.0.load(Ordering::SeqCst));
-    }
-}
-
-/// A build step that is running; its `DebugBuilt` is what ends the stage.
-struct Building {
-    _group: BuildGroup,
-    prepared: Prepared,
-    session: SessionId,
-    /// The build words ask for Cargo's JSON stream, so a build without an executable is not a missing flag.
-    json: bool,
-}
-
-/// A finished build that made several executables, waiting for the user to pick one.
-struct Choice {
-    prepared: Prepared,
-    session: SessionId,
-    artifacts: Vec<Artifact>,
-    /// The dialog was opened.
-    offered: bool,
-}
-
-/// What the inline values on screen were built from; when it changes, they are built again.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct InlineKey {
-    seq: u64,
-    loaded: usize,
-    buffer: crate::editor::buffer::BufferId,
-    version: u64,
-    line: usize,
-    /// `InlineExtra::revision`: the members arrived.
-    extra: u64,
-}
-
-/// The C++ members of the frame's `this`, asked once per selection seq (yman 487).
-#[derive(Default)]
-struct InlineExtra {
-    /// Selection seq these belong to; another seq resets them.
-    seq: u64,
-    /// Bumped by every answer, so `InlineKey` changes and the labels are rebuilt.
-    revision: u64,
-    members: Members,
-    /// The member expressions asked, in ask order; `None` until answered or when the answer shows nothing.
-    evals: Vec<(String, Option<String>)>,
-    /// How many leading `evals` were sent; the rest stay unsent past `INLINE_EVAL_CAP`.
-    sent: usize,
-    /// Buffer, version and frame line of the last collection of `evals`, so the tick does not reparse.
-    expr_key: Option<(crate::editor::buffer::BufferId, u64, usize)>,
-}
-
-/// Member-expression `evaluate`s sent per selection seq, failed ones included; `*this` does not count.
-const INLINE_EVAL_CAP: usize = 16;
-
-#[derive(Default)]
-enum Members {
-    #[default]
-    Unasked,
-    Asked,
-    Loaded(Vec<(String, String)>),
-    Failed,
-}
-
 /// The text an answer shows: a value as is, `{…}` for a container with no text, nothing for a leaf with none.
 fn shown_value(value: &str, reference: i64) -> Option<String> {
     if !value.is_empty() {
@@ -162,242 +85,12 @@ fn shown_value(value: &str, reference: i64) -> Option<String> {
     }
 }
 
-#[derive(Default)]
-pub struct DebugState {
-    /// The selected session; the readers of the one session work on it.
-    session: Option<Live>,
-    /// The rest of the session tree, ascending id.
-    parked: Vec<Live>,
-    /// The key of the inline values now in a buffer.
-    inline: Option<InlineKey>,
-    /// The members of `this` for the inline values.
-    inline_extra: InlineExtra,
-    /// The last `SessionId` handed out.
-    next_id: u64,
-    /// How long a `client-addr` adapter has to connect, and how long a `listen` or child-session dial retries; `None` is
-    /// `CONNECT_WAIT`. Tests shorten it.
-    connect_wait: Option<Duration>,
-    /// `debug.start`s so far; only the newest one's `DebugReady` is used.
-    seq: u64,
-    /// A `DebugReady` of the current seq is on its way.
-    starting: bool,
-    /// The end of what is stopping or preparing: a new start waits for it, so two adapters never overlap.
-    retiring: Option<JoinHandle<()>>,
-    /// Sessions taken out of a tree that lives on, with their Console gate: their output still on the bus gives its charge back to it.
-    gone: Vec<(SessionId, std::sync::Weak<ConsoleGate>)>,
-    connector: Connector,
-    /// The Debug window was shown by a first start in this run; a later start leaves it as the user has it.
-    window_shown: bool,
-    building: Option<Building>,
-    choice: Option<Choice>,
-    /// The read the debugger is waiting for, as a ticket and a 0-based line: the newest stop's or choice's, if it needed one.
-    /// A read with another ticket is over, and `debug_file_loaded` drops it. Never `App::pending_goto`, which is the user's.
-    view: Option<(u64, usize)>,
-    /// The last ticket handed out.
-    next_view: u64,
-    /// The Evaluate dialog's check `Add to watches`, as the user left it.
-    add_watch: bool,
-    /// Each adapter's exception filters as it last declared them, with the user's choices; per root, saved with the session.
-    pub(crate) exception_filters: BTreeMap<String, Vec<SavedFilter>>,
-    /// The open Attach to Process picker's callback.
-    pick: Option<Pick>,
-    /// `debug_pick_process` calls so far; only the newest one's list is shown.
-    pick_seq: u64,
-    /// `ptrace_scope` as the newest process list read it.
-    ptrace_scope: Option<u8>,
-}
-
 /// What runs with the pid chosen in Attach to Process.
 pub(crate) type PidCallback = Box<dyn FnOnce(&mut App, u32) + Send>;
 
-struct Pick {
+pub(crate) struct Pick {
     seq: u64,
     then: PidCallback,
-}
-
-impl DebugState {
-    /// A session is live and not over.
-    pub fn active(&self) -> bool {
-        self.phase().is_some_and(|p| p != Phase::Ended)
-    }
-
-    /// `debug.start` waits for its choice of adapter.
-    pub fn starting(&self) -> bool {
-        self.starting
-    }
-
-    pub fn suspended(&self) -> bool {
-        self.phase() == Some(Phase::Suspended)
-    }
-
-    /// The inline extras of selection seq `seq`; another seq's are dropped.
-    fn inline_extra_for(&mut self, seq: u64) -> &mut InlineExtra {
-        if self.inline_extra.seq != seq {
-            self.inline_extra = InlineExtra { seq, ..InlineExtra::default() };
-        }
-        &mut self.inline_extra
-    }
-
-    pub fn phase(&self) -> Option<Phase> {
-        self.session.as_ref().map(|l| l.phase)
-    }
-
-    pub fn send(&self, cmd: Command) {
-        if let Some(live) = &self.session {
-            live.client.send(cmd);
-        }
-    }
-
-    /// Every live session of the tree: the selected one, then the parked ones.
-    pub(super) fn lives(&self) -> impl Iterator<Item = &Live> {
-        self.session.iter().chain(self.parked.iter())
-    }
-
-    pub(super) fn lives_mut(&mut self) -> impl Iterator<Item = &mut Live> {
-        self.session.iter_mut().chain(self.parked.iter_mut())
-    }
-
-    pub(super) fn live(&self, id: SessionId) -> Option<&Live> {
-        self.lives().find(|l| l.id == id)
-    }
-
-    fn live_mut(&mut self, id: SessionId) -> Option<&mut Live> {
-        self.lives_mut().find(|l| l.id == id)
-    }
-
-    /// The session the tree was started with.
-    fn root(&self) -> Option<&Live> {
-        self.lives().find(|l| l.parent.is_none())
-    }
-
-    /// Takes the session `id` and all below it out of the tree, deepest first, a higher id first among equals, `id` last.
-    fn take_subtree(&mut self, id: SessionId) -> Vec<Live> {
-        let parents: Vec<(SessionId, Option<SessionId>)> = self.lives().map(|l| (l.id, l.parent)).collect();
-        let below = |mut at: Option<SessionId>| {
-            while let Some(p) = at {
-                if p == id {
-                    return true;
-                }
-                at = parents.iter().find(|(i, _)| *i == p).and_then(|(_, q)| *q);
-            }
-            false
-        };
-        let doomed: Vec<SessionId> = parents.iter().filter(|(i, p)| *i == id || below(*p)).map(|(i, _)| *i).collect();
-        let mut taken: Vec<Live> = Vec::new();
-        if self.session.as_ref().is_some_and(|l| doomed.contains(&l.id)) {
-            taken.extend(self.session.take());
-        }
-        let (gone, kept): (Vec<Live>, Vec<Live>) = std::mem::take(&mut self.parked).into_iter().partition(|l| doomed.contains(&l.id));
-        self.parked = kept;
-        taken.extend(gone);
-        let depth = |l: &Live| {
-            let (mut d, mut at) = (0, l.parent);
-            while let Some(p) = at {
-                d += 1;
-                at = parents.iter().find(|(i, _)| *i == p).and_then(|(_, q)| *q);
-            }
-            d
-        };
-        taken.sort_by_key(|l| (std::cmp::Reverse(depth(l)), std::cmp::Reverse(l.id.0)));
-        self.gone.retain(|(_, g)| g.strong_count() > 0);
-        self.gone.extend(taken.iter().map(|l| (l.id, Arc::downgrade(&l.gate))));
-        taken
-    }
-
-    /// Gives back to the gate of a session taken out of the tree what `e` of it was charged.
-    fn release_gone(&self, id: SessionId, e: &OutputEvent) {
-        if let Some(g) = self.gone.iter().find(|(i, _)| *i == id).and_then(|(_, g)| g.upgrade()) {
-            g.release(e);
-        }
-    }
-
-    /// Takes the whole tree, deepest first, a higher id first among equals, the root last.
-    fn take_tree(&mut self) -> Vec<Live> {
-        self.gone.clear();
-        let all: Vec<Live> = self.session.take().into_iter().chain(std::mem::take(&mut self.parked)).collect();
-        let depth = |l: &Live| {
-            let (mut d, mut at) = (0, l.parent);
-            while let Some(p) = at {
-                d += 1;
-                at = all.iter().find(|x| x.id == p).and_then(|x| x.parent);
-            }
-            d
-        };
-        let mut keyed: Vec<(usize, Live)> = Vec::new();
-        let depths: Vec<usize> = all.iter().map(depth).collect();
-        for (d, l) in depths.into_iter().zip(all) {
-            keyed.push((d, l));
-        }
-        keyed.sort_by_key(|(d, l)| (std::cmp::Reverse(*d), std::cmp::Reverse(l.id.0)));
-        keyed.into_iter().map(|(_, l)| l).collect()
-    }
-
-    /// The tree in pre-order by id.
-    pub(super) fn tree(&self) -> Vec<SessionRow> {
-        let mut all: Vec<&Live> = self.lives().collect();
-        all.sort_by_key(|l| l.id.0);
-        let mut rows = Vec::new();
-        let selected = self.session.as_ref().map(|l| l.id);
-        let mut stack: Vec<(&Live, usize)> =
-            all.iter().filter(|l| l.parent.is_none_or(|p| !all.iter().any(|x| x.id == p))).map(|l| (*l, 0)).rev().collect();
-        while let Some((l, depth)) = stack.pop() {
-            rows.push(SessionRow { id: l.id, depth, name: l.name.clone(), phase: l.phase, selected: Some(l.id) == selected });
-            stack.extend(all.iter().filter(|c| c.parent == Some(l.id)).map(|c| (*c, depth + 1)).rev());
-        }
-        rows
-    }
-
-    /// The Frames tab's session line: the selected session among the tree's, or `None` for a tree of fewer than two.
-    pub(crate) fn session_line(&self) -> Option<String> {
-        let rows = self.tree();
-        if rows.len() < 2 {
-            return None;
-        }
-        let k = rows.iter().position(|r| r.selected)?;
-        Some(format!(" Session: {} ({} of {}) ▾ ", rows[k].name, k + 1, rows.len()))
-    }
-
-    /// Stops the tree gracefully and returns what to wait for. `DapClient::shutdown` sends its own `Stop`.
-    fn retire(&mut self) -> Option<JoinHandle<()>> {
-        // Dropping the build kills its process group.
-        self.building = None;
-        self.choice = None;
-        let clients: Vec<DapClient> = self.take_tree().into_iter().map(|l| l.client).collect();
-        if !clients.is_empty() {
-            self.retire_clients(clients);
-        }
-        self.retiring.take()
-    }
-
-    /// Ends `clients` in order, after what is already retiring: each `shutdown` sends its `Stop` when it is called, so a
-    /// parent's goes after its child ended. The first (deepest) client's `Stop` goes out here, not after what was
-    /// retiring before, so a slow earlier tree never delays it.
-    fn retire_clients(&mut self, clients: Vec<DapClient>) {
-        let before = self.retiring.take();
-        let mut clients = clients.into_iter();
-        let first = clients.next().map(DapClient::shutdown);
-        self.retiring = Some(tokio::spawn(async move {
-            if let Some(b) = before {
-                let _ = b.await;
-            }
-            if let Some(f) = first {
-                f.await;
-            }
-            for c in clients {
-                c.shutdown().await;
-            }
-        }));
-    }
-
-    /// A build step runs, or its executables wait for a choice.
-    fn pending_build(&self) -> bool {
-        self.building.is_some() || self.choice.is_some()
-    }
-
-    fn new_session_id(&mut self) -> SessionId {
-        self.next_id += 1;
-        SessionId(self.next_id)
-    }
 }
 
 /// Whether the file's text differs from what is on disk: an open buffer's dirty state; a closed file has none.
@@ -2593,6 +2286,7 @@ impl App {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use crate::session::SavedFilter;
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use serde_json::json;
     use tokio::sync::mpsc::UnboundedReceiver;

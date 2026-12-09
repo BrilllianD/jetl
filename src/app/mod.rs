@@ -305,7 +305,7 @@ pub struct App {
     pub(crate) format: crate::editor::format::FormatState,
     /// The running task, the last one and the picker's tasks.
     pub(crate) run: crate::run::service::RunState,
-    pub(crate) debug: debug::DebugState,
+    pub(crate) debug: crate::dap::service::DebugState<debug::Pick>,
     pub run_panel: crate::run::panel::RunPanel,
     /// The Debug window's Console and toolbar.
     pub debug_panel: crate::dap::panel::DebugPanel,
