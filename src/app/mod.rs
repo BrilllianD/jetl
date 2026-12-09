@@ -3135,6 +3135,10 @@ pub(crate) mod tests {
                 view: None,
             });
         }
+        // The root is reached through a symlinked path: in-root targets must still count as inside.
+        let root_link = outside.join("root-link");
+        std::os::unix::fs::symlink(&root, &root_link).unwrap();
+        app.workspace.root = root_link;
         app.config.files.watch = true;
         app.watch_link_targets();
         assert_eq!(app.link_watch.targets(), [target]);
