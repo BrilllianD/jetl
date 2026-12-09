@@ -3149,6 +3149,56 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn outside_symlink_target_write_reloads_clean_tab_and_asks_on_dirty_one() {
+        let (mut app, dir) = test_app("outside-link-live");
+        let outside =
+            std::fs::canonicalize(std::env::temp_dir()).unwrap().join(format!("jetl-test-outside-link-live-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&outside);
+        std::fs::create_dir_all(&outside).unwrap();
+        let target = outside.join("t.txt");
+        std::fs::write(&target, "A\n").unwrap();
+        let link = app.workspace.root.join("link.txt");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let g = app.workspace.generation;
+        app.handle_msg(AppMsg::FileLoaded {
+            generation: g,
+            path: link.clone(),
+            mtime: crate::editor::buffer::file_mtime(&link),
+            result: Ok(b"A\n".to_vec()),
+            focus: true,
+            view: None,
+        });
+        app.config.files.watch = true;
+        app.watch_link_targets();
+        assert_eq!(app.link_watch.targets(), std::slice::from_ref(&target));
+
+        // Clean tab: a rename over the target (how editors save) reloads it.
+        let tmp = outside.join("t.tmp");
+        std::fs::write(&tmp, "B\n").unwrap();
+        let stamp = crate::editor::buffer::file_mtime(&target).unwrap() + Duration::from_secs(5);
+        set_mtime(&tmp, stamp);
+        std::fs::rename(&tmp, &target).unwrap();
+        handle_next(&mut app, |m| matches!(m, AppMsg::FsChanged { .. })).await;
+        handle_next(&mut app, |m| matches!(m, AppMsg::DiskText { .. })).await;
+        assert_eq!(app.editor.buffers[0].text(), "B\n");
+        assert!(!app.editor.buffers[0].dirty());
+        assert!(app.dialog.is_none());
+
+        // Dirty tab: an in-place write to the renamed-over file keeps the edits and asks.
+        type_text(&mut app, "mine ");
+        std::fs::write(&target, "C\n").unwrap();
+        set_mtime(&target, stamp + Duration::from_secs(5));
+        handle_next(&mut app, |m| matches!(m, AppMsg::FsChanged { .. })).await;
+        let d = app.dialog.take().expect("a changed target asks");
+        assert_eq!(d.id, DialogId::OverwriteExternal(app.editor.buffers[0].id));
+        assert!(app.editor.buffers[0].text().starts_with("mine "));
+        assert!(app.editor.buffers[0].dirty());
+        let _ = std::fs::remove_dir_all(&outside);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[tokio::test]
     async fn outside_change_never_replaces_an_open_dialog() {
         use crate::files::watch::Changes;
