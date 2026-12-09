@@ -1282,6 +1282,61 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[tokio::test]
+    async fn a_text_file_named_png_stays_editable() {
+        let (mut app, dir) = test_app("png-lfs-pointer");
+        let p = app.workspace.root.join("lfs.png");
+        let text = "version https://git-lfs.github.com/spec/v1\noid sha256:4d7a2146\nsize 12\n";
+        std::fs::write(&p, text).unwrap();
+        app.open_file(p.clone(), true);
+        handle_next(&mut app, |m| matches!(m, AppMsg::FileLoaded { .. })).await;
+        let b = &app.editor.buffers[0];
+        assert!(b.image.is_none());
+        assert!(!b.read_only);
+        app.perform(crate::actions::Action::Editor(crate::actions::EditorAction::InsertChar('x')));
+        assert!(app.editor.buffers[0].dirty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn binaries_that_are_not_images_keep_the_warning() {
+        let mut broken_png = b"\x89PNG\r\n\x1a\n".to_vec();
+        broken_png.extend((0..64).map(|i| (i * 4) as u8));
+        for (name, bytes) in [("broken.png", broken_png), ("bin.dat", b"\0\x01\x02".to_vec())] {
+            let (mut app, dir) = test_app("binary-keeps-warning");
+            let p = app.workspace.root.join(name);
+            std::fs::write(&p, bytes).unwrap();
+            app.open_file(p.clone(), true);
+            handle_next(&mut app, |m| matches!(m, AppMsg::FileLoaded { .. })).await;
+            assert!(app.editor.buffers.is_empty(), "{name}");
+            let last = app.notifications.last().expect("a notification");
+            assert!(last.text.ends_with("looks binary; not opening"), "{name}: {}", last.text);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[tokio::test]
+    async fn image_cells_follow_the_colour_mode() {
+        use ratatui::style::Color;
+        let (mut app, dir) = test_app("image-colour-mode");
+        let p = app.workspace.root.join("pic.png");
+        std::fs::write(&p, crate::editor::image_tab::test_png(2, 2, [255, 0, 0, 255])).unwrap();
+        app.open_file(p.clone(), true);
+        handle_next(&mut app, |m| matches!(m, AppMsg::FileLoaded { .. })).await;
+        assert!(app.editor.buffers[0].image.is_some());
+        for truecolor in [true, false] {
+            app.theme_truecolor = truecolor;
+            let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
+            term.draw(|f| crate::ui::render(&mut app, f)).unwrap();
+            let cells: Vec<_> = term.backend().buffer().content().iter().filter(|c| c.symbol() == "\u{2580}").collect();
+            assert!(!cells.is_empty());
+            let rgb = cells.iter().any(|c| c.fg == Color::Rgb(255, 0, 0));
+            let idx = cells.iter().any(|c| c.fg == Color::Indexed(196));
+            assert_eq!((rgb, idx), (truecolor, !truecolor), "truecolor={truecolor}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Opens a 2x2 red PNG, rewrites it with `bytes` and delivers the read.
     async fn rewrite_open_png(name: &str, bytes: Vec<u8>) -> (App, std::path::PathBuf, std::path::PathBuf) {
         let (mut app, dir) = test_app(name);

@@ -4536,6 +4536,17 @@ At 80x24 and 120x40 (yman 466), private socket `/tmp/tm27.sh` = `exec /usr/bin/t
 7. Two processes on the same root and `XDG_STATE_HOME`: shelve in each; both entries are in `index.json`, after F5 in the Shelf tab of both.
 8. Kill the server; `pgrep -f jetl27` finds nothing.
 
+### Scenario: Image tab (yman 652)
+
+At 80x24 and 120x40 (yman 652), private socket `jetl652`, everything under `/tmp/jetl-652`: `XDG_CONFIG_HOME`, `XDG_STATE_HOME` and `XDG_CACHE_HOME` there, project `proj` (a `git init`, so no repository error covers the pane), config `[lsp] enabled = false`. A python3 stdlib script (`zlib`, `struct`) writes `img.png`, a 40x20 truecolour PNG whose left half is red and right half blue; also `bin.dat` (bytes `\0\1\2`) and `lfs.png` (the text `version https://git-lfs.github.com/spec/v1`, an `oid` line and a `size` line). Open a file with Alt+S, the name, Enter. Wait out the toasts (about 8 s) before reading the header.
+
+1. `img.png`: the tab shows `40 × 20 px` on its first row; `capture-pane -p -e` shows `▀` cells with fg `38;2;255;0;0` then `38;2;0;0;255`, and no dirty mark. Typing `x y` changes nothing (the tab is read-only, no `*`).
+2. `bin.dat`: warning `... bin.dat looks binary; not opening`, no tab.
+3. `lfs.png` (text named `.png`): opens as a text tab; typing `x` marks it dirty (`* lfs.png`).
+4. Overwrite `img.png` all blue, open it again: only blue cells, no red.
+5. Ctrl+Q, start again with the same directories: the `img.png` tab is back, its header and cells redraw (at 80x24 a toast can hide the header; wait it out).
+6. Kill the server; `grep -c panicked /tmp/jetl-652/err*.txt` prints 0 for both sizes.
+
 ### Scenario: Pipe Through Command (yman 470)
 
 At 80x24 and 120x40 (yman 470), private socket `jetl470`, everything under `/tmp/jetl-470`: `XDG_CONFIG_HOME`, `XDG_STATE_HOME` and `XDG_CACHE_HOME` there, project `proj` with `notes.txt` = `pear\napple\nfig\n` and `multi.txt` = `x one\nx two\n`, config `[lsp] enabled = false` and `[format] timeout_ms = 1000`. Open the prompt with F1, `Pipe Through`, Enter.
