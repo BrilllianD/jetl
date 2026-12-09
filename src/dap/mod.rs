@@ -3,6 +3,8 @@
 //! the process and the clock and feeds the machine; `fake`, tests only, is an in-process adapter speaking each
 //! start order real adapters use. `config` is the adapter table and the debug blocks that choose and launch one. `console`
 //! turns the program's `output` events into Console lines on a thread of its own; `panel` is the Debug tool window, `vars` the model of its Variables tab and `disasm` that of its Disassembly tab. `procs` lists the processes Attach to Process offers and words a refused attach. `build` reads the output of a Debug build step and the executables it names. `launch_json` reads `.vscode/launch.json` into run configurations and debug blocks.
+//! `breakpoints` builds what the adapter is sent for breakpoints and their texts, `connect` the `client-addr` and `listen`
+//! transports, `rows` the frame, disassembly and variable rows, and `prepare` the off-thread preparation of a start.
 
 pub(crate) mod breakpoints;
 pub(crate) mod build;

@@ -902,7 +902,7 @@ impl App {
 
     fn debug_launch_artifact(&mut self, mut p: Prepared, session: SessionId, artifact: &Artifact) {
         let path = artifact.path.to_string_lossy();
-        // A line break would run as a gdb command; see `check_line_breaks`.
+        // A line break would run as a gdb command; see `dap::prepare::check_line_breaks`.
         if path.contains(['\n', '\r']) {
             return self.debug_refuse(format!("Cannot debug '{}': line break in the path of its executable", p.name));
         }

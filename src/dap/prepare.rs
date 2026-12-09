@@ -153,7 +153,7 @@ pub(crate) fn gdb_cd_fails(cwd: &str, root: &Path) -> bool {
 }
 
 /// gdb runs `cd <cwd>` and `file <program>`, and `gdb.execute` runs each line of a string as a command.
-pub(crate) fn check_line_breaks(name: &str, launch: &Value) -> Result<(), String> {
+fn check_line_breaks(name: &str, launch: &Value) -> Result<(), String> {
     for (key, what) in [("cwd", "its working directory"), ("program", "its program"), ("target", "its target")] {
         if launch[key].as_str().is_some_and(|v| v.contains(['\n', '\r'])) {
             return Err(format!("Cannot debug '{name}': line break in {what}"));
