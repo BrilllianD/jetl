@@ -22,6 +22,7 @@ mod recent_projects;
 mod recovery;
 mod run;
 mod scratch;
+mod session;
 mod symbols;
 mod terminal;
 mod tui;
