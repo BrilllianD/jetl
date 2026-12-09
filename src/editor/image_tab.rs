@@ -13,6 +13,8 @@ use ratatui::layout::Rect;
 use ratatui::text::Line;
 
 use super::Editor;
+use super::diff_tab::passes_through;
+use crate::actions::EditorAction;
 use crate::config::theme::Theme;
 use crate::ui::image::{Image, cells};
 
@@ -91,6 +93,20 @@ impl Editor {
 }
 
 /// A PNG of one colour, the fixture of every image test.
+impl Editor {
+    /// An action on the active image tab: `None` when it is not one, or when
+    /// the action works as on any tab; every other action is swallowed, so
+    /// typing, Save As, Find and the LSP actions do nothing.
+    pub(super) fn image_tab_action(&mut self, a: &EditorAction) -> Option<bool> {
+        let i = self.active()?;
+        self.buffers[i].image.as_ref()?;
+        if passes_through(a) {
+            return None;
+        }
+        Some(true)
+    }
+}
+
 #[cfg(test)]
 pub(crate) fn test_png(w: u32, h: u32, px: [u8; 4]) -> Vec<u8> {
     let img = ::image::RgbaImage::from_pixel(w, h, ::image::Rgba(px));
@@ -170,5 +186,28 @@ mod tests {
         assert_eq!(t.cache.len(), CACHE_MAX);
         t.set_image(png(2, 2));
         assert!(t.cache.is_empty());
+    }
+
+    #[test]
+    fn edit_keys_do_nothing_on_an_image_tab() {
+        use crate::actions::EditorAction as A;
+        use crate::ctx::with_cx;
+        let mut ed = Editor::new(&Config::default());
+        let theme = Theme::default();
+        ed.open_text(PathBuf::from("/tmp/t.txt"), "", false, &theme);
+        ed.open_image(PathBuf::from("/tmp/a.png"), png(2, 2), &theme);
+        assert_eq!(ed.active(), Some(1));
+        let fx = with_cx(|cx| {
+            for a in [A::InsertChar('x'), A::InsertNewline, A::Save, A::SaveAs, A::Find] {
+                assert!(ed.handle_action(&a, cx));
+            }
+        });
+        assert!(fx.is_empty());
+        assert_eq!(ed.buffers[1].rope().len_chars(), 0);
+        assert!(!ed.buffers[1].dirty());
+        with_cx(|cx| {
+            ed.handle_action(&A::NextTab, cx);
+        });
+        assert_eq!(ed.active(), Some(0));
     }
 }

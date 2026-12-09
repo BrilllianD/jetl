@@ -39,6 +39,8 @@ pub(super) fn refusal(in_merge: bool, b: &Buffer) -> Option<&'static str> {
         Some(super::merge::BUSY)
     } else if b.preview.is_some() {
         Some("A Markdown preview has no source lines: set the breakpoint in the file")
+    } else if b.image.is_some() {
+        Some("An image has no source lines")
     } else if b.path.is_none() {
         Some("A breakpoint needs a file: this tab has none")
     } else {
@@ -812,5 +814,13 @@ mod tests {
         assert!(!ed.all_breakpoints().contains_key(&c));
         assert!(ed.closed_breakpoints().is_empty());
         assert!(!ed.remove_breakpoint(&PathBuf::from("/tmp/none.log"), 0));
+    }
+
+    #[test]
+    fn a_breakpoint_on_an_image_is_refused() {
+        let mut ed = Editor::new(&Config::default());
+        let png = crate::ui::image::decode(&crate::editor::image_tab::test_png(2, 2, [255, 0, 0, 255])).unwrap();
+        ed.open_image(PathBuf::from("/tmp/a.png"), png, &Theme::default());
+        assert_eq!(refusal(false, ed.active_buffer().unwrap()), Some("An image has no source lines"));
     }
 }

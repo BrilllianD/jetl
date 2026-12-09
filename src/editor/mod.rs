@@ -1098,6 +1098,9 @@ impl Editor {
         if let Some(done) = self.diff_tab_action(a, cx) {
             return done;
         }
+        if let Some(done) = self.image_tab_action(a) {
+            return done;
+        }
         if let Some(done) = self.search_tab_action(a, cx) {
             return done;
         }

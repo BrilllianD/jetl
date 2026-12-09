@@ -196,41 +196,7 @@ impl Editor {
         use EditorAction as E;
         let i = self.active()?;
         self.buffers[i].diff.as_ref()?;
-        if matches!(
-            a,
-            E::NextTab
-                | E::PrevTab
-                | E::CloseTab
-                | E::CloseAllTabs
-                | E::CloseOtherTabs
-                | E::CloseUnpinnedTabs
-                | E::TogglePinTab
-                | E::MoveTabLeft
-                | E::MoveTabRight
-                | E::NextGroup
-                | E::PrevGroup
-                | E::FocusGroupLeft
-                | E::FocusGroupRight
-                | E::FocusGroupUp
-                | E::FocusGroupDown
-                | E::Unsplit
-                | E::UnsplitAll
-                | E::SplitRight
-                | E::SplitDown
-                | E::MoveTabToOppositeGroup
-                | E::Switcher
-                | E::SwitcherBack
-                | E::SaveAll
-                | E::NavBack
-                | E::NavForward
-                | E::ShowBookmarks
-                | E::ToggleBreakpoint
-                | E::GotoNumberedBookmark(_)
-                | E::GotoLetterBookmark(_)
-                | E::RenameBookmarkGroup
-                | E::DeleteBookmarkGroup
-                | E::Merge(_)
-        ) {
+        if passes_through(a) {
             return None;
         }
         let t = self.buffers[i].diff.as_mut()?;
@@ -281,6 +247,46 @@ impl Editor {
         t.wheel(m.kind);
         Some(true)
     }
+}
+
+/// Whether an action works on a diff or image tab as on any tab: tab and group commands, navigation, bookmarks.
+pub(super) fn passes_through(a: &EditorAction) -> bool {
+    use EditorAction as E;
+    matches!(
+        a,
+        E::NextTab
+            | E::PrevTab
+            | E::CloseTab
+            | E::CloseAllTabs
+            | E::CloseOtherTabs
+            | E::CloseUnpinnedTabs
+            | E::TogglePinTab
+            | E::MoveTabLeft
+            | E::MoveTabRight
+            | E::NextGroup
+            | E::PrevGroup
+            | E::FocusGroupLeft
+            | E::FocusGroupRight
+            | E::FocusGroupUp
+            | E::FocusGroupDown
+            | E::Unsplit
+            | E::UnsplitAll
+            | E::SplitRight
+            | E::SplitDown
+            | E::MoveTabToOppositeGroup
+            | E::Switcher
+            | E::SwitcherBack
+            | E::SaveAll
+            | E::NavBack
+            | E::NavForward
+            | E::ShowBookmarks
+            | E::ToggleBreakpoint
+            | E::GotoNumberedBookmark(_)
+            | E::GotoLetterBookmark(_)
+            | E::RenameBookmarkGroup
+            | E::DeleteBookmarkGroup
+            | E::Merge(_)
+    )
 }
 
 #[cfg(test)]
