@@ -168,7 +168,17 @@ mod tests {
         let mut child = cmd.spawn().expect("spawn sh");
         let leader = child.id().expect("leader pid");
         let mut lines = tokio::io::BufReader::new(child.stdout.take().expect("piped stdout")).lines();
-        let grandchild: u32 = lines.next_line().await.expect("read").expect("a pid line").trim().parse().expect("numeric pid");
+        let line =
+            tokio::time::timeout(std::time::Duration::from_secs(10), lines.next_line()).await.expect("sh printed no pid within 10 s");
+        let grandchild: u32 = line.expect("read").expect("a pid line").trim().parse().expect("numeric pid");
+        // Running, not a zombie: the state field follows the `)` that closes the command name.
+        let alive = |pid: u32| {
+            std::fs::read_to_string(format!("/proc/{pid}/stat"))
+                .ok()
+                .and_then(|stat| stat.rsplit_once(") ").and_then(|(_, rest)| rest.chars().next()))
+                .is_some_and(|state| state != 'Z')
+        };
+        assert!(alive(grandchild) && alive(leader), "the group runs before the state is dropped");
 
         let mut run = RunState::default();
         run.job = Some(Job {
