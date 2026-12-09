@@ -7677,7 +7677,8 @@ pub(crate) mod tests {
         fake.respond(&pause, json!({}));
         let before = epoch_of(&app);
         fake.event("stopped", json!({"reason": "breakpoint", "threadId": 9}));
-        pump_until(&mut app, |x| epoch_of(x) > before && x.debug_panel.thread() == Some(9)).await;
+        pump_until(&mut app, |x| epoch_of(x) > before && x.debug.session.as_ref().is_some_and(|l| l.last_stop.is_some())).await;
+        assert_eq!(app.debug_panel.thread(), Some(9), "the stop's thread is chosen");
         let stack = fake.recv("stackTrace").await;
         assert_eq!(stack["arguments"]["threadId"], 9);
         fake.respond(&stack, json!({"stackFrames": [frame_at(0, "nine", &c, 2)]}));

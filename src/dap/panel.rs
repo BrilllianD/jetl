@@ -3,8 +3,9 @@
 //! output, at most `MAX_LINES` lines. Locations are underlined and open on a click, a double click or Enter, as in
 //! the Run window. The selection follows new output while it sits on the last line and that line is in view.
 //! Frames, while the program is paused, is a thread row (it opens the thread menu) above the selected thread's
-//! stack, as rows the App made (`FrameRow`); a choice comes back as `Effect::DebugFrame`. That thread is the one steps and Pause act on, so it stays through a resume. The tab row has a row to
-//! itself because the toolbar leaves no room for it at 80 columns. Variables, while paused, is the selected frame's
+//! stack, as rows the App made (`FrameRow`); a choice comes back as `Effect::DebugFrame`. That thread is the one steps
+//! and Pause act on, so it stays through a resume. The tab row has a row to itself because the toolbar leaves no room
+//! for it at 80 columns. Variables, while paused, is the selected frame's
 //! scopes as a tree (`vars::VarsView`) whose children are read when a node opens; the App asks (`debug_sync_vars`)
 //! and the tree goes with the selection seq: every frame choice, thread choice and stop replaces it (`bump`), and
 //! the new tree starts with one pending watch row per watched expression, above the scopes. Disassembly, while paused,
