@@ -20,10 +20,14 @@ pub mod locations;
 pub mod panel;
 pub mod pos;
 pub mod registry;
+pub mod requests;
 pub mod semantic;
+pub mod service;
 pub mod symbols;
 pub mod sync;
 pub mod transport;
+
+pub use service::Inflight;
 
 use std::collections::BTreeMap;
 
