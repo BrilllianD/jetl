@@ -302,7 +302,7 @@ pub struct App {
     /// Clipboard tools, jetl's copy register and the paste in flight.
     clipboard: clipboard::ClipboardState,
     /// Formatter runs in flight.
-    pub(crate) format: format::FormatState,
+    pub(crate) format: crate::editor::format::FormatState,
     /// The running task, the last one and the picker's tasks.
     pub(crate) run: run::RunState,
     pub(crate) debug: debug::DebugState,

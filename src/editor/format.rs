@@ -6,11 +6,13 @@
 //! and their results applied as one undoable edit that touches only the
 //! changed lines, with the caret kept on the same code. Also Pipe Through
 //! Command: the ranges to replace, and the outputs of `sh -c` applied as one
-//! undoable edit.
+//! undoable edit. `FormatState` is the run state the app keeps per buffer:
+//! the formatter and pipe runs in flight, their seq, the pipe history.
 
+use std::collections::HashMap;
 use std::ops::Range;
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::Editor;
 use super::buffer::{Buffer, BufferId, LineEnding};
@@ -18,6 +20,7 @@ use super::selection::{Selection, Selections};
 use super::undo::{Change, TxKind};
 use crate::ctx::Ctx;
 use crate::event::{Effect, Level};
+use crate::lsp::Inflight;
 use crate::util::format::{Failure, PIPE_MAX_BYTES, PIPE_MAX_RANGES};
 
 /// The buffer as it was handed to the formatter.
@@ -446,6 +449,70 @@ fn map_line(hunks: &[imara_diff::Hunk], line: usize) -> usize {
         return a0 + (line - b0).min((a1 - a0).saturating_sub(1));
     }
     (line as isize + shift).max(0) as usize
+}
+
+#[derive(Debug, Default)]
+pub struct FormatState {
+    /// Requests so far; only a buffer's newest one applies.
+    pub(crate) seq: u64,
+    /// The run in flight per buffer.
+    pub(crate) jobs: HashMap<BufferId, Job>,
+    /// The Pipe Through Command run in flight per buffer.
+    pub(crate) pipes: HashMap<BufferId, PipeJob>,
+    /// Commands run this session, newest first, without repeats, at most
+    /// [`PIPE_HISTORY`]. Not persisted; a root switch keeps it.
+    pub(crate) pipe_history: Vec<String>,
+}
+
+/// Most commands the Pipe Through Command prompt remembers.
+pub(crate) const PIPE_HISTORY: usize = 20;
+
+#[derive(Debug)]
+pub(crate) struct PipeJob {
+    pub(crate) seq: u64,
+    pub(crate) req: PipeRequest,
+    /// Aborting drops the run, which kills the command's process group.
+    pub(crate) task: tokio::task::AbortHandle,
+}
+
+#[derive(Debug)]
+pub(crate) struct Job {
+    pub(crate) seq: u64,
+    pub(crate) save: bool,
+    pub(crate) snapshot: Snapshot,
+    pub(crate) run: Run,
+}
+
+#[derive(Debug)]
+pub(crate) enum Run {
+    /// Aborting drops the run, which kills the formatter.
+    Command(tokio::task::AbortHandle),
+    /// A language server request, and when to stop waiting for it.
+    Lsp { req: Inflight, deadline: Instant },
+    /// A save waiting for language server `server` to start, and when to
+    /// give up; the request goes out on `App::format_server_started`.
+    Starting { server: String, deadline: Instant, range: Option<Range<usize>> },
+}
+
+impl FormatState {
+    /// Whether buffer `id` (any buffer: `None`) has a run in flight.
+    #[cfg_attr(not(feature = "lang-rust"), allow(dead_code))]
+    #[cfg(test)]
+    pub(crate) fn running(&self, id: Option<BufferId>) -> bool {
+        id.map_or(!self.jobs.is_empty(), |id| self.jobs.contains_key(&id))
+    }
+
+    /// Stop every run (root switch, quit).
+    pub(crate) fn abort_all(&mut self) {
+        for (_, job) in self.jobs.drain() {
+            if let Run::Command(task) = job.run {
+                task.abort();
+            }
+        }
+        for (_, job) in self.pipes.drain() {
+            job.task.abort();
+        }
+    }
 }
 
 #[cfg(test)]

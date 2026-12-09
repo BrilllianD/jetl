@@ -15,7 +15,6 @@
 //! (`Editor::pipe_done`) while the buffer is as it was. One run per buffer;
 //! `FormatState::pipes` holds it, `FormatState::pipe_history` the commands.
 
-use std::collections::HashMap;
 use std::ops::Range;
 use std::time::{Duration, Instant};
 
@@ -26,79 +25,14 @@ use super::lsp_nav::{FORMATTING, RANGE_FORMATTING};
 use super::{App, Ctx};
 use crate::dispatch::Mode;
 use crate::editor::buffer::BufferId;
-use crate::editor::format::{FormatRequest, Formatter, PipeRequest, Snapshot, fit_output, pipe_ranges};
+use crate::editor::format::{FormatRequest, Formatter, Job, PIPE_HISTORY, PipeJob, PipeRequest, Run, Snapshot, fit_output, pipe_ranges};
 use crate::event::{AppMsg, Level};
-use crate::lsp::Inflight;
 use crate::lsp::client::State;
 use crate::lsp::transport::ResponseError;
 use crate::lsp::{DocTag, PendingTag, pos};
 use crate::ui::dialog::{Dialog, DialogId};
 use crate::ui::focus::PanelId;
 use crate::util::format::Failure;
-
-#[derive(Debug, Default)]
-pub struct FormatState {
-    /// Requests so far; only a buffer's newest one applies.
-    seq: u64,
-    /// The run in flight per buffer.
-    jobs: HashMap<BufferId, Job>,
-    /// The Pipe Through Command run in flight per buffer.
-    pipes: HashMap<BufferId, PipeJob>,
-    /// Commands run this session, newest first, without repeats, at most
-    /// [`PIPE_HISTORY`]. Not persisted; a root switch keeps it.
-    pub(crate) pipe_history: Vec<String>,
-}
-
-/// Most commands the Pipe Through Command prompt remembers.
-const PIPE_HISTORY: usize = 20;
-
-#[derive(Debug)]
-struct PipeJob {
-    seq: u64,
-    req: PipeRequest,
-    /// Aborting drops the run, which kills the command's process group.
-    task: tokio::task::AbortHandle,
-}
-
-#[derive(Debug)]
-struct Job {
-    seq: u64,
-    save: bool,
-    snapshot: Snapshot,
-    run: Run,
-}
-
-#[derive(Debug)]
-enum Run {
-    /// Aborting drops the run, which kills the formatter.
-    Command(tokio::task::AbortHandle),
-    /// A language server request, and when to stop waiting for it.
-    Lsp { req: Inflight, deadline: Instant },
-    /// A save waiting for language server `server` to start, and when to
-    /// give up; the request goes out on [`App::format_server_started`].
-    Starting { server: String, deadline: Instant, range: Option<Range<usize>> },
-}
-
-impl FormatState {
-    /// Whether buffer `id` (any buffer: `None`) has a run in flight.
-    #[cfg_attr(not(feature = "lang-rust"), allow(dead_code))]
-    #[cfg(test)]
-    pub(super) fn running(&self, id: Option<BufferId>) -> bool {
-        id.map_or(!self.jobs.is_empty(), |id| self.jobs.contains_key(&id))
-    }
-
-    /// Stop every run (root switch, quit).
-    pub(crate) fn abort_all(&mut self) {
-        for (_, job) in self.jobs.drain() {
-            if let Run::Command(task) = job.run {
-                task.abort();
-            }
-        }
-        for (_, job) in self.pipes.drain() {
-            job.task.abort();
-        }
-    }
-}
 
 fn failure(summary: String) -> Failure {
     Failure { summary, stderr: String::new() }
