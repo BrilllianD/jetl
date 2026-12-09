@@ -658,6 +658,14 @@ impl App {
                     continue;
                 }
             };
+            if let Ok(image) = crate::ui::image::decode(&bytes) {
+                let i = self.editor.open_image(f.path.clone(), image, &self.theme);
+                self.editor.buffers[i].disk_mtime = read.mtime;
+                if f.pinned {
+                    self.editor.set_pinned(i, true);
+                }
+                continue;
+            }
             let Some((text, lossy)) = self.decode_file(&f.path, bytes) else { continue };
             let i = self.editor.open_text(f.path.clone(), &text, lossy, &self.theme);
             if read.mtime.is_some() {
@@ -1120,6 +1128,27 @@ mod tests {
         assert_eq!(b.digits(), vec![(5, 1)]);
         assert_eq!(fresh.editor.closed_bookmarks(), vec![(gone.clone(), 1, plain()), (gone.clone(), 4, digit(2)), (gone, 7, plain())]);
         assert_eq!(b.view.folds.hidden().first(), Some(&(1..3)), "the fold is back");
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&fresh_dir);
+    }
+
+    #[tokio::test]
+    async fn an_image_tab_survives_a_session_round_trip() {
+        let (mut app, dir) = crate::app::tests::test_app("session-image");
+        let p = app.workspace.root.join("pic.png");
+        let png = crate::editor::image_tab::test_png(2, 2, [255, 0, 0, 255]);
+        std::fs::write(&p, &png).unwrap();
+        app.editor.open_image(p.clone(), crate::ui::image::decode(&png).unwrap(), &app.theme);
+        let session = app.session();
+        assert_eq!(session.files.iter().map(|f| f.path.clone()).collect::<Vec<_>>(), vec![p.clone()]);
+
+        let (mut fresh, fresh_dir) = crate::app::tests::test_app("session-image-2");
+        fresh.workspace.root = app.workspace.root.clone();
+        let generation = fresh.workspace.generation;
+        fresh.session_loaded(generation, session, unstamped(vec![Ok(png)]));
+        let i = fresh.editor.index_of(&p).expect("the image tab is back");
+        assert!(fresh.editor.buffers[i].image.is_some());
+        assert!(fresh.editor.buffers[i].read_only);
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&fresh_dir);
     }

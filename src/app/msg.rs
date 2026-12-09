@@ -668,6 +668,23 @@ impl App {
         }
     }
 
+    /// Opens the read-only image tab for bytes that decoded as an image.
+    fn image_loaded(&mut self, path: PathBuf, mtime: Option<std::time::SystemTime>, image: crate::ui::image::Image, focus: bool) {
+        let fresh = self.editor.index_of(&path).is_none();
+        let i = self.editor.open_image(path.clone(), image, &self.theme);
+        if fresh && mtime.is_some() {
+            // The stamp of the read, not of the file now (see `file_loaded`).
+            self.editor.buffers[i].disk_mtime = mtime;
+        }
+        // A text revert cannot apply to an image.
+        self.pending_revert_failed(&path);
+        self.pending_goto.take_if(|(p, _)| *p == path);
+        self.editor.enforce_tab_limit();
+        if focus {
+            self.focus.set(PanelId::Editor);
+        }
+    }
+
     /// `target` is where the debugger wants the caret, and `None` takes `pending_goto`.
     pub(super) fn file_loaded(
         &mut self,
@@ -691,6 +708,11 @@ impl App {
             self.notify(Level::Info, format!("{} not opened: {}", path.display(), crate::editor::merge::BUSY));
             return self.pending_revert_failed(&path);
         }
+        // By content, never by extension: a corrupt image or a text file named `.png` goes on as before.
+        let bytes = match crate::ui::image::decode(&bytes) {
+            Ok(image) => return self.image_loaded(path, mtime, image, focus),
+            Err(_) => bytes,
+        };
         let Some((text, lossy)) = self.decode_file(&path, bytes) else {
             return self.pending_revert_failed(&path);
         };
@@ -1239,6 +1261,41 @@ mod tests {
         assert_eq!(app.editor.buffers.len(), 1);
         assert_eq!(app.editor.preview(), Some(app.editor.buffers[ib].id));
         assert!(app.focus.is(PanelId::Project));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_png_opens_an_image_tab() {
+        let (mut app, dir) = test_app("png-opens-image-tab");
+        let p = app.workspace.root.join("pic.png");
+        std::fs::write(&p, crate::editor::image_tab::test_png(2, 2, [255, 0, 0, 255])).unwrap();
+        let mtime = crate::editor::buffer::file_mtime(&p);
+        let before = app.notifications.len();
+        app.open_file(p.clone(), true);
+        handle_next(&mut app, |m| matches!(m, AppMsg::FileLoaded { .. })).await;
+        assert_eq!(app.editor.buffers.len(), 1);
+        let b = &app.editor.buffers[0];
+        assert!(b.image.is_some());
+        assert!(b.read_only);
+        assert_eq!(b.disk_mtime, mtime);
+        assert!(app.notifications[before..].iter().all(|n| n.level != Level::Warn && n.level != Level::Error));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_png_preview_is_the_preview_tab() {
+        let (mut app, dir, _a, _b) = preview_app("preview-png");
+        let p = app.workspace.root.join("pic.png");
+        std::fs::write(&p, crate::editor::image_tab::test_png(2, 2, [0, 0, 255, 255])).unwrap();
+        list_tree(&mut app);
+        preview(&mut app, &p).await;
+        let i = app.editor.index_of(&p).unwrap();
+        assert!(app.editor.buffers[i].image.is_some());
+        assert_eq!(app.editor.preview(), Some(app.editor.buffers[i].id));
+        app.open_file(p.clone(), true);
+        assert_eq!(app.editor.preview(), None);
+        let i = app.editor.index_of(&p).unwrap();
+        assert!(app.editor.buffers[i].image.is_some());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -30,6 +30,7 @@ impl Image {
     }
 
     /// `None` when a side is 0 or `rgba` is not `width * height * 4` bytes.
+    #[cfg(test)]
     pub fn from_rgba(width: u32, height: u32, rgba: Vec<u8>) -> Option<Image> {
         if width == 0 || height == 0 {
             return None;

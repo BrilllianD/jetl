@@ -17,7 +17,6 @@ pub mod fold;
 pub mod format;
 pub mod groups;
 pub mod gutter;
-#[allow(dead_code)] // first caller is App::file_loaded (yman 652, Task 2), which removes this allow
 pub(crate) mod image_tab;
 pub mod indent;
 pub mod inlay;

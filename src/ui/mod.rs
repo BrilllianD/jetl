@@ -6,7 +6,6 @@ pub mod file_icons;
 pub mod focus;
 pub mod hierarchy;
 pub mod hover;
-#[allow(dead_code)] // first caller is the image tab (yman 652, Slice 29), which removes this allow
 pub mod image;
 pub mod key_capture;
 pub mod layout;
@@ -131,6 +130,7 @@ pub fn render(app: &mut App, frame: &mut Frame) {
 
     let editor_focused = app.focus.is(PanelId::Editor);
     app.editor.covered = rects.overlay;
+    app.editor.image_ansi256 = !app.theme_truecolor;
     app.editor.render(frame, rects.tabs, rects.editor, editor_focused, &theme);
     // An Undocked window slides over the editor; the popups below still draw over it.
     if let Some(tw) = app.layout.overlay_window()

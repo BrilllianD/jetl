@@ -31,11 +31,13 @@ impl ImageTab {
         Self { image, cache: Vec::new() }
     }
 
+    #[allow(dead_code, reason = "read by the tests; no other caller yet (yman 652)")]
     pub(crate) fn image(&self) -> &Image {
         &self.image
     }
 
     /// Swap in a new image; the cached cells belong to the old one.
+    #[allow(dead_code, reason = "first caller is the clean reload (yman 652, Task 4), which removes this allow")]
     pub(crate) fn set_image(&mut self, image: Image) {
         self.image = image;
         self.cache.clear();
