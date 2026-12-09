@@ -4070,8 +4070,10 @@ mod tests {
         act(&mut ed, EditorAction::Undo);
         assert!(!ed.active_buffer().unwrap().dirty());
         assert_eq!(ed.preview(), None);
+        let id = mark_preview(&mut ed, "a.txt");
+        assert_eq!(ed.preview(), Some(id));
         ed.set_preview(Some(9999));
-        assert_eq!(ed.preview(), None);
+        assert_eq!(ed.preview(), None, "an unknown id replaces the mark");
         let id = mark_preview(&mut ed, "a.txt");
         assert_eq!(ed.preview(), Some(id));
         ed.set_preview(None);
