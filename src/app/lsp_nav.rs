@@ -2039,6 +2039,98 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn scip_definition_stale_answer_is_dropped() {
+        let (mut app, dir, root) = scip_app("scip-def-stale").await;
+        let feed = |app: &mut App, f: FallbackUsages| app.handle_msg(AppMsg::FallbackUsages(Box::new(f)));
+        let main = root.join("src/main.rs");
+        goto(&mut app, 2, 26);
+        act(&mut app, LspAction::GotoDefinition);
+        let f = crate::app::tests::take_fallback(&mut app).await;
+        assert!(matches!(f.purpose, UsagesFor::ScipDefinition { .. }), "{:?}", f.purpose);
+        assert!(!f.items.is_empty());
+        // (a) the caret moved.
+        goto(&mut app, 2, 27);
+        feed(&mut app, f);
+        assert_eq!(app.editor.active_path(), Some(main.as_path()));
+        assert!(app.palette.is_none());
+        // (b) a newer request.
+        goto(&mut app, 2, 26);
+        act(&mut app, LspAction::GotoDefinition);
+        act(&mut app, LspAction::GotoDefinition);
+        let first = crate::app::tests::take_fallback(&mut app).await;
+        let second = crate::app::tests::take_fallback(&mut app).await;
+        assert!(first.tag.seq < second.tag.seq);
+        feed(&mut app, first);
+        assert_eq!(app.editor.active_path(), Some(main.as_path()));
+        // The dropped answer opened no file: nothing loads while the bus is quiet.
+        let loaded = tokio::time::timeout(std::time::Duration::from_millis(300), async {
+            loop {
+                if let Some(AppMsg::FileLoaded { .. }) = app.bus_rx.recv().await {
+                    break;
+                }
+            }
+        })
+        .await;
+        assert!(loaded.is_err(), "the older answer opened a file");
+        feed(&mut app, second);
+        handle_next(&mut app, |m| matches!(m, AppMsg::FileLoaded { .. })).await;
+        assert_eq!(app.editor.active_path(), Some(root.join("src/util.rs").as_path()));
+        assert_eq!(caret(&app), (0, 15));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn stale_call_roots_answer_is_dropped() {
+        use crate::lsp::hierarchy::HierarchyTree;
+        const MAIN: &str = "mod util;\nfn helper() {}\nfn main() {\n    helper();\n}\n";
+        let (mut app, dir) = test_app("call-roots-stale");
+        let (root, g) = (app.workspace.root.clone(), app.workspace.generation);
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join("src/util.rs"), "fn f() {\n    helper();\n}\n").unwrap();
+        std::fs::write(root.join("src/main.rs"), MAIN).unwrap();
+        let files = ["src/main.rs", "src/util.rs"];
+        app.handle_msg(AppMsg::FileIndex { generation: g, seq: 1, files: files.iter().map(|s| s.to_string()).collect() });
+        run_tags_job(&mut app);
+        crate::app::tests::load(&mut app, "src/main.rs", MAIN);
+        let feed = |app: &mut App, f: FallbackUsages| app.handle_msg(AppMsg::FallbackUsages(Box::new(f)));
+        let request = |app: &mut App| app.perform(Action::Lsp(LspAction::CallHierarchy));
+        goto(&mut app, 3, 6);
+        request(&mut app);
+        let f = crate::app::tests::take_fallback(&mut app).await;
+        match &f.purpose {
+            UsagesFor::CallRoots { roots } => assert!(!roots.is_empty()),
+            other => panic!("{other:?}"),
+        }
+        assert!(app.hierarchy.is_none());
+        // (a) the caret moved.
+        goto(&mut app, 3, 7);
+        feed(&mut app, f);
+        assert!(app.hierarchy.is_none(), "the caret moved");
+        // (b) a newer tree is shown.
+        goto(&mut app, 3, 6);
+        request(&mut app);
+        let f = crate::app::tests::take_fallback(&mut app).await;
+        app.hierarchy_files();
+        feed(&mut app, f);
+        assert_eq!(app.hierarchy.as_ref().expect("File Dependencies").direction, crate::lsp::hierarchy::Direction::Imports);
+        // (c) a fresh request.
+        request(&mut app);
+        let f = crate::app::tests::take_fallback(&mut app).await;
+        feed(&mut app, f);
+        let t = app.hierarchy.as_ref().expect("call tree");
+        assert_eq!(t.direction, crate::lsp::hierarchy::Direction::Callers);
+        assert!(!t.nodes.is_empty());
+        // (d) a tree with the request's own id is not newer than it.
+        request(&mut app);
+        let f = crate::app::tests::take_fallback(&mut app).await;
+        let item = app.hierarchy.as_ref().unwrap().nodes[0].item.clone();
+        app.hierarchy = Some(HierarchyTree::new(f.tag.seq, String::new(), crate::lsp::hierarchy::Direction::Imports, vec![item]));
+        feed(&mut app, f);
+        assert_eq!(app.hierarchy.as_ref().unwrap().direction, crate::lsp::hierarchy::Direction::Callers);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
     async fn stale_files_fall_back_to_the_tags_index() {
         let (mut app, dir, root) = scip_app("scip-stale").await;
         let util = root.join("src/util.rs");

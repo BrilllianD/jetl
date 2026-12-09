@@ -100,9 +100,9 @@ and the merge on the loop, not the walk that runs off it.
 | Symbol invalidation | 20 010 rels, 20 000-file index | 554.79 | 10.10 | `cargo test --release --lib symbols_invalidate_batch_timing -- --ignored --nocapture` |
 | git-op clean-tab reload, `clean_reload_requests` + `apply_clean_reloads` (before: the old sync read + apply; after: request + apply on the main thread, the read is off the loop) | 50 clean 10k-line tabs, all rewritten | 156.78 | 145.04 | `cargo test --release --lib reload_clean_50_tabs_timing -- --ignored --nocapture` |
 | git-op clean-tab reload (same) | 50 clean 10k-line tabs, none rewritten | 0.05 | 0.00 | `cargo test --release --lib reload_clean_50_tabs_timing -- --ignored --nocapture` |
-| SCIP Go to Definition (scip_definition) | 2 000 occurrences, 500 files x 2 000 lines | 71.73 | 33.63 | `cargo test --release --lib scip_definition_timing -- --ignored --nocapture` |
+| SCIP Go to Definition (scip_definition, main thread; the rows are built off the loop) | 2 000 occurrences, 500 files x 2 000 lines | 33.63 | 0.02 | `cargo test --release --lib scip_definition_timing -- --ignored --nocapture` |
 | SCIP Find Usages (scip_usages, main thread; the rows are built off the loop) | 2 000 occurrences, 500 files x 2 000 lines | 39.25 | 0.03 | `cargo test --release --lib scip_usages_timing -- --ignored --nocapture` |
-| Call hierarchy def lines (def_lines, callers job) | 2 000 occurrences, 500 files x 2 000 lines | 71.84 | 31.20 | `cargo test --release --lib scip_callers_timing -- --ignored --nocapture` |
+| Call hierarchy def lines (def_lines, callers job; since yman 584 `def_lines` runs only in jobs: callers, callees, roots) | 2 000 occurrences, 500 files x 2 000 lines | 71.84 | 31.20 | `cargo test --release --lib scip_callers_timing -- --ignored --nocapture` |
 | Convert Line Endings (`Buffer::convert_line_endings`) | 10k-line .rs file, 40 000 semantic tokens, LF to CRLF | apply 408.78 / undo 339.80 | apply 16.47 / undo 14.18 | `cargo test --release --lib line_endings_10k_timing -- --ignored --nocapture` |
 | Replace All (`Editor::replace_all`) | 10k-line .rs file, 40 000 semantic tokens, "arg" to "argument", 10 000 matches | apply 1121.84 / undo 1140.61 | apply 17.56 / undo 15.67 | `cargo test --release --lib replace_all_10k_timing -- --ignored --nocapture` |
 
