@@ -413,3 +413,65 @@ impl App {
         self.apply_effects(fx);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::overlay::tests::{close_all, open_pair};
+    use crate::app::tests::test_app;
+    use crossterm::event::KeyModifiers;
+
+    /// The guards `handle_mouse_inner` had before the port; `open` is indexed
+    /// like `Overlay::ALL`: dialog, settings, run configs, menu bar, menu,
+    /// palette, switcher.
+    fn old_chain(open: [bool; 7]) -> Option<Overlay> {
+        let [d, se, rc, mb, m, p, sw] = open;
+        if p && !d && !m && !mb {
+            Some(Overlay::Palette)
+        } else if sw && !d && !m && !mb {
+            Some(Overlay::Switcher)
+        } else if d {
+            Some(Overlay::Dialog)
+        } else if se {
+            Some(Overlay::Settings)
+        } else if rc {
+            Some(Overlay::RunConfigs)
+        } else if mb {
+            Some(Overlay::MenuBar)
+        } else if m {
+            Some(Overlay::Menu)
+        } else {
+            None
+        }
+    }
+
+    #[test]
+    fn mouse_target_matches_the_old_chain() {
+        let pos = |o: Overlay| Overlay::ALL.iter().position(|&x| x == o).unwrap();
+        for mask in 0u8..128 {
+            let open: [bool; 7] = std::array::from_fn(|i| mask >> i & 1 == 1);
+            assert_eq!(mouse_target(|o| open[pos(o)]), old_chain(open), "mask {mask:07b}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_click_reaches_the_palette_over_settings() {
+        let (mut app, dir) = test_app("mouse-palette-settings");
+        open_pair(&mut app, Overlay::Palette, Overlay::Settings);
+        app.handle_mouse(MouseEvent { kind: MouseEventKind::Down(MouseButton::Left), column: 1, row: 1, modifiers: KeyModifiers::NONE });
+        assert!(!app.overlay_is_open(Overlay::Palette));
+        assert!(app.overlay_is_open(Overlay::Settings));
+        close_all(&mut app);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_click_stops_at_the_dialog() {
+        let (mut app, dir) = test_app("mouse-dialog-stops");
+        app.dialog = Some(crate::ui::dialog::Dialog::info("t", "x"));
+        app.drag = Some(Drag::Panel(PanelId::Editor, Rect::default()));
+        app.handle_mouse(MouseEvent { kind: MouseEventKind::Down(MouseButton::Left), column: 1, row: 1, modifiers: KeyModifiers::NONE });
+        assert!(matches!(app.drag, Some(Drag::Panel(..))), "the click went on past the dialog");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

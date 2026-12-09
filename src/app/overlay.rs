@@ -191,6 +191,39 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn bare_modifiers_reach_only_palette_and_switcher() {
+        use crate::ui::dialog::{Dialog, DialogId, PathHint};
+        use crossterm::event::ModifierKeyCode;
+        let (mut app, dir) = test_app("overlay-modifier");
+        let ev = || KeyEvent::new_with_kind(KeyCode::Modifier(ModifierKeyCode::LeftControl), KeyModifiers::CONTROL, KeyEventKind::Press);
+        for o in [Overlay::Dialog, Overlay::Settings, Overlay::RunConfigs, Overlay::MenuBar, Overlay::Menu] {
+            open(&mut app, o);
+            app.handle_key(ev());
+            assert!(app.overlay_is_open(o), "{o:?} closed on a bare modifier");
+            close_all(&mut app);
+        }
+        // A dialog clears its path hint on any key it sees; it must not see this one.
+        let mut d = Dialog::input(DialogId::QuitDirty, "t", "m", "", "OK").with_path_completion(dir.clone());
+        d.paths.as_mut().unwrap().hint = Some(PathHint::Note("n".into()));
+        app.dialog = Some(d);
+        app.handle_key(ev());
+        assert!(app.dialog.as_ref().unwrap().paths.as_ref().unwrap().hint.is_some(), "the dialog saw a bare modifier");
+        close_all(&mut app);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn the_tool_strip_set_leaves_out_the_switcher() {
+        let (mut app, dir) = test_app("overlay-strip");
+        for o in Overlay::ALL {
+            open(&mut app, o);
+            assert_eq!(crate::ui::tool_strip::overlay_open(&app), o != Overlay::Switcher, "{o:?}");
+            close_all(&mut app);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
     async fn paste_keeps_its_own_order() {
         let (mut app, dir) = test_app("overlay-paste");
         // K2: the switcher swallows a paste before the palette is asked.
