@@ -43,15 +43,19 @@ formatter timeout test) uses a short timeout and checks the kill. A pid file
 that a killed script may not have written
 yet is optional: read it as an `Option`. One shared short timeout never also
 judges a candidate that must succeed. Check a change to a timing-sensitive test
-under load, one busy `yes` per core, and keep the pids in a temp dir to kill
-exactly those after:
+under load, one busy `yes` per core. Run it in a subshell, so the burners die
+when it ends or is interrupted even from an interactive shell; the logs stay in
+the printed directory for the failing runs it lists:
 
-    d=$(mktemp -d); : > "$d/yes.pids"
-    trap 'kill $(cat "$d/yes.pids") 2>/dev/null; rm -rf "$d"' INT TERM EXIT
-    for i in $(seq $(nproc)); do yes >/dev/null & echo $! >> "$d/yes.pids"; done
-    uptime
-    for i in $(seq 50); do cargo test --lib -q > "$d/run-$i.log" 2>&1 || echo $i; done
-    uptime
+    (
+      d=$(mktemp -d); echo "logs: $d"; pids=
+      trap 'kill $pids 2>/dev/null' EXIT
+      trap 'exit 130' INT TERM
+      for i in $(seq $(nproc)); do yes >/dev/null & pids="$pids $!"; done
+      uptime
+      for i in $(seq 50); do cargo test --lib -q > "$d/run-$i.log" 2>&1 || echo "failed: $i"; done
+      uptime
+    )
 
 Slice 6 ran it as 50 runs on 32 cores, load average 18 to 81, 50 of 50 green.
 
