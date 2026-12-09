@@ -28,6 +28,7 @@ use crate::ui::palette::Palette;
 use crate::ui::status_bar::StatusHit;
 use crate::workspace::Workspace;
 use crate::worktree::WorktreePanel;
+use overlay::Overlay;
 
 /// Build a `Ctx` from disjoint fields so panels can be borrowed mutably at
 /// the same time.
@@ -71,6 +72,7 @@ mod markdown;
 mod merge;
 mod mouse;
 mod msg;
+pub(crate) mod overlay;
 mod palette;
 mod recovery;
 mod run;
@@ -967,17 +969,16 @@ impl App {
     }
 
     /// An overlay is open over the editor: completion, hover, signature
-    /// help and snippets stand down while it is. A new overlay over the
-    /// editor adds itself here, or in `caret_overlay_open` when it draws
-    /// its own caret or hides the editor's.
+    /// help and snippets stand down while it is. The same set as
+    /// `overlay_open`, kept for its callers.
     pub(crate) fn editor_overlay_open(&self) -> bool {
-        self.menu.is_some() || self.menu_bar.is_some() || self.caret_overlay_open()
+        self.overlay_open()
     }
 
     /// The overlays that take the terminal caret from the editor. A menu
     /// or the menu bar does not: the editor still places its caret under it.
     fn caret_overlay_open(&self) -> bool {
-        self.palette.is_some() || self.switcher.is_some() || self.dialog.is_some() || self.settings.is_some() || self.run_configs.is_some()
+        Overlay::ALL.into_iter().any(|o| o.takes_caret() && self.overlay_is_open(o))
     }
 
     /// The caret shape the terminal should show after the last draw: a
