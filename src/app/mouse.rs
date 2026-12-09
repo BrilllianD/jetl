@@ -174,7 +174,7 @@ impl App {
                 return;
             }
             Some(Overlay::Menu) => {
-                match self.menu.as_mut().and_then(|m| m.handle_mouse(&mouse)) {
+                match self.menu.as_mut().and_then(|menu| menu.handle_mouse(&mouse)) {
                     Some(crate::ui::menu::MenuResult::Run(a)) => {
                         self.menu = None;
                         self.perform(a);
