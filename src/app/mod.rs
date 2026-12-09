@@ -6615,6 +6615,13 @@ mod strip_tests {
         assert!(of(&app, Problems).is_empty());
         app.on_shown();
         assert!(app.drawn.is_empty());
+        // An Undocked window slides over the editor and is recorded at the overlay rect.
+        app.layout.set_view_mode(Problems, crate::ui::layout::ViewMode::Undocked);
+        app.toggle_tool_window(Problems);
+        draw(&mut app);
+        let overlay = app.layout.rects.overlay;
+        assert!(!overlay.is_empty(), "the Undocked window is shown");
+        assert_eq!(of(&app, Problems), vec![overlay]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
