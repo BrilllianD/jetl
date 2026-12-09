@@ -34,8 +34,18 @@ impl Image {
         if width == 0 || height == 0 {
             return None;
         }
+        let expected = usize::try_from(u64::from(width) * u64::from(height) * 4).ok()?;
+        if rgba.len() != expected {
+            return None;
+        }
         ::image::RgbaImage::from_raw(width, height, rgba).map(|rgba| Image { rgba })
     }
+}
+
+/// Whether the 8-bit RGBA copy of a `w` x `h` picture stays under the allocation cap.
+/// The decoder limit covers only the decoder's own buffer, not `into_rgba8()`.
+fn rgba_fits(w: u32, h: u32) -> bool {
+    u64::from(w) * u64::from(h) * 4 <= MAX_ALLOC
 }
 
 /// Decode a PNG, JPEG or GIF (first frame) by its magic bytes.
@@ -46,7 +56,11 @@ pub fn decode(bytes: &[u8]) -> Result<Image, String> {
     limits.max_image_height = Some(MAX_SIDE);
     limits.max_alloc = Some(MAX_ALLOC);
     reader.limits(limits);
-    let rgba = reader.decode().map_err(|e| e.to_string())?.into_rgba8();
+    let dynamic = reader.decode().map_err(|e| e.to_string())?;
+    if !rgba_fits(dynamic.width(), dynamic.height()) {
+        return Err(format!("image {}x{} is too large", dynamic.width(), dynamic.height()));
+    }
+    let rgba = dynamic.into_rgba8();
     Ok(Image { rgba })
 }
 
@@ -126,6 +140,7 @@ mod tests {
         let i = Image::from_rgba(2, 2, vec![0; 16]).unwrap();
         assert_eq!((i.width(), i.height()), (2, 2));
         assert!(Image::from_rgba(2, 2, vec![0; 15]).is_none());
+        assert!(Image::from_rgba(2, 2, vec![0; 17]).is_none());
         assert!(Image::from_rgba(0, 1, vec![]).is_none());
     }
 
@@ -162,19 +177,36 @@ mod tests {
     }
 
     #[test]
-    fn small_image_keeps_its_size() {
-        let i = Image::from_rgba(3, 5, vec![255; 3 * 5 * 4]).unwrap();
-        let lines = cells(&i, 10, 10, false);
-        assert_eq!(lines.len(), 3);
-        assert!(lines.iter().all(|l| l.spans.len() == 3));
+    fn rgba_fits_boundary() {
+        assert!(rgba_fits(8192, 8192));
+        assert!(!rgba_fits(8192, 8193));
+        assert!(rgba_fits(16384, 4096));
+        assert!(!rgba_fits(16384, 16384));
+    }
+
+    #[test]
+    fn decode_refuses_rgba_over_cap() {
+        // Grey 12000x12000 is 144 MB (fits the decoder cap); its RGBA copy is 576 MB.
+        let src = ::image::GrayImage::new(12000, 12000);
+        let mut buf = Vec::new();
+        src.write_to(&mut Cursor::new(&mut buf), ImageFormat::Png).unwrap();
+        assert!(decode(&buf).is_err());
     }
 
     fn img(w: u32, h: u32, px: &[[u8; 4]]) -> Image {
         Image::from_rgba(w, h, px.concat()).unwrap()
     }
 
-    fn solid(w: u32, h: u32) -> Image {
-        img(w, h, &vec![[9, 99, 199, 255]; (w * h) as usize])
+    fn solid(w: u32, h: u32, px: [u8; 4]) -> Image {
+        img(w, h, &vec![px; (w * h) as usize])
+    }
+
+    #[test]
+    fn small_image_keeps_its_size() {
+        let i = Image::from_rgba(3, 5, vec![255; 3 * 5 * 4]).unwrap();
+        let lines = cells(&i, 10, 10, false);
+        assert_eq!(lines.len(), 3);
+        assert!(lines.iter().all(|l| l.spans.len() == 3));
     }
 
     fn cell<'a>(line: &'a Line<'static>, i: usize) -> (&'a str, Option<Color>, Option<Color>) {
@@ -221,27 +253,23 @@ mod tests {
 
     #[test]
     fn odd_height_last_row() {
-        let lines = cells(&solid_red(1, 3), 10, 10, false);
+        let lines = cells(&solid(1, 3, [255, 0, 0, 255]), 10, 10, false);
         assert_eq!(lines.len(), 2);
         assert_eq!(cell(&lines[1], 0), ("▀", Some(Color::Rgb(255, 0, 0)), None));
     }
 
-    fn solid_red(w: u32, h: u32) -> Image {
-        img(w, h, &vec![[255, 0, 0, 255]; (w * h) as usize])
-    }
-
     #[test]
     fn fit_numbers() {
-        let lines = cells(&solid(4, 8), 10, 2, false);
+        let lines = cells(&solid(4, 8, [9, 99, 199, 255]), 10, 2, false);
         assert_eq!(lines.len(), 2);
         assert!(lines.iter().all(|l| l.spans.len() == 2));
-        let lines = cells(&solid(8, 2), 4, 10, false);
+        let lines = cells(&solid(8, 2, [9, 99, 199, 255]), 4, 10, false);
         assert_eq!(lines.len(), 1);
         assert_eq!(lines[0].spans.len(), 4);
         assert!(lines[0].spans.iter().all(|s| s.style.bg.is_none()));
-        assert!(cells(&solid(4, 4), 0, 5, false).is_empty());
-        assert!(cells(&solid(4, 4), 5, 0, false).is_empty());
-        let lines = cells(&solid(1000, 1), 3, 3, false);
+        assert!(cells(&solid(4, 4, [9, 99, 199, 255]), 0, 5, false).is_empty());
+        assert!(cells(&solid(4, 4, [9, 99, 199, 255]), 5, 0, false).is_empty());
+        let lines = cells(&solid(1000, 1, [9, 99, 199, 255]), 3, 3, false);
         assert_eq!(lines.len(), 1);
         assert_eq!(lines[0].spans.len(), 3);
     }
