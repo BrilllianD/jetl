@@ -72,6 +72,9 @@ impl App {
         let line = b.rope().char_to_line(head);
         let roots = graph::roots(&mut self.symbols, &word, &rel, line);
         if roots.is_empty() {
+            // This request is the newest: an older roots job must not open a tree after it.
+            self.lsp.last_seq += 1;
+            self.lsp.nav_seq = self.lsp.last_seq;
             self.lsp_hint(if self.symbols.indexing() {
                 "No call hierarchy found yet; the project is still being indexed"
             } else {

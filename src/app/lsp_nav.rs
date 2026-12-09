@@ -2038,6 +2038,30 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The next two `FallbackUsages` answers, older request first: the two jobs may finish in either order.
+    async fn take_two_fallbacks(app: &mut App) -> (FallbackUsages, FallbackUsages) {
+        let a = crate::app::tests::take_fallback(app).await;
+        let b = crate::app::tests::take_fallback(app).await;
+        if a.tag.seq < b.tag.seq { (a, b) } else { (b, a) }
+    }
+
+    /// Nothing loads a file while the bus is quiet for 300 ms: a dropped answer opened none. Local History diff
+    /// answers are handled as `handle_next` does; other messages are skipped.
+    async fn assert_no_file_load(app: &mut App, what: &str) {
+        let loaded = tokio::time::timeout(std::time::Duration::from_millis(300), async {
+            loop {
+                match app.bus_rx.recv().await {
+                    Some(AppMsg::FileLoaded { .. }) => break,
+                    Some(m @ AppMsg::LocalHistory(crate::history::HistoryMsg::Diff { .. })) => app.handle_msg(m),
+                    Some(_) => {}
+                    None => panic!("bus closed"),
+                }
+            }
+        })
+        .await;
+        assert!(loaded.is_err(), "{what} opened a file");
+    }
+
     #[tokio::test]
     async fn scip_definition_stale_answer_is_dropped() {
         let (mut app, dir, root) = scip_app("scip-def-stale").await;
@@ -2053,25 +2077,15 @@ mod tests {
         feed(&mut app, f);
         assert_eq!(app.editor.active_path(), Some(main.as_path()));
         assert!(app.palette.is_none());
+        assert_no_file_load(&mut app, "the answer of the moved caret").await;
         // (b) a newer request.
         goto(&mut app, 2, 26);
         act(&mut app, LspAction::GotoDefinition);
         act(&mut app, LspAction::GotoDefinition);
-        let first = crate::app::tests::take_fallback(&mut app).await;
-        let second = crate::app::tests::take_fallback(&mut app).await;
-        assert!(first.tag.seq < second.tag.seq);
+        let (first, second) = take_two_fallbacks(&mut app).await;
         feed(&mut app, first);
         assert_eq!(app.editor.active_path(), Some(main.as_path()));
-        // The dropped answer opened no file: nothing loads while the bus is quiet.
-        let loaded = tokio::time::timeout(std::time::Duration::from_millis(300), async {
-            loop {
-                if let Some(AppMsg::FileLoaded { .. }) = app.bus_rx.recv().await {
-                    break;
-                }
-            }
-        })
-        .await;
-        assert!(loaded.is_err(), "the older answer opened a file");
+        assert_no_file_load(&mut app, "the older answer").await;
         feed(&mut app, second);
         handle_next(&mut app, |m| matches!(m, AppMsg::FileLoaded { .. })).await;
         assert_eq!(app.editor.active_path(), Some(root.join("src/util.rs").as_path()));
@@ -2106,6 +2120,25 @@ mod tests {
         goto(&mut app, 3, 7);
         feed(&mut app, f);
         assert!(app.hierarchy.is_none(), "the caret moved");
+        // (a2) a newer request is pending and no tree is shown: the older answer is dropped, the newer one opens.
+        goto(&mut app, 3, 6);
+        request(&mut app);
+        request(&mut app);
+        let (older, newer) = take_two_fallbacks(&mut app).await;
+        feed(&mut app, older);
+        assert!(app.hierarchy.is_none(), "an older request answered");
+        feed(&mut app, newer);
+        assert!(app.hierarchy.is_some());
+        app.hierarchy = None;
+        // (a3) a request that finds no roots makes an older roots job stale.
+        request(&mut app);
+        let pending = crate::app::tests::take_fallback(&mut app).await;
+        goto(&mut app, 0, 1);
+        request(&mut app);
+        assert!(toasts(&app).iter().any(|t| t == "No call hierarchy here"), "{:?}", toasts(&app));
+        goto(&mut app, 3, 6);
+        feed(&mut app, pending);
+        assert!(app.hierarchy.is_none(), "a newer request found no roots");
         // (b) a newer tree is shown.
         goto(&mut app, 3, 6);
         request(&mut app);
