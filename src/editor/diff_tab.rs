@@ -486,4 +486,20 @@ mod tests {
         assert!(!row.contains("5e6f7a8b"), "{row}");
         assert_eq!(header(&r("src/a.rs")), "src/a.rs  1a2b3c4d..5e6f7a8b");
     }
+
+    #[test]
+    fn the_editor_never_imports_the_git_panel() {
+        let needle = ["git", "panel"].join("::");
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/editor");
+        let mut files = 0;
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_some_and(|e| e == "rs") {
+                let text = std::fs::read_to_string(&path).unwrap();
+                assert!(!text.contains(&needle), "{} mentions {needle}", path.display());
+                files += 1;
+            }
+        }
+        assert!(files > 30, "read only {files} files from {}", dir.display());
+    }
 }
