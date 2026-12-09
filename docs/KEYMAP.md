@@ -770,6 +770,7 @@ Reachable from Find Action (F1) or by binding them in `keymap.toml`.
 | `git.stash_include_untracked` | Git: include untracked files in the next stash (toggle) |
 | `git.delete_shelf_entry` | Git: delete the selected shelf entry |
 | `git.focus_message` | Git: focus commit message |
+| `git.init` | Git: initialize a repository in the project root (git init) |
 | `merge.accept_all_left` | Merge: take yours for the whole file |
 | `merge.accept_all_right` | Merge: take theirs for the whole file |
 | `run.edit_configs` | Run: edit run configurations |

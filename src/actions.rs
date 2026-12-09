@@ -493,6 +493,8 @@ pub enum GitAction {
     FocusMessage,
     NextSection,
     Escape,
+    /// git init in the project root; offered only when the root is in no repository.
+    Init,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -1234,6 +1236,7 @@ pub static REGISTRY: LazyLock<Vec<ActionInfo>> = LazyLock::new(|| {
         "git.focus_message" => "Git: focus commit message", Git(GitAction::FocusMessage);
         "git.next_section" => "Git: next pane", Git(GitAction::NextSection);
         "git.escape" => "Git: back (close diff, leave message, return to editor)", Git(GitAction::Escape);
+        "git.init" => "Git: initialize a repository in the project root (git init)", Git(GitAction::Init);
 
         "merge.next_conflict" => "Merge: next unresolved change", Editor(E::Merge(MergeAction::NextConflict));
         "merge.prev_conflict" => "Merge: previous unresolved change", Editor(E::Merge(MergeAction::PrevConflict));

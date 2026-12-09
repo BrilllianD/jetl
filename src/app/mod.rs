@@ -1341,6 +1341,11 @@ impl App {
                 return;
             }
             Action::Tree(a) => self.project.handle_action(a, &mut cx),
+            Action::Git(crate::actions::GitAction::Init) => {
+                drop(cx);
+                self.git_init();
+                return;
+            }
             Action::Git(crate::actions::GitAction::FileHistory) => {
                 drop(cx);
                 self.file_history();

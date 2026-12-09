@@ -369,6 +369,7 @@ impl App {
                 GitOp::Push | GitOp::PushUpstream(_) => self.notify(Level::Info, "Pushed"),
                 GitOp::Pull => self.notify(Level::Info, "Pulled"),
                 GitOp::Fetch => self.notify(Level::Info, "Fetched"),
+                GitOp::Init => self.notify(Level::Info, "Initialized a Git repository"),
                 GitOp::Switch(b) => self.notify(Level::Info, format!("Switched to {b}")),
                 GitOp::NewBranch(b) => self.notify(Level::Info, format!("Created and switched to {b}")),
                 GitOp::Checkout(sha) => self.notify(Level::Info, format!("Checked out {} (detached HEAD)", short(sha))),
@@ -919,6 +920,7 @@ mod tests {
         let progress = |kind, action| GitOp::Progress { kind, action };
         let table = [
             (GitOp::Fetch, "", "Fetched"),
+            (GitOp::Init, "Initialized empty Git repository in /x/.git/", "Initialized a Git repository"),
             (GitOp::Pull, "", "Pulled"),
             (GitOp::Push, "", "Pushed"),
             (GitOp::Switch("dev".into()), "", "Switched to dev"),

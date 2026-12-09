@@ -7,9 +7,10 @@ use crate::git::model::{InProgressKind, ProgressAction, ResetMode};
 use crate::git::{GitOp, GitRequest};
 use crate::ui::dialog::{Dialog, DialogId, DialogKind, DialogResult};
 
-/// Whether a Git action needs a repository; Escape only moves focus.
+/// Whether a Git action needs a repository; Escape only moves focus; Init is for exactly
+/// that state.
 pub(super) fn needs_repo(g: &GitAction) -> bool {
-    !matches!(g, GitAction::Escape)
+    !matches!(g, GitAction::Escape | GitAction::Init)
 }
 
 /// What Stage and Continue shows: `git add <rels> && git <continue args>`,
@@ -97,11 +98,25 @@ impl App {
         matches!(action, Action::Git(g) if needs_repo(g)) && self.git.has_repo() == Some(false)
     }
 
+    /// Git > Initialize Git Repository: `git init` in the root, only when it is in no repository.
+    pub(super) fn git_init(&mut self) {
+        match self.git.has_repo() {
+            Some(false) => {
+                self.git.run_cli_steps_as(GitOp::Init, vec![vec!["init".to_string()]], "git init".to_string());
+            }
+            Some(true) => self.notify(Level::Info, "Already a git repository"),
+            None => self.notify(Level::Info, "Git status is still loading"),
+        }
+    }
+
     /// Whether `action` makes sense now: Git actions need a repository, the operation actions
     /// need one in progress.
     pub(super) fn git_action_available(&self, action: &Action) -> bool {
         if self.git_repo_missing(action) {
             return false;
+        }
+        if let Action::Git(GitAction::Init) = action {
+            return self.git.has_repo() == Some(false);
         }
         let wanted = match action {
             Action::Git(GitAction::ContinueOperation) => ProgressAction::Continue,
@@ -1310,6 +1325,27 @@ mod tests {
         assert!(!ok, "{output}");
         assert!(last_note(&app).starts_with("fatal:"), "{}", last_note(&app));
         assert_eq!(git(&root, &["rev-parse", "HEAD"]), head);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn git_init_is_offered_only_without_a_repository() {
+        let (mut app, dir) = test_app("git-init-offer");
+        assert_eq!(app.git.has_repo(), None);
+        assert!(!has(&app, "git.init"));
+        app.perform(Action::Git(GitAction::Init));
+        let n = app.notifications.last().unwrap();
+        assert_eq!((n.level, n.text.as_str()), (Level::Info, "Git status is still loading"));
+        feed_status(&mut app, 1);
+        assert!(has(&app, "git.init"));
+        assert!(!has(&app, "git.push"));
+        init_repo(&app, &[("a.txt", "a\n")]);
+        feed_status(&mut app, 2);
+        assert!(!has(&app, "git.init"));
+        assert!(has(&app, "git.push"));
+        app.perform(Action::Git(GitAction::Init));
+        let n = app.notifications.last().unwrap();
+        assert_eq!((n.level, n.text.as_str()), (Level::Info, "Already a git repository"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

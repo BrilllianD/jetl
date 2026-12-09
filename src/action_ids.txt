@@ -336,6 +336,7 @@ git.open_file
 git.focus_message
 git.next_section
 git.escape
+git.init
 merge.next_conflict
 merge.prev_conflict
 merge.accept_left

@@ -475,7 +475,7 @@ impl GitPanel {
                     items,
                 )));
             }
-            G::FileHistory | G::ResolveConflicts => {}
+            G::FileHistory | G::ResolveConflicts | G::Init => {}
             G::ContinueOperation => cx.effects.push(Effect::Git(GitRequest::Progress(ProgressAction::Continue))),
             G::SkipOperation => cx.effects.push(Effect::Git(GitRequest::Progress(ProgressAction::Skip))),
             G::AbortOperation => cx.effects.push(Effect::Git(GitRequest::Progress(ProgressAction::Abort))),

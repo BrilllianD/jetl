@@ -32,6 +32,8 @@ pub use repo::BlobWhich;
 /// [`GitMsg::OpDone`] and trigger a refresh.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GitOp {
+    /// git init in the project root.
+    Init,
     Stage,
     Unstage,
     /// Throw away working tree (and staged) changes of some paths.
