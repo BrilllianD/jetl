@@ -609,6 +609,7 @@ mod tests {
         let got = find_tests(vec![hang], &rust_test("a::b", true, true), &dir, &[], &pid, Duration::from_millis(200), |_| {}).await;
         let elapsed = started.elapsed();
         assert!(got.is_empty(), "{got:?}");
+        assert!(elapsed >= Duration::from_millis(200), "the timeout fired; a list that failed at once is not a hang: {elapsed:?}");
         assert!(elapsed < Duration::from_secs(20), "the hung list was killed, not left to exit after its 30 s sleep: {elapsed:?}");
         let sleeper = std::fs::read_to_string(&pid_file).ok().and_then(|s| s.trim().parse::<u32>().ok());
         #[cfg(target_os = "linux")]

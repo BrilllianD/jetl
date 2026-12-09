@@ -36,16 +36,22 @@ killed child process (Run tasks, the shell, formatters) wait with
 and counts a zombie or a process being reaped (`X`) as gone; never sleep a
 fixed time instead.
 
-A test wait ends on an event. A timeout that a test passes in is a bound a
+A test wait ends on an event. A deadline on a wait for success is a bound a
 passing run never reaches (`BUS_WAIT`, 30 s, in `handle_next`), not the time
-the test expects to take. A pid file that a killed script may not have written
+the test expects to take; a test of the timeout itself (the DAP hang test, the
+formatter timeout test) uses a short timeout and checks the kill. A pid file
+that a killed script may not have written
 yet is optional: read it as an `Option`. One shared short timeout never also
 judges a candidate that must succeed. Check a change to a timing-sensitive test
-under load, one busy `yes` per core, and keep the pids to kill them after:
+under load, one busy `yes` per core, and keep the pids in a temp dir to kill
+exactly those after:
 
-    for i in $(seq $(nproc)); do yes >/dev/null & echo $! >> yes.pids; done
-    for i in $(seq 50); do cargo test --lib -q > run-$i.log 2>&1 || echo $i; done
-    kill $(cat yes.pids)
+    d=$(mktemp -d); : > "$d/yes.pids"
+    trap 'kill $(cat "$d/yes.pids") 2>/dev/null; rm -rf "$d"' INT TERM EXIT
+    for i in $(seq $(nproc)); do yes >/dev/null & echo $! >> "$d/yes.pids"; done
+    uptime
+    for i in $(seq 50); do cargo test --lib -q > "$d/run-$i.log" 2>&1 || echo $i; done
+    uptime
 
 Slice 6 ran it as 50 runs on 32 cores, load average 18 to 81, 50 of 50 green.
 
