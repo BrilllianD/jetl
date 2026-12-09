@@ -17,6 +17,8 @@ pub mod fold;
 pub mod format;
 pub mod groups;
 pub mod gutter;
+#[allow(dead_code)] // first caller is App::file_loaded (yman 652, Task 2), which removes this allow
+pub(crate) mod image_tab;
 pub mod indent;
 pub mod inlay;
 mod io;
@@ -240,6 +242,8 @@ pub struct Editor {
     /// The rect another window draws over the editor this frame (an Undocked
     /// tool window), set by `ui::render`; the terminal cursor stays out of it.
     pub(crate) covered: Rect,
+    /// Whether image cells use the 256-colour palette (no truecolour), set by `ui::render`.
+    pub image_ansi256: bool,
     /// The layout options a new diff tab starts with (the Git window's, set by `App` before opening one).
     pub(crate) diff_opts: crate::ui::diff::DiffOpts,
     /// `ui.file_icons`, set by `App::sync_file_icons` (not by `apply_config`).
@@ -334,6 +338,7 @@ impl Editor {
             snippet: None,
             center: Rect::default(),
             covered: Rect::default(),
+            image_ansi256: false,
             diff_opts: crate::ui::diff::DiffOpts { unified: None, collapse: true },
         };
         ed.apply_config(config);
@@ -2113,6 +2118,14 @@ impl Editor {
             group.text_area = area;
             if let Some(t) = self.buffers[i].diff.as_deref_mut() {
                 t.render(screen, area, focused, theme);
+            }
+            return;
+        }
+        if self.buffers[i].image.is_some() {
+            group.text_area = area;
+            let ansi256 = self.image_ansi256;
+            if let Some(t) = self.buffers[i].image.as_deref_mut() {
+                t.render(screen, area, ansi256, theme);
             }
             return;
         }
