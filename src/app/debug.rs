@@ -20,31 +20,31 @@ use crate::dap::breakpoints::{
     filter_choices, merge_filters, not_placed_line, verdict_line, wire_breakpoints, with_run_to,
 };
 use crate::dap::build::{Artifact, BuildTags, drive_build};
-use crate::dap::client::{
-    DapClient, DialAddr, ListenAddr, SHUTDOWN_LIMIT, accept_conn, dial_conn, listen_local, parse_address, parse_listening,
-};
+use crate::dap::client::{DapClient, ListenAddr, SHUTDOWN_LIMIT, dial_conn, parse_address};
 use crate::dap::config::{
-    AdapterConfig, DebugBlock, DebugConfig, LaunchVars, PICK_PROCESS, Prepared, SOCKET_VAR, StartRequest, Transport, choose_adapter,
-    default_block, fill_artifact, fill_socket, load_debug_blocks, needs_artifact, process_env, resolve_build, resolve_launch, test_block,
+    DebugBlock, DebugConfig, LaunchVars, PICK_PROCESS, Prepared, StartRequest, Transport, choose_adapter, default_block, fill_artifact,
+    load_debug_blocks, needs_artifact, process_env, resolve_build, resolve_launch, test_block,
 };
+use crate::dap::connect::{bad_address, child_address, connect_client_addr, connect_listen};
 use crate::dap::console::{ConsoleGate, MAX_QUEUED, forward_output, spawn_console};
-use crate::dap::disasm::{DISASM_COUNT, DisasmRow};
+use crate::dap::disasm::DISASM_COUNT;
 use crate::dap::launch_json;
 use crate::dap::panel::{BuildStage, DebugTab, FrameRow, MAX_WATCHES};
-use crate::dap::procs;
+use crate::dap::procs::{self, vm_rss_kb};
 use crate::dap::protocol::{
-    Breakpoint, BreakpointEvent, Capabilities, DisassembleBody, DisassembledInstruction, EvaluateBody, OutputEvent, Scope, ScopesBody,
-    StackFrame, StackTraceBody, StoppedEvent, Thread, ThreadsBody, Variable, VariablesBody, body_of,
+    Breakpoint, BreakpointEvent, Capabilities, DisassembleBody, EvaluateBody, OutputEvent, ScopesBody, StackFrame, StackTraceBody,
+    StoppedEvent, Thread, ThreadsBody, VariablesBody, body_of,
 };
+use crate::dap::rows::{disasm_rows, frame_location, frame_row, stop_frame, var_item, var_item_of_scope, watch_item};
 use crate::dap::session::{
     CONNECT_WAIT, Command, DapTag, Phase, ResumeKind, SessionId, SessionSpec, SourceBreakpoint, SourceBreakpoints, TagKind,
 };
-use crate::dap::vars::{MAX_CHILDREN, UNPAGED_LIMIT, VarItem, scopes_to_open};
+use crate::dap::vars::{MAX_CHILDREN, UNPAGED_LIMIT, scopes_to_open};
 use crate::dap::{DapBody, DapMsg, one_line, var_text};
 use crate::editor::buffer::{BpState, BpVerdict, BreakpointSpec};
 use crate::editor::{Editor, ExecutionPoint};
 use crate::event::{AppMsg, Effect, Level};
-use crate::lsp::client::{Conn, LineTap, spawn_logged, spawn_logged_tapped, spawn_process, spawn_tied_to_thread};
+use crate::lsp::client::{Conn, spawn_process, spawn_tied_to_thread};
 use crate::run::caret::RustTest;
 use crate::run::matcher::{RunLine, Severity};
 use crate::run::process::{RunEnd, Spec};
@@ -57,66 +57,6 @@ use crate::util::fs::expand_tilde;
 use crate::util::proc::kill_group;
 use crate::util::text::quote_word;
 use crate::workspace::SavedFilter;
-
-/// The adapter of a `client-addr` transport: listens on a private unix socket, starts `adapter.command` with
-/// `${socket}` filled in, and returns a `Conn` at once. `on_fail` gets the toast text when nobody connects within
-/// `wait` or the accept fails. A failure before the return leaves no directory and no process.
-fn connect_client_addr(
-    adapter: &AdapterConfig,
-    root: &Path,
-    wait: Duration,
-    on_fail: impl FnOnce(String) + Send + 'static,
-) -> std::io::Result<Conn> {
-    if !adapter.command.iter().any(|w| w.contains(SOCKET_VAR)) {
-        return Err(std::io::Error::other(format!("transport = \"client-addr\" needs {SOCKET_VAR} in the command")));
-    }
-    let (listener, dir) = listen_local()?;
-    let path = dir.socket();
-    let command = fill_socket(&adapter.command, &path.to_string_lossy()).expect("the command holds the variable");
-    let child = spawn_logged(&adapter.name, &command, root)?;
-    let name = adapter.name.clone();
-    Ok(accept_conn(listener, dir, Some(child), wait, move |why| on_fail(format!("Debug adapter '{name}' {why}"))))
-}
-
-/// The adapter of a `listen` transport: starts `adapter.command`, then dials `adapter.address` or the address the command prints
-/// (the first line of stdout or stderr that `parse_listening` accepts), and returns a `Conn` at once. `on_fail` gets the toast text
-/// when no address comes or nobody accepts within `wait`. The `ListenAddr` is set once the dial has succeeded.
-fn connect_listen(
-    adapter: &AdapterConfig,
-    root: &Path,
-    wait: Duration,
-    on_fail: impl FnOnce(String) + Send + 'static,
-) -> std::io::Result<(Conn, ListenAddr)> {
-    let (tx, rx) = tokio::sync::oneshot::channel();
-    let child = match &adapter.address {
-        Some(text) => {
-            let addr = parse_address(text).ok_or_else(|| std::io::Error::other(bad_address(text)))?;
-            let child = spawn_logged(&adapter.name, &adapter.command, root)?;
-            let _ = tx.send(addr);
-            child
-        }
-        None => {
-            // The tap holds the only sender: it drops when both output streams end, which fails the dial at once.
-            let sender = std::sync::Mutex::new(Some(tx));
-            let tap: LineTap = Arc::new(move |line| {
-                if let Some(addr) = parse_listening(line)
-                    && let Some(tx) = sender.lock().ok().and_then(|mut s| s.take())
-                {
-                    let _ = tx.send(addr);
-                }
-            });
-            spawn_logged_tapped(&adapter.name, &adapter.command, root, tap)?
-        }
-    };
-    let resolved = ListenAddr::default();
-    let name = adapter.name.clone();
-    let conn = dial_conn(rx, Some(child), wait, resolved.clone(), move |t| on_fail(format!("Debug adapter '{name}' {t}")));
-    Ok((conn, resolved))
-}
-
-fn bad_address(text: &str) -> String {
-    format!("address = \"{text}\" is not host:port, [v6]:port, unix:/path or /path")
-}
 
 /// How adapters are reached: processes, or in-process fakes in tests.
 #[derive(Default)]
@@ -197,18 +137,6 @@ pub(super) struct SessionRow {
     pub(super) selected: bool,
 }
 
-/// Where a child session dials: the request's `connect` `{host, port}` (debugpy) when well formed, else the address the
-/// root's `listen` adapter was dialed at (js-debug), else nowhere. A malformed `connect` counts as absent.
-fn child_address(configuration: &Value, listen: Option<&ListenAddr>) -> Option<DialAddr> {
-    let connect = &configuration["connect"];
-    let host = connect["host"].as_str().filter(|h| !h.is_empty());
-    let port = connect["port"].as_u64().filter(|p| (1..=65535).contains(p));
-    if let (Some(host), Some(port)) = (host, port) {
-        return Some(DialAddr::Tcp(if host.contains(':') { format!("[{host}]:{port}") } else { format!("{host}:{port}") }));
-    }
-    listen.and_then(|l| l.get().cloned())
-}
-
 /// The adapter's `VmRSS` at which one Warn is raised: gdb passes it under a program that floods its output.
 pub(super) const MEM_WARN_BYTES: u64 = 1 << 30;
 /// How often the adapter's memory is read.
@@ -244,12 +172,6 @@ impl MemWatch {
         self.warned = true;
         Some(bytes)
     }
-}
-
-/// `VmRSS` in kB from the text of `/proc/<pid>/status`; `None` when the line is missing or malformed.
-fn vm_rss_kb(status: &str) -> Option<u64> {
-    let rest = status.lines().find_map(|l| l.strip_prefix("VmRSS:"))?;
-    rest.split_whitespace().next()?.parse().ok()
 }
 
 /// Run to Cursor's temporary `setBreakpoints` entry: never a mark, never in `Live::sent`.
@@ -652,96 +574,9 @@ fn evaluate_prefill(b: &crate::editor::buffer::Buffer) -> String {
     super::lsp_nav::word_at(b, b.view.sel().head)
 }
 
-fn var_item_of_scope(s: &Scope) -> VarItem {
-    VarItem { name: var_text(&s.name), reference: s.variables_reference, expensive: s.expensive, ..VarItem::default() }
-}
-
-/// A watch's value. The name stays the expression: `VarTree::set_watch` keeps it.
-fn watch_item(b: &EvaluateBody) -> VarItem {
-    VarItem {
-        value: var_text(&b.result),
-        ty: var_text(&b.ty),
-        reference: b.variables_reference,
-        children: b.indexed_variables.max(0).saturating_add(b.named_variables.max(0)),
-        ..VarItem::default()
-    }
-}
-
-fn var_item(v: &Variable) -> VarItem {
-    VarItem {
-        name: var_text(&v.name),
-        value: var_text(&v.value),
-        ty: var_text(&v.ty),
-        reference: v.variables_reference,
-        children: v.indexed_variables.max(0).saturating_add(v.named_variables.max(0)),
-        ..VarItem::default()
-    }
-}
-
 /// The working directory of a launch: `cwd` from the configuration, taken from `root` when relative.
 fn launch_cwd(launch: &Value, root: &Path) -> PathBuf {
     launch["cwd"].as_str().map_or_else(|| root.to_path_buf(), |c| root.join(expand_tilde(c)))
-}
-
-/// A frame as the panel shows it: names cleaned as a message is, the place from `frame_location`.
-fn frame_row(frame: &StackFrame, root: &Path) -> FrameRow {
-    let location = frame_location(frame, root);
-    let place = location
-        .as_ref()
-        .map(|(p, line)| format!("{}:{}", one_line(&p.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()), line + 1));
-    let pc = frame.instruction_pointer_reference.as_deref().map(one_line).filter(|s| !s.is_empty());
-    FrameRow { id: frame.id, name: one_line(&frame.name), place, location, pc }
-}
-
-/// The rows of a `disassemble` answer. `place` (`demo.c:10`) is set where the source line changes.
-fn disasm_rows(instructions: &[DisassembledInstruction]) -> Vec<DisasmRow> {
-    let mut previous: Option<(String, i64)> = None;
-    instructions
-        .iter()
-        .map(|i| {
-            let name = i.location.as_ref().and_then(|l| {
-                l.name
-                    .as_deref()
-                    .filter(|n| !n.is_empty())
-                    .map(one_line)
-                    .or_else(|| l.path.as_deref().and_then(|p| Path::new(p).file_name()).map(|n| one_line(&n.to_string_lossy())))
-            });
-            let at = match (name, i.line) {
-                (Some(name), Some(line)) if line > 0 && !name.is_empty() => Some((name, line)),
-                _ => None,
-            };
-            let place = at.as_ref().filter(|a| previous.as_ref() != Some(a)).map(|(name, line)| format!("{name}:{line}"));
-            previous = at;
-            DisasmRow {
-                address: one_line(&i.address),
-                symbol: i.symbol.as_deref().map(one_line).filter(|s| !s.is_empty()),
-                instruction: one_line(&i.instruction.replace('\t', " ")),
-                place,
-            }
-        })
-        .collect()
-}
-
-/// The file and 0-based line a frame is at, when it has a source file: not when `line` is 0, the source is absent
-/// or has a `sourceReference` (not a file), or its path is empty. A relative path is joined to the root. The frame
-/// id and column are not read, so 0 is no special value.
-fn frame_location(frame: &StackFrame, root: &Path) -> Option<(PathBuf, usize)> {
-    if frame.line <= 0 {
-        return None;
-    }
-    let source = frame.source.as_ref()?;
-    if source.source_reference.is_some_and(|r| r > 0) {
-        return None;
-    }
-    let path = source.path.as_deref().filter(|p| !p.is_empty())?;
-    Some((root.join(path), (frame.line - 1) as usize))
-}
-
-/// The index of the frame a stop shows: the first one, in the adapter's order, that `frame_location` places in a
-/// file; 0 when none does. gdb 17.2 and 18.1 stop a C++ exception catchpoint in libstdc++ (`__cxa_throw`,
-/// `__cxa_begin_catch`), which has no source, so the user's own frame below it is the one to show.
-fn stop_frame(frames: &[StackFrame], root: &Path) -> usize {
-    frames.iter().position(|f| frame_location(f, root).is_some()).unwrap_or(0)
 }
 
 /// Reads the project files, picks the configuration and the adapter, and resolves the launch arguments.
@@ -3054,7 +2889,7 @@ pub(crate) mod tests {
     use crate::app::tests::{handle_next, load, test_app};
     use crate::dap::MAX_TEXT;
     use crate::dap::client::DialAddr;
-    use crate::dap::config::AdapterOverride;
+    use crate::dap::config::{AdapterConfig, AdapterOverride};
     use crate::dap::fake::{self, FakeAdapter, Order};
     use crate::dap::protocol::ExceptionFilter;
     use crate::dap::session::STOP_STAGE;
@@ -8143,39 +7978,6 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[test]
-    fn untrusted_text_is_one_line_clean_and_capped() {
-        let dirty = "a\u{1b}[31mb\nc";
-        assert_eq!(var_text(dirty), "ab c");
-        let item = var_item(&Variable {
-            name: dirty.into(),
-            value: dirty.into(),
-            ty: dirty.into(),
-            variables_reference: 4,
-            indexed_variables: 9,
-            named_variables: 0,
-        });
-        assert_eq!(
-            (item.name.as_str(), item.value.as_str(), item.ty.as_str(), item.reference, item.children),
-            ("ab c", "ab c", "ab c", 4, 9)
-        );
-        let scope = var_item_of_scope(&Scope { name: dirty.into(), variables_reference: 3, ..Scope::default() });
-        assert_eq!((scope.name.as_str(), scope.value.as_str(), scope.reference), ("ab c", "", 3));
-        let huge = "x".repeat(100_000);
-        let cut = var_text(&huge);
-        assert_eq!(cut.chars().count(), MAX_TEXT + 1);
-        assert!(cut.ends_with('…') && cut.starts_with("xxx"));
-        assert_eq!(var_text(&"y".repeat(MAX_TEXT)), "y".repeat(MAX_TEXT), "at the limit nothing is cut");
-        assert_eq!(var_text(&"y".repeat(MAX_TEXT + 1)).chars().count(), MAX_TEXT + 1);
-        // A cut inside a multi-byte character cannot panic.
-        for unit in ["é", "日", "😀"] {
-            let cut = var_text(&unit.repeat(3000));
-            assert_eq!(cut.chars().count(), MAX_TEXT + 1, "{unit}");
-        }
-        // The value of a huge variable shown whole would not fit on any row.
-        assert!(var_item(&Variable { value: huge, ..Variable::default() }).value.chars().count() <= MAX_TEXT + 1);
-    }
-
     /// `paused_in_two`'s session reads Locals with one big array, `arr` (reference 6, `indexed` and `named` children), and answers.
     /// `trusted` is what `Live::trusted_paging` holds when the user opens `arr`.
     async fn paging_case_with(name: &str, c: Value, trusted: bool, indexed: i64, named: i64) -> (App, PathBuf, FakeAdapter, Option<Value>) {
@@ -10737,14 +10539,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn vm_rss_kb_reads_the_status_line() {
-        let status = "Name:\tgdb\nVmHWM:\t  2000 kB\nVmRSS:\t 1048576 kB\nThreads:\t3\n";
-        assert_eq!(vm_rss_kb(status), Some(1_048_576));
-        assert_eq!(vm_rss_kb("Name:\tgdb\nVmHWM:\t  2000 kB\n"), None);
-        assert_eq!(vm_rss_kb("VmRSS:\t abc kB\n"), None);
-    }
-
-    #[test]
     fn mem_watch_asks_once_a_second() {
         let t0 = Instant::now();
         let mut w = MemWatch::default();
@@ -11957,32 +11751,6 @@ pub(crate) mod tests {
 
     async fn accepted(listener: &tokio::net::TcpListener) -> tokio::net::TcpStream {
         within("accept", listener.accept()).await.expect("an accepted connection").0
-    }
-
-    #[test]
-    fn session_tree_child_address_rule() {
-        let listen: ListenAddr = Arc::new(std::sync::OnceLock::from(DialAddr::Tcp("10.0.0.1:1".into())));
-        let unresolved: ListenAddr = ListenAddr::default();
-        let tcp = |s: &str| Some(DialAddr::Tcp(s.into()));
-        let connect = |host: Value, port: Value| json!({"connect": {"host": host, "port": port}});
-        assert_eq!(child_address(&connect(json!("127.0.0.1"), json!(5678)), Some(&listen)), tcp("127.0.0.1:5678"));
-        assert_eq!(child_address(&connect(json!("::1"), json!(1)), Some(&listen)), tcp("[::1]:1"));
-        assert_eq!(child_address(&connect(json!("h"), json!(65535)), None), tcp("h:65535"));
-        for bad in [
-            connect(json!("127.0.0.1"), json!(0)),
-            connect(json!("127.0.0.1"), json!(70000)),
-            connect(json!("127.0.0.1"), json!("x")),
-            connect(json!(""), json!(5678)),
-            connect(json!(7), json!(5678)),
-            json!({"connect": "x"}),
-            json!({"connect": {"host": "127.0.0.1"}}),
-            json!({}),
-            Value::Null,
-        ] {
-            assert_eq!(child_address(&bad, Some(&listen)), tcp("10.0.0.1:1"), "{bad}");
-            assert_eq!(child_address(&bad, Some(&unresolved)), None, "{bad}");
-            assert_eq!(child_address(&bad, None), None, "{bad}");
-        }
     }
 
     /// Stops the tree, with `done` answering the adapters' stops, and checks that the root's group is gone.

@@ -8,6 +8,7 @@ pub(crate) mod breakpoints;
 pub(crate) mod build;
 pub mod client;
 pub mod config;
+pub(crate) mod connect;
 pub(crate) mod console;
 pub mod disasm;
 #[cfg(test)]
@@ -16,6 +17,7 @@ pub mod launch_json;
 pub mod panel;
 pub(crate) mod procs;
 pub mod protocol;
+pub(crate) mod rows;
 pub mod session;
 pub mod vars;
 

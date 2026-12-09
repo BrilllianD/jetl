@@ -129,6 +129,12 @@ pub fn attach_failed_text(pid: Option<i64>, scope: Option<u8>) -> String {
     }
 }
 
+/// `VmRSS` in kB from the text of `/proc/<pid>/status`; `None` when the line is missing or malformed.
+pub(crate) fn vm_rss_kb(status: &str) -> Option<u64> {
+    let rest = status.lines().find_map(|l| l.strip_prefix("VmRSS:"))?;
+    rest.split_whitespace().next()?.parse().ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -229,5 +235,13 @@ mod tests {
         let t = Tree::new("comm");
         assert_eq!(comm(&t.0, 999), None);
         assert!(comm(Path::new(PROC), std::process::id()).is_some());
+    }
+
+    #[test]
+    fn vm_rss_kb_reads_the_status_line() {
+        let status = "Name:\tgdb\nVmHWM:\t  2000 kB\nVmRSS:\t 1048576 kB\nThreads:\t3\n";
+        assert_eq!(vm_rss_kb(status), Some(1_048_576));
+        assert_eq!(vm_rss_kb("Name:\tgdb\nVmHWM:\t  2000 kB\n"), None);
+        assert_eq!(vm_rss_kb("VmRSS:\t abc kB\n"), None);
     }
 }
