@@ -168,4 +168,81 @@ mod tests {
         assert_eq!(lines.len(), 3);
         assert!(lines.iter().all(|l| l.spans.len() == 3));
     }
+
+    fn img(w: u32, h: u32, px: &[[u8; 4]]) -> Image {
+        Image::from_rgba(w, h, px.concat()).unwrap()
+    }
+
+    fn solid(w: u32, h: u32) -> Image {
+        img(w, h, &vec![[9, 99, 199, 255]; (w * h) as usize])
+    }
+
+    fn cell<'a>(line: &'a Line<'static>, i: usize) -> (&'a str, Option<Color>, Option<Color>) {
+        let s = &line.spans[i];
+        (s.content.as_ref(), s.style.fg, s.style.bg)
+    }
+
+    fn four() -> Image {
+        img(2, 2, &[[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255], [0, 0, 0, 0]])
+    }
+
+    #[test]
+    fn two_by_two_truecolor() {
+        let lines = cells(&four(), 10, 10, false);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].spans.len(), 2);
+        assert_eq!(cell(&lines[0], 0), ("▀", Some(Color::Rgb(255, 0, 0)), Some(Color::Rgb(0, 0, 255))));
+        assert_eq!(cell(&lines[0], 1), ("▀", Some(Color::Rgb(0, 255, 0)), None));
+    }
+
+    #[test]
+    fn two_by_two_ansi256() {
+        let lines = cells(&four(), 10, 10, true);
+        assert_eq!(cell(&lines[0], 0), ("▀", Some(Color::Indexed(196)), Some(Color::Indexed(21))));
+        assert_eq!(cell(&lines[0], 1), ("▀", Some(Color::Indexed(46)), None));
+    }
+
+    #[test]
+    fn bottom_only_and_empty_cells() {
+        let i = img(2, 2, &[[0, 0, 0, 0], [0, 0, 0, 0], [255, 255, 255, 255], [0, 0, 0, 127]]);
+        let lines = cells(&i, 10, 10, false);
+        assert_eq!(cell(&lines[0], 0), ("▄", Some(Color::Rgb(255, 255, 255)), None));
+        assert_eq!(cell(&lines[0], 1), (" ", None, None));
+        let lines = cells(&i, 10, 10, true);
+        assert_eq!(cell(&lines[0], 0), ("▄", Some(Color::Indexed(231)), None));
+    }
+
+    #[test]
+    fn alpha_128_is_opaque() {
+        let i = img(1, 2, &[[10, 20, 30, 128], [40, 50, 60, 128]]);
+        let lines = cells(&i, 10, 10, false);
+        assert_eq!(cell(&lines[0], 0), ("▀", Some(Color::Rgb(10, 20, 30)), Some(Color::Rgb(40, 50, 60))));
+    }
+
+    #[test]
+    fn odd_height_last_row() {
+        let lines = cells(&solid_red(1, 3), 10, 10, false);
+        assert_eq!(lines.len(), 2);
+        assert_eq!(cell(&lines[1], 0), ("▀", Some(Color::Rgb(255, 0, 0)), None));
+    }
+
+    fn solid_red(w: u32, h: u32) -> Image {
+        img(w, h, &vec![[255, 0, 0, 255]; (w * h) as usize])
+    }
+
+    #[test]
+    fn fit_numbers() {
+        let lines = cells(&solid(4, 8), 10, 2, false);
+        assert_eq!(lines.len(), 2);
+        assert!(lines.iter().all(|l| l.spans.len() == 2));
+        let lines = cells(&solid(8, 2), 4, 10, false);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].spans.len(), 4);
+        assert!(lines[0].spans.iter().all(|s| s.style.bg.is_none()));
+        assert!(cells(&solid(4, 4), 0, 5, false).is_empty());
+        assert!(cells(&solid(4, 4), 5, 0, false).is_empty());
+        let lines = cells(&solid(1000, 1), 3, 3, false);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].spans.len(), 3);
+    }
 }
