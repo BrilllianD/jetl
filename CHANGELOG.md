@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-09
+
+### Added
+
+- Image files open in a read-only image tab drawn with half-block cells, with the image size in its header. PNG, JPEG and GIF are recognised by their content, not by the file extension, so a text file named `.png` still opens as text. The tab reloads when the file changes on disk, and edit actions and breakpoints are refused in it. Images whose header declares a decoded size over 256 MiB are refused (yman 652).
+- `[files] preview_on_select` (default off) opens the file under the Project tree's selection in a preview tab without moving focus. The preview tab has an italic title and becomes a normal tab when it is edited, pinned or opened explicitly. Previews skip special files and files over 8 MiB (yman 649).
+- The Git menu starts with Initialize Git Repository, which runs `git init` in a project without a repository (yman 650).
+
+### Changed
+
+- Without a git repository, Git actions are disabled in the menu bar, the command palette and the context menus, and their key bindings do nothing (yman 651).
+- SCIP Go to Definition and the call hierarchy roots read files off the event loop, so a large index no longer stalls the editor. An answer for a moved caret or an older request is dropped (yman 584).
+- One `jetl --serve` daemon runs per project root and binary path, so a development build and an installed jetl no longer replace each other's daemon; a rebuild at the same path still replaces it (yman 606).
+- The `gates` verdict cache keys nested repositories and submodules by their own content, so a change inside one no longer reuses a stale passing verdict (yman 607).
+- Starting the Terminal shell and the Tasks and TODO scans moved out of rendering into a hook that runs after the frame is drawn (yman 619).
+
+### Fixed
+
+- A tab whose file is a symlink to a target outside the project reloads when the target changes (yman 614).
+- `jetl --query diff` shows a renamed path that git prints C-quoted (spaces, non-ASCII) unquoted (yman 608).
+- The daemon re-reads `[files]` on its first request also when `config.toml` does not exist (yman 654).
+- Tests no longer fail under CPU load on fixed sleeps, and a build without any language feature compiles without warnings (yman 610, 612, 655).
+
 ## [0.17.0] - 2026-12-08
 
 ### Changed
@@ -1047,7 +1070,8 @@ First release.
   for Phase 11).
 - No 3-pane conflict resolver; conflicted files show as `U` and are resolved in the editor.
 
-[Unreleased]: https://bitbucket.org/BrilllianD/jetl-ide/branches/compare/HEAD..v0.17.0
+[Unreleased]: https://bitbucket.org/BrilllianD/jetl-ide/branches/compare/HEAD..v0.18.0
+[0.18.0]: https://bitbucket.org/BrilllianD/jetl-ide/src/v0.18.0/
 [0.17.0]: https://bitbucket.org/BrilllianD/jetl-ide/src/v0.17.0/
 [0.16.0]: https://bitbucket.org/BrilllianD/jetl-ide/src/v0.16.0/
 [0.15.0]: https://bitbucket.org/BrilllianD/jetl-ide/src/v0.15.0/
