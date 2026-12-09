@@ -345,6 +345,32 @@ mod tests {
     }
 
     #[test]
+    fn the_gdb_wire_of_a_mark_with_every_text() {
+        let path = PathBuf::from("/x/a.c");
+        let full =
+            BreakpointSpec { condition: Some("c".into()), log_message: Some("m".into()), hit_condition: Some("3".into()), enabled: true };
+        let marks: BTreeMap<PathBuf, Vec<(usize, BreakpointSpec)>> = [(path.clone(), vec![(1, full), (2, off())])].into_iter().collect();
+        let wired = |hit: &str, log: &str| {
+            BTreeMap::from([(
+                path.clone(),
+                vec![SourceBreakpoint {
+                    line: 1,
+                    condition: Some("c".into()),
+                    hit_condition: Some(hit.into()),
+                    log_message: Some(log.into()),
+                }],
+            )])
+        };
+        assert_eq!(wire_breakpoints(&marks, true), wired("2", "m\n"));
+        assert_eq!(wire_breakpoints(&marks, false), wired("3", "m"));
+        let mut early = BTreeMap::from([(path, vec![1usize])]);
+        let said = "Breakpoint 7 (-source /x/a.c -line 2) pending.\n";
+        assert!(early_gdb_line(said, &mut early));
+        assert!(early.is_empty());
+        assert!(!early_gdb_line(said, &mut early));
+    }
+
+    #[test]
     fn a_row_says_what_is_set_and_that_it_is_disabled() {
         let entry = |spec: BreakpointSpec, open: bool, state: BpState| BreakpointEntry {
             path: PathBuf::from("/x/a.c"),
