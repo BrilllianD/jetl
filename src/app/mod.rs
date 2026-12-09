@@ -897,31 +897,41 @@ impl App {
     }
 
     fn handle_paste(&mut self, text: String) {
-        if self.menu.is_some() || self.menu_bar.is_some() {
+        // A menu drops the paste before the dialog is asked, on purpose: keys
+        // give the dialog first (K1).
+        if self.overlay_is_open(Overlay::Menu) || self.overlay_is_open(Overlay::MenuBar) {
             return tracing::debug!("dropping a paste: a menu is open");
         }
         self.completion_flush();
-        if let Some(d) = &mut self.dialog {
-            // Paste into text fields only.
-            if let crate::ui::dialog::DialogKind::Input { input, .. } = &mut d.kind {
-                input.insert_str(&text.replace(['\n', '\r'], " "));
-                d.clear_path_hint();
-            } else if let crate::ui::dialog::DialogKind::NewTask(f) = &mut d.kind {
-                f.paste(&text);
-            } else if let crate::ui::dialog::DialogKind::Rebase(f) = &mut d.kind {
-                f.paste(&text);
-            } else if let crate::ui::dialog::DialogKind::KeyCapture(f) = &mut d.kind {
-                f.paste(&text);
+        match self.top_overlay() {
+            None => {}
+            Some(Overlay::Dialog) => {
+                if let Some(d) = &mut self.dialog {
+                    // Paste into text fields only.
+                    if let crate::ui::dialog::DialogKind::Input { input, .. } = &mut d.kind {
+                        input.insert_str(&text.replace(['\n', '\r'], " "));
+                        d.clear_path_hint();
+                    } else if let crate::ui::dialog::DialogKind::NewTask(f) = &mut d.kind {
+                        f.paste(&text);
+                    } else if let crate::ui::dialog::DialogKind::Rebase(f) = &mut d.kind {
+                        f.paste(&text);
+                    } else if let crate::ui::dialog::DialogKind::KeyCapture(f) = &mut d.kind {
+                        f.paste(&text);
+                    }
+                }
+                return;
             }
-            return;
-        }
-        if self.settings.is_some() || self.run_configs.is_some() || self.switcher.is_some() {
-            return;
-        }
-        if let Some(p) = &mut self.palette {
-            p.paste(&text);
-            self.workspace_symbols_sync();
-            return;
+            // Settings, run configs and the switcher drop a paste before the
+            // palette is asked, so a palette under the switcher gets nothing (K2).
+            Some(_) if self.paste_swallowed() => return,
+            Some(Overlay::Palette) => {
+                if let Some(p) = &mut self.palette {
+                    p.paste(&text);
+                    self.workspace_symbols_sync();
+                }
+                return;
+            }
+            Some(_) => return,
         }
         if self.focus.is(PanelId::Terminal) {
             self.terminal_paste(&text);
@@ -1006,70 +1016,53 @@ impl App {
         if key.kind != crossterm::event::KeyEventKind::Release && !matches!(key.code, KeyCode::Modifier(_)) {
             self.completion_flush();
         }
-        if self.dialog.is_some() {
-            if key.kind == crossterm::event::KeyEventKind::Release {
+        if let Some(top) = self.top_overlay() {
+            // Only the palette and the switcher see releases and bare
+            // modifiers: Ctrl released opens the switcher row.
+            if !matches!(top, Overlay::Palette | Overlay::Switcher)
+                && (key.kind == crossterm::event::KeyEventKind::Release || matches!(key.code, KeyCode::Modifier(_)))
+            {
                 return;
             }
-            if let KeyCode::Modifier(_) = key.code {
-                return;
-            }
-            // Dialogs take every key, except that the paste key pastes; an
-            // armed key-capture field records it instead.
-            if self.is_paste_key(key) && !self.dialog_capturing() {
-                self.paste();
-                return;
-            }
-            // Tab completes a typed path (Save As); other dialogs keep their Tab.
-            if key.code == KeyCode::Tab && key.modifiers == KeyModifiers::NONE && self.dialog.as_ref().is_some_and(|d| d.paths.is_some()) {
-                self.complete_dialog_path();
-                return;
-            }
-            let Some(d) = &mut self.dialog else { return };
-            if let Some(res) = d.handle_key(key) {
-                let d = self.dialog.take().unwrap();
-                self.finish_dialog(d.id, res);
-            }
-            return;
-        }
-        if self.settings.is_some() {
-            if key.kind != crossterm::event::KeyEventKind::Release && !matches!(key.code, KeyCode::Modifier(_)) {
-                self.settings_key(key);
-            }
-            return;
-        }
-        if self.run_configs.is_some() {
-            if key.kind != crossterm::event::KeyEventKind::Release && !matches!(key.code, KeyCode::Modifier(_)) {
-                self.run_configs_key(key);
-            }
-            return;
-        }
-        if self.menu_bar.is_some() {
-            if key.kind != crossterm::event::KeyEventKind::Release && !matches!(key.code, KeyCode::Modifier(_)) {
-                self.main_menu_key(key);
-            }
-            return;
-        }
-        if let Some(m) = &mut self.menu {
-            if key.kind == crossterm::event::KeyEventKind::Release || matches!(key.code, KeyCode::Modifier(_)) {
-                return;
-            }
-            match m.handle_key(key) {
-                Some(crate::ui::menu::MenuResult::Run(a)) => {
-                    self.menu = None;
-                    self.perform(a);
+            match top {
+                Overlay::Dialog => {
+                    // Dialogs take every key, except that the paste key pastes; an
+                    // armed key-capture field records it instead.
+                    if self.is_paste_key(key) && !self.dialog_capturing() {
+                        self.paste();
+                        return;
+                    }
+                    // Tab completes a typed path (Save As); other dialogs keep their Tab.
+                    if key.code == KeyCode::Tab
+                        && key.modifiers == KeyModifiers::NONE
+                        && self.dialog.as_ref().is_some_and(|d| d.paths.is_some())
+                    {
+                        self.complete_dialog_path();
+                        return;
+                    }
+                    let Some(d) = &mut self.dialog else { return };
+                    if let Some(res) = d.handle_key(key) {
+                        let d = self.dialog.take().unwrap();
+                        self.finish_dialog(d.id, res);
+                    }
                 }
-                Some(crate::ui::menu::MenuResult::Cancel) => self.menu = None,
-                None => {}
+                Overlay::Settings => self.settings_key(key),
+                Overlay::RunConfigs => self.run_configs_key(key),
+                Overlay::MenuBar => self.main_menu_key(key),
+                Overlay::Menu => {
+                    let Some(m) = &mut self.menu else { return };
+                    match m.handle_key(key) {
+                        Some(crate::ui::menu::MenuResult::Run(a)) => {
+                            self.menu = None;
+                            self.perform(a);
+                        }
+                        Some(crate::ui::menu::MenuResult::Cancel) => self.menu = None,
+                        None => {}
+                    }
+                }
+                Overlay::Palette => self.palette_key(key),
+                Overlay::Switcher => self.switcher_key(key),
             }
-            return;
-        }
-        if self.palette.is_some() {
-            self.palette_key(key);
-            return;
-        }
-        // Release events and bare modifiers reach it: Ctrl released opens.
-        if self.switcher.is_some() {
-            self.switcher_key(key);
             return;
         }
         // The hover popup takes Esc and its scroll keys; other keys close

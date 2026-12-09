@@ -142,7 +142,8 @@ impl App {
     /// other field is not.
     pub(super) fn macro_note_paste(&mut self, text: &str) {
         let a = Action::Editor(EditorAction::InsertText(text.to_string()));
-        if !self.macros.wants(&a) || self.settings.is_some() || self.run_configs.is_some() || self.switcher.is_some() {
+        // Menus are not checked here: a paste under one is dropped live but still recorded (K5, kept).
+        if !self.macros.wants(&a) || self.paste_swallowed() {
             return;
         }
         if matches!(self.paste_target(), Some(super::clipboard::PasteTarget::Editor(_))) {

@@ -26,6 +26,12 @@ impl Overlay {
     pub fn takes_caret(self) -> bool {
         !matches!(self, Overlay::Menu | Overlay::MenuBar)
     }
+
+    /// Whether an open overlay drops a bracketed paste before the palette
+    /// is asked.
+    pub fn swallows_paste(self) -> bool {
+        matches!(self, Overlay::Settings | Overlay::RunConfigs | Overlay::Switcher)
+    }
 }
 
 impl App {
@@ -47,6 +53,11 @@ impl App {
         Overlay::ALL.into_iter().find(|&o| self.overlay_is_open(o))
     }
 
+    /// An open overlay drops a bracketed paste before the palette is asked.
+    pub(crate) fn paste_swallowed(&self) -> bool {
+        Overlay::ALL.into_iter().any(|o| o.swallows_paste() && self.overlay_is_open(o))
+    }
+
     /// Any overlay is open.
     pub(crate) fn overlay_open(&self) -> bool {
         self.top_overlay().is_some()
@@ -58,6 +69,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::actions::PaletteKind;
     use crate::app::tests::test_app;
+    use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
     /// Open `o` through its usual opener.
     pub(crate) fn open(app: &mut App, o: Overlay) {
@@ -139,6 +151,63 @@ pub(crate) mod tests {
             assert_eq!(app.caret_overlay_open(), !menu, "{o:?}");
             close_all(&mut app);
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn esc() -> KeyEvent {
+        KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)
+    }
+
+    #[tokio::test]
+    async fn esc_goes_to_the_top_of_each_pair() {
+        let (mut app, dir) = test_app("overlay-esc");
+        for i in 0..Overlay::ALL.len() {
+            for j in i + 1..Overlay::ALL.len() {
+                let (a, b) = (Overlay::ALL[i], Overlay::ALL[j]);
+                open_pair(&mut app, a, b);
+                app.handle_key(esc());
+                assert!(!app.overlay_is_open(a), "{a:?} over {b:?}");
+                assert!(app.overlay_is_open(b), "{a:?} over {b:?}");
+                close_all(&mut app);
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn releases_reach_only_palette_and_switcher() {
+        let (mut app, dir) = test_app("overlay-release");
+        for o in [Overlay::Dialog, Overlay::Settings, Overlay::RunConfigs, Overlay::MenuBar, Overlay::Menu] {
+            open(&mut app, o);
+            app.handle_key(KeyEvent::new_with_kind(KeyCode::Esc, KeyModifiers::NONE, KeyEventKind::Release));
+            assert!(app.overlay_is_open(o), "{o:?} closed on a release");
+            close_all(&mut app);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn paste_keeps_its_own_order() {
+        let (mut app, dir) = test_app("overlay-paste");
+        // K2: the switcher swallows a paste before the palette is asked.
+        open_pair(&mut app, Overlay::Palette, Overlay::Switcher);
+        app.handle_term_event(Event::Paste("zz".into()));
+        assert_eq!(app.palette.as_ref().unwrap().input.text, "");
+        assert!(app.overlay_is_open(Overlay::Palette) && app.overlay_is_open(Overlay::Switcher));
+        close_all(&mut app);
+        // K1: an open menu drops a paste before the dialog is asked.
+        app.dialog = Some(crate::ui::dialog::Dialog::input(crate::ui::dialog::DialogId::QuitDirty, "t", "m", "", "OK"));
+        app.menu = Some(crate::ui::menu::ContextMenu::new(Vec::new(), 0, 0));
+        app.handle_term_event(Event::Paste("zz".into()));
+        match &app.dialog.as_ref().unwrap().kind {
+            crate::ui::dialog::DialogKind::Input { input, .. } => assert_eq!(input.text, ""),
+            _ => panic!("not an input dialog"),
+        }
+        close_all(&mut app);
+        // The palette alone gets the paste.
+        open(&mut app, Overlay::Palette);
+        app.handle_term_event(Event::Paste("zz".into()));
+        assert_eq!(app.palette.as_ref().unwrap().input.text, "zz");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
