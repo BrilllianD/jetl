@@ -2097,6 +2097,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn scip_definition_answer_after_go_to_symbol_is_dropped() {
+        let (mut app, dir, root) = scip_app("scip-def-palette").await;
+        let feed = |app: &mut App, f: FallbackUsages| app.handle_msg(AppMsg::FallbackUsages(Box::new(f)));
+        let main = root.join("src/main.rs");
+        goto(&mut app, 2, 26);
+        act(&mut app, LspAction::GotoDefinition);
+        let f = crate::app::tests::take_fallback(&mut app).await;
+        assert!(matches!(f.purpose, UsagesFor::ScipDefinition { .. }), "{:?}", f.purpose);
+        // SCIP no longer answers for this file, so the next request opens Go to Symbol synchronously.
+        set_mtime(&main, std::time::SystemTime::now());
+        act(&mut app, LspAction::GotoDefinition);
+        assert_eq!(app.palette.as_ref().map(|p| p.kind), Some(PaletteKind::Symbols));
+        // Red when `lsp_goto_definition` does not advance `nav_seq` before opening Go to Symbol.
+        feed(&mut app, f);
+        assert_eq!(app.editor.active_path(), Some(main.as_path()));
+        assert_no_file_load(&mut app, "the answer before the palette").await;
+        let _ = std::fs::remove_dir_all(&dir);
+        // A fresh answer still opens.
+        let (mut app, dir, root) = scip_app("scip-def-palette-fresh").await;
+        goto(&mut app, 2, 26);
+        act(&mut app, LspAction::GotoDefinition);
+        let f = crate::app::tests::take_fallback(&mut app).await;
+        feed(&mut app, f);
+        handle_next(&mut app, |m| matches!(m, AppMsg::FileLoaded { .. })).await;
+        assert_eq!(app.editor.active_path(), Some(root.join("src/util.rs").as_path()));
+        assert_eq!(caret(&app), (0, 15));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
     async fn stale_call_roots_answer_is_dropped() {
         use crate::lsp::hierarchy::HierarchyTree;
         const MAIN: &str = "mod util;\nfn helper() {}\nfn main() {\n    helper();\n}\n";
@@ -2163,6 +2193,44 @@ mod tests {
         app.hierarchy = Some(HierarchyTree::new(f.tag.seq, String::new(), crate::lsp::hierarchy::Direction::Imports, vec![item]));
         feed(&mut app, f);
         assert_eq!(app.hierarchy.as_ref().unwrap().direction, crate::lsp::hierarchy::Direction::Callers);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn call_roots_answer_after_a_closed_newer_tree_is_dropped() {
+        const MAIN: &str = "mod util;\nfn helper() {}\nfn main() {\n    helper();\n}\n";
+        let (mut app, dir) = test_app("call-roots-closed");
+        let (root, g) = (app.workspace.root.clone(), app.workspace.generation);
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join("src/util.rs"), "fn f() {\n    helper();\n}\n").unwrap();
+        std::fs::write(root.join("src/main.rs"), MAIN).unwrap();
+        let files = ["src/main.rs", "src/util.rs"];
+        app.handle_msg(AppMsg::FileIndex { generation: g, seq: 1, files: files.iter().map(|s| s.to_string()).collect() });
+        run_tags_job(&mut app);
+        crate::app::tests::load(&mut app, "src/main.rs", MAIN);
+        let feed = |app: &mut App, f: FallbackUsages| app.handle_msg(AppMsg::FallbackUsages(Box::new(f)));
+        let request = |app: &mut App| app.perform(Action::Lsp(LspAction::CallHierarchy));
+        goto(&mut app, 3, 6);
+        app.hierarchy_files();
+        assert_eq!(app.hierarchy.as_ref().expect("File Dependencies").direction, crate::lsp::hierarchy::Direction::Imports);
+        request(&mut app);
+        let f = crate::app::tests::take_fallback(&mut app).await;
+        assert!(matches!(f.purpose, UsagesFor::CallRoots { .. }), "{:?}", f.purpose);
+        // A newer tree id, then the tree is closed.
+        app.hierarchy_refresh();
+        // Stands for any dismissal: no action clears the tree today (closing the window hides it), so the guard
+        // must not rely on it.
+        app.hierarchy = None;
+        // Red when `call_roots_show` checks only the tree on screen (no `tree_seq`).
+        feed(&mut app, f);
+        assert!(app.hierarchy.is_none(), "an older roots answer reopened a tree");
+        // A fresh request still opens.
+        request(&mut app);
+        let f = crate::app::tests::take_fallback(&mut app).await;
+        feed(&mut app, f);
+        let t = app.hierarchy.as_ref().expect("call tree");
+        assert_eq!(t.direction, crate::lsp::hierarchy::Direction::Callers);
+        assert!(!t.nodes.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
