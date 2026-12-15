@@ -719,6 +719,7 @@ impl App {
         let mut pacer = FramePacer::default();
         loop {
             let wake = pacer.next().filter(|_| self.dirty_frame);
+            let reloads = self.editor.clean_reloads_pending();
             let mut urgent = false;
             tokio::select! {
                 ev = events.next() => {
@@ -732,6 +733,8 @@ impl App {
                 },
                 Some(msg) = self.bus_rx.recv() => self.handle_msg(msg),
                 _ = tick.tick() => self.on_tick(),
+                // Queued clean reloads: ready at once, so each turn applies one budget's worth, then input and the draw get theirs.
+                _ = std::future::ready(()), if reloads => self.clean_reload_turn(),
                 // A frame held back by the budget; tokio builds a disabled branch's future too, hence the `unwrap_or_else`.
                 _ = tokio::time::sleep_until(tokio::time::Instant::from_std(wake.unwrap_or_else(Instant::now))), if wake.is_some() => {}
             }

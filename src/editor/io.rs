@@ -15,6 +15,10 @@ use crate::history::{Capture, Kind};
 use crate::ui::dialog::{Dialog, DialogId};
 use crate::util::fs::write_atomic;
 
+/// How long one loop turn spends applying queued clean-tab reloads: half of `FRAME_BUDGET`, so input
+/// and the draw still fit in the same frame.
+pub const CLEAN_RELOAD_TURN: Duration = Duration::from_millis(8);
+
 /// One clean tab to read again after a git operation (`Editor::clean_reload_requests`).
 #[derive(Debug, Clone)]
 pub struct CleanRead {
@@ -140,6 +144,7 @@ impl Editor {
     /// The clean tabs to read again after a git operation, tagged with a new
     /// request number; `apply_clean_reloads` drops results of an older one.
     pub fn clean_reload_requests(&mut self) -> (u64, Vec<CleanRead>) {
+        self.clean_reload_queue.clear();
         self.clean_reload_seq += 1;
         let reads = self
             .buffers
@@ -153,29 +158,70 @@ impl Editor {
         (self.clean_reload_seq, reads)
     }
 
-    /// Apply texts `read_clean` returned for request `seq`. A tab whose
-    /// version moved, that became dirty, or whose file changed again since
-    /// the read is skipped. Returns the number of reloaded tabs.
-    pub fn apply_clean_reloads(&mut self, seq: u64, texts: Vec<CleanText>, sink: &mut Vec<Capture>) -> usize {
+    /// Queue texts `read_clean` returned for request `seq`. False, with nothing
+    /// queued, when a newer request has been made since.
+    pub fn queue_clean_reloads(&mut self, seq: u64, texts: Vec<CleanText>) -> bool {
         if seq != self.clean_reload_seq {
+            return false;
+        }
+        self.clean_reload_queue.extend(texts);
+        true
+    }
+
+    /// Whether queued clean reloads wait for `apply_queued_clean_reloads`.
+    pub fn clean_reloads_pending(&self) -> bool {
+        !self.clean_reload_queue.is_empty()
+    }
+
+    /// Drop the queued clean reloads (a root switch).
+    pub fn cancel_clean_reloads(&mut self) {
+        self.clean_reload_queue.clear();
+    }
+
+    /// Apply queued tabs from the front, stopping after the first tab at which
+    /// `deadline` has passed: every call applies at least one, so the queue
+    /// drains. A tab whose version moved, that became dirty, or whose file
+    /// changed again since the read is skipped. Returns the number reloaded.
+    pub fn apply_queued_clean_reloads(&mut self, deadline: Instant, sink: &mut Vec<Capture>) -> usize {
+        let mut n = 0;
+        while let Some(t) = self.clean_reload_queue.pop_front() {
+            if self.apply_one_clean_reload(t, sink) {
+                n += 1;
+            }
+            if Instant::now() >= deadline {
+                break;
+            }
+        }
+        n
+    }
+
+    /// Apply texts `read_clean` returned for request `seq`, all at once.
+    /// Returns the number of reloaded tabs.
+    pub fn apply_clean_reloads(&mut self, seq: u64, texts: Vec<CleanText>, sink: &mut Vec<Capture>) -> usize {
+        if !self.queue_clean_reloads(seq, texts) {
             return 0;
         }
         let mut n = 0;
-        for CleanText { read, mtime, bytes } in texts {
-            let Some(i) = self.index_of_id(read.id) else { continue };
-            let b = &self.buffers[i];
-            if b.path.as_deref() != Some(read.path.as_path())
-                || b.version() != read.version
-                || b.dirty()
-                || buffer::file_mtime(&read.path) != mtime
-            {
-                continue;
-            }
-            if self.reload_clean_bytes(&read.path, bytes, mtime, sink) {
+        while let Some(t) = self.clean_reload_queue.pop_front() {
+            if self.apply_one_clean_reload(t, sink) {
                 n += 1;
             }
         }
         n
+    }
+
+    fn apply_one_clean_reload(&mut self, t: CleanText, sink: &mut Vec<Capture>) -> bool {
+        let CleanText { read, mtime, bytes } = t;
+        let Some(i) = self.index_of_id(read.id) else { return false };
+        let b = &self.buffers[i];
+        if b.path.as_deref() != Some(read.path.as_path())
+            || b.version() != read.version
+            || b.dirty()
+            || buffer::file_mtime(&read.path) != mtime
+        {
+            return false;
+        }
+        self.reload_clean_bytes(&read.path, bytes, mtime, sink)
     }
 
     /// Replace buffer `i`'s text with text recovered after a crash: one

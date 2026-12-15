@@ -132,6 +132,7 @@ impl App {
         self.session_branch = None;
         // The resolver's work is not kept across roots.
         self.editor.merge_close();
+        self.editor.cancel_clean_reloads();
         self.format.abort_all();
         self.run_root_changed();
         self.debug_root_changed();

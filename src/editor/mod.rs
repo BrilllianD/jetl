@@ -21,7 +21,7 @@ pub(crate) mod image_tab;
 pub mod indent;
 pub mod inlay;
 mod io;
-pub use io::{CleanText, DiskChange, read_clean};
+pub use io::{CLEAN_RELOAD_TURN, CleanText, DiskChange, read_clean};
 pub mod merge;
 pub mod nav;
 mod numbers;
@@ -142,6 +142,8 @@ pub struct Editor {
     pub buffers: Vec<Buffer>,
     /// Number of the last `clean_reload_requests`; older results are dropped.
     clean_reload_seq: u64,
+    /// Texts of the current `clean_reload_seq` still to apply, a budget per loop turn.
+    clean_reload_queue: std::collections::VecDeque<CleanText>,
     /// The preview tab: its buffer and the buffer's `version()` when it was
     /// marked. Read through `preview()`, which drops it once the buffer
     /// changed.
@@ -284,6 +286,7 @@ impl Editor {
         let mut ed = Self {
             buffers: Vec::new(),
             clean_reload_seq: 0,
+            clean_reload_queue: std::collections::VecDeque::new(),
             preview_tab: None,
             find_action: None,
             groups: vec![TabGroup::new(0)],
@@ -4390,6 +4393,49 @@ mod tests {
                 ms(read + apply)
             );
         }
+        // All rewritten again, applied in turns of `CLEAN_RELOAD_TURN`.
+        let again = rewritten.clone() + "    let again = 2;\n";
+        for i in 0..50 {
+            let path = dir.join(format!("t{i:02}.rs"));
+            std::fs::write(&path, &again).unwrap();
+            let f = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+            f.set_modified(SystemTime::now() + Duration::from_secs(20)).unwrap();
+        }
+        let mut sink = Vec::new();
+        let (seq, reads) = ed.clean_reload_requests();
+        let texts = read_clean(reads);
+        assert!(ed.queue_clean_reloads(seq, texts));
+        let (mut total, mut turns, mut longest) = (0, 0, Duration::ZERO);
+        while ed.clean_reloads_pending() {
+            let t = Instant::now();
+            total += ed.apply_queued_clean_reloads(t + CLEAN_RELOAD_TURN, &mut sink);
+            longest = longest.max(t.elapsed());
+            turns += 1;
+        }
+        assert_eq!(total, 50, "all rewritten, spread");
+        eprintln!("all rewritten, spread: {turns} turns, longest turn (main thread) {:.2} ms", ms(longest));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clean_reload_request_drops_the_queue() {
+        let dir = reload_dir("clean-reload-queue-drop");
+        let mut ed = Editor::new(&Config::default());
+        for n in ["a.txt", "b.txt"] {
+            let p = dir.join(n);
+            std::fs::write(&p, "old\n").unwrap();
+            ed.open_text(p.clone(), "old\n", false, &Theme::default());
+            std::fs::write(&p, "new\n").unwrap();
+            let f = std::fs::OpenOptions::new().write(true).open(&p).unwrap();
+            f.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(10)).unwrap();
+        }
+        let (seq, reads) = ed.clean_reload_requests();
+        assert!(ed.queue_clean_reloads(seq, read_clean(reads)));
+        let past = std::time::Instant::now() - std::time::Duration::from_millis(1);
+        assert_eq!(ed.apply_queued_clean_reloads(past, &mut Vec::new()), 1);
+        assert!(ed.clean_reloads_pending());
+        let _ = ed.clean_reload_requests();
+        assert!(!ed.clean_reloads_pending(), "a new request drops what waits");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
