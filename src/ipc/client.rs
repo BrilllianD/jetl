@@ -59,6 +59,8 @@ fn wait_for(deadline: Duration, mut done: impl FnMut() -> bool) -> bool {
     }
 }
 
+/// Test entry: `ask_locked` on the socket of `exe_path()` with a fixed build (so it never
+/// refreshes) and the caller's spawn.
 #[cfg(test)]
 pub(crate) fn ask_with(
     runtime_dir: &Path,
@@ -492,5 +494,35 @@ mod tests {
         let got = ask_with(&root.join("rt"), &root, &lines(&["grep a"]), "b", &mut || Err(io::Error::other("no spawn")));
         assert!(got.is_err());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Catches: `spawn_daemon` running `exe_path()` (or anything but `exe`), lost `--serve` or
+    /// root arguments, a lost `XDG_RUNTIME_DIR`.
+    #[test]
+    fn spawn_daemon_runs_the_given_exe() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tmp("client-spawn-exe");
+        let root = dir.join("root");
+        std::fs::create_dir_all(&root).unwrap();
+        let script = dir.join("fake-jetl");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\nprintf '%s\\n%s\\n%s\\n' \"$1\" \"$2\" \"$XDG_RUNTIME_DIR\" > \"$0.tmp\"\nmv \"$0.tmp\" \"$0.ran\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let end = Instant::now() + Duration::from_secs(1);
+        loop {
+            match spawn_daemon(&dir.join("rt/jetl"), &root, &script) {
+                Ok(()) => break,
+                Err(e) if e.raw_os_error() == Some(libc::ETXTBSY) && Instant::now() < end => std::thread::sleep(Duration::from_millis(20)),
+                Err(e) => panic!("spawn_daemon: {e}"),
+            }
+        }
+        let ran = dir.join("fake-jetl.ran");
+        assert!(wait_for(Duration::from_secs(5), || ran.exists()), "the given exe did not run");
+        let want = format!("--serve\n{}\n{}\n", root.display(), dir.join("rt").display());
+        assert_eq!(std::fs::read_to_string(&ran).unwrap(), want);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

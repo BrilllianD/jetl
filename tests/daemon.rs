@@ -214,3 +214,29 @@ fn two_binaries_keep_their_own_daemons() {
     }
     let _ = std::fs::remove_dir_all(&e.dir);
 }
+
+/// Catches: `ask` (or `exe_path`) using the raw `current_exe`: the socket and the spawn then name
+/// "<path> (deleted)", no daemon comes up and the answer is headless.
+#[test]
+fn replaced_client_uses_the_new_daemon() {
+    use std::io::Write;
+    let mut e = env("replaced-client");
+    let bin = e.dir.join("bin/jetl");
+    std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+    std::fs::copy(env!("CARGO_BIN_EXE_jetl"), &bin).unwrap();
+    std::fs::File::options().write(true).open(&bin).unwrap().set_modified(UNIX_EPOCH + Duration::from_secs(1)).unwrap();
+    e.exe = std::fs::canonicalize(&bin).unwrap();
+    let mut client: Child = retry_busy("spawn client", || {
+        e.jetl(&e.exe).args(["--query", "--root"]).arg(&e.root).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()
+    });
+    // The running client's /proc/self/exe now ends in " (deleted)".
+    let rebuilt = e.dir.join("bin/jetl.new");
+    std::fs::copy(env!("CARGO_BIN_EXE_jetl"), &rebuilt).unwrap();
+    std::fs::rename(&rebuilt, &bin).unwrap();
+    client.stdin.take().unwrap().write_all(b"grep alpha\n").unwrap();
+    let got = client.wait_with_output().unwrap();
+    assert_eq!(got.stdout, e.query(true).stdout);
+    assert!(e.connects(5), "no daemon of the replaced path came up");
+    e.stop();
+    let _ = std::fs::remove_dir_all(&e.dir);
+}
