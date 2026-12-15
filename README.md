@@ -88,21 +88,26 @@ built-in terminal and a Run window, all driven by JetBrains-style key bindings a
 
 ### Release tarball
 
-Download `jetl-0.18.0-x86_64-unknown-linux-gnu.tar.gz` (and its `.sha256`), extract it, and put
-the `jetl` binary on your `PATH`, for example in `~/.local/bin`:
+Download `jetl-<version>-x86_64-unknown-linux-gnu.tar.gz` and its `.sha256` from the
+[GitHub releases page](https://github.com/BrilllianD/jetl/releases), extract it, and put the
+`jetl` binary on your `PATH`, for example in `~/.local/bin`. Each `v*` tag pushed to GitHub builds
+these two files with `.github/workflows/release.yml`.
 
-    sha256sum -c jetl-0.18.0-x86_64-unknown-linux-gnu.tar.gz.sha256
-    tar xzf jetl-0.18.0-x86_64-unknown-linux-gnu.tar.gz
-    install -Dm755 jetl-0.18.0-x86_64-unknown-linux-gnu/jetl ~/.local/bin/jetl
+    sha256sum -c jetl-<version>-x86_64-unknown-linux-gnu.tar.gz.sha256
+    tar xzf jetl-<version>-x86_64-unknown-linux-gnu.tar.gz
+    install -Dm755 jetl-<version>-x86_64-unknown-linux-gnu/jetl ~/.local/bin/jetl
 
 Run the commands in the directory that holds both downloaded files. The archive unpacks to
-`jetl-0.18.0-x86_64-unknown-linux-gnu/`, which holds `jetl`, `README.md`, `LICENSE`,
+`jetl-<version>-x86_64-unknown-linux-gnu/`, which holds `jetl`, `README.md`, `LICENSE`,
 `CHANGELOG.md`, `docs/` (`CONFIG.md`, `KEYMAP.md`) and `licenses/queries/` (the licenses of the
 bundled highlight queries).
 
 ### Arch Linux
 
-    sudo pacman -U jetl-bin-0.18.0-1-x86_64.pkg.tar.zst
+The package is built locally with `scripts/package.sh --arch` (see below) and is not on the
+releases page.
+
+    sudo pacman -U jetl-bin-<version>-1-x86_64.pkg.tar.zst
 
 ### From source
 

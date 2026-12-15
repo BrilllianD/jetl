@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Pushing a `v*` tag to the GitHub mirror builds the Linux x86_64 release tarball and publishes it with its `.sha256` on the GitHub releases page, with the version's changelog section as release notes (yman 113).
+
 ### Changed
 
 - While the Switcher is open, the tool strip and the toolbar show no hover tooltip and a pending run configuration menu does not open, as with every other overlay (yman 661).
