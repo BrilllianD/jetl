@@ -519,7 +519,10 @@ pub(super) fn region_folds(rope: &Rope, comment: Option<&str>, syntax: Option<&S
 /// injections); `None` without a syntax or a host tree.
 fn fold_syntax<'a>(syntax: &'a mut Option<Syntax>, rope: &Rope) -> Option<&'a Syntax> {
     let s = syntax.as_mut()?;
-    s.reparse(rope);
+    // While a parse is pending the frame reads the old tree, already moved by `note_change`.
+    if !s.parse_pending() {
+        s.reparse(rope);
+    }
     s.tree()?;
     Some(&*s)
 }
@@ -536,7 +539,9 @@ impl Buffer {
         }
         let rope = self.rope().clone();
         let folds = region_folds(&rope, comment, fold_syntax(&mut self.syntax, &rope));
-        self.region_cache = Some((self.version(), comment, folds.clone()));
+        if !self.syntax.as_ref().is_some_and(Syntax::parse_pending) {
+            self.region_cache = Some((self.version(), comment, folds.clone()));
+        }
         folds
     }
 
@@ -551,7 +556,9 @@ impl Buffer {
             return folds.clone();
         }
         let folds = self.find_candidates(&lines);
-        self.fold_cache = Some((self.version(), lines, folds.clone()));
+        if !self.syntax.as_ref().is_some_and(Syntax::parse_pending) {
+            self.fold_cache = Some((self.version(), lines, folds.clone()));
+        }
         folds
     }
 
@@ -641,8 +648,12 @@ impl Buffer {
     /// The regions that can fold holding `line` (as header or hidden
     /// line), innermost first.
     pub fn fold_chain(&mut self, line: usize) -> Vec<Fold> {
-        let regions = if self.patch.is_some() { Vec::new() } else { self.regions() };
+        // A command: it reads a fully parsed tree.
         let rope = self.rope().clone();
+        if let Some(s) = &mut self.syntax {
+            s.reparse(&rope);
+        }
+        let regions = if self.patch.is_some() { Vec::new() } else { self.regions() };
         let rope = &rope;
         let marks = marker_lines(&regions, rope);
         let patch = self.patch.as_ref().map(|p| p.folds(rope));
@@ -875,6 +886,32 @@ pub(crate) mod tests {
         let n = b.rope().len_lines();
         let rope = b.rope().clone();
         b.fold_candidates(0..n).iter().map(|f| f.lines(&rope).unwrap()).collect()
+    }
+
+    /// While a parse is pending the candidates come from the old tree and are not cached; after it completes
+    /// they equal those of a fresh parse of the edited text.
+    #[cfg(feature = "lang-rust")]
+    #[test]
+    fn fold_marks_after_a_pending_parse_match_a_fresh_parse() {
+        use crate::editor::undo::{Change, TxKind};
+        use std::time::Instant;
+        let marks = |b: &mut Buffer| b.fold_candidates(0..50).iter().map(|f| (f.start, f.end)).collect::<Vec<_>>();
+        let body: String = (0..2000).map(|k| format!("fn f{k}() {{\n    let x = {k};\n}}\n")).collect();
+        let mut b = buf("a.rs", &body);
+        let rope = b.rope().clone();
+        b.syntax.as_mut().unwrap().reparse(&rope);
+        let before = marks(&mut b);
+        b.apply(vec![Change::replace(0, "", "fn g() {\n}\n{")], Selection::point(0), TxKind::Other);
+        let rope = b.rope().clone();
+        let mut fresh = buf("a.rs", &rope.to_string());
+        let expected = marks(&mut fresh);
+        assert_ne!(expected, before, "the edit must change the marks");
+        assert!(!b.syntax.as_mut().unwrap().reparse_within(&rope, Instant::now()), "the zero deadline must cut the parse");
+        let pending = marks(&mut b);
+        assert!(b.syntax.as_ref().unwrap().parse_pending());
+        assert_ne!(pending, expected, "the old tree gives the old marks");
+        while !b.syntax.as_mut().unwrap().reparse_within(&rope, Instant::now()) {}
+        assert_eq!(marks(&mut b), expected);
     }
 
     #[cfg(all(feature = "lang-md", feature = "lang-rust"))]

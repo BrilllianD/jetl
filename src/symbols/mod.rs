@@ -267,6 +267,8 @@ pub fn enclosing(symbols: &[Symbol], line: usize) -> Vec<&Symbol> {
 pub struct ScopeCache {
     /// Buffer version and language name the symbols were extracted for.
     key: Option<(u64, &'static str)>,
+    /// Extracted from a tree whose parse was pending.
+    stale: bool,
     symbols: Vec<Symbol>,
 }
 
@@ -277,17 +279,21 @@ impl ScopeCache {
     pub fn symbols(&mut self, syntax: Option<&mut Syntax>, rope: &Rope, version: u64) -> &[Symbol] {
         let Some(syn) = syntax else {
             self.key = None;
+            self.stale = false;
             self.symbols.clear();
             return &self.symbols;
         };
         let key = (version, syn.def.name);
-        if self.key != Some(key) {
+        if self.key != Some(key) || (self.stale && !syn.parse_pending()) {
             self.symbols = if syn.def.tags_query().is_some() {
-                syn.reparse(rope);
+                if !syn.parse_pending() {
+                    syn.reparse(rope);
+                }
                 syn.tree().map(|t| extract(syn.def, t, rope)).unwrap_or_default()
             } else {
                 Vec::new()
             };
+            self.stale = syn.parse_pending();
             self.key = Some(key);
         }
         &self.symbols
@@ -452,6 +458,32 @@ mod tests {
         assert_eq!(at(5), ["b", "b1"]);
         assert_eq!(at(4), ["a", "a1"]);
         assert!(at(20).is_empty());
+    }
+
+    #[cfg(feature = "lang-rust")]
+    #[test]
+    fn scope_cache_re_extracts_after_a_pending_parse() {
+        use std::time::Instant;
+        let def = crate::editor::syntax::language_for_name("rust").unwrap();
+        let theme = crate::config::theme::Theme::default();
+        let names = |s: &[Symbol]| s.iter().map(|s| (s.name.to_string(), s.start_line)).collect::<Vec<_>>();
+        let mut rope = Rope::from_str(&(0..2000).map(|k| format!("fn f{k}() {{}}\n")).collect::<String>());
+        let mut syn = Syntax::new(def, &theme).unwrap();
+        let mut cache = ScopeCache::default();
+        let before = names(cache.symbols(Some(&mut syn), &rope, 1));
+        let text = "fn g() {}\n{";
+        rope.insert(0, text);
+        syn.note_change(&rope, 0, 0, text.chars().count(), "", text);
+        let mut fresh = Syntax::new(def, &theme).unwrap();
+        let expected = names(ScopeCache::default().symbols(Some(&mut fresh), &rope, 1));
+        assert_ne!(expected, before);
+        assert!(expected.iter().any(|(n, _)| n == "g"));
+        assert!(!syn.reparse_within(&rope, Instant::now()), "the zero deadline must cut the parse");
+        let pending = names(cache.symbols(Some(&mut syn), &rope, 2));
+        assert!(syn.parse_pending());
+        assert!(!pending.iter().any(|(n, _)| n == "g"), "the old tree has no g");
+        while !syn.reparse_within(&rope, Instant::now()) {}
+        assert_eq!(names(cache.symbols(Some(&mut syn), &rope, 2)), expected);
     }
 
     #[cfg(feature = "lang-rust")]

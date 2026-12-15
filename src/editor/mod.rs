@@ -1545,6 +1545,9 @@ impl Editor {
                 } else {
                     let line = b.cursor_line_col().0;
                     let (rope, version) = (b.rope().clone(), b.version());
+                    if let Some(s) = &mut b.syntax {
+                        s.reparse(&rope);
+                    }
                     let syms = b.scopes.symbols(b.syntax.as_mut(), &rope, version);
                     match method_target(syms, line, forward) {
                         Some((l, c)) => b.goto_line(l, c),

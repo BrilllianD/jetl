@@ -410,6 +410,9 @@ impl Buffer {
         if frame_line >= self.rope.len_lines() {
             return None;
         }
+        if let Some(s) = &mut self.syntax {
+            s.reparse(&self.rope);
+        }
         let syms = self.scopes.symbols(self.syntax.as_mut(), &self.rope, self.version);
         let callable = |s: &&crate::symbols::Symbol| crate::symbols::graph::CALLABLE.contains(&s.kind);
         // The C and C++ tags query ranges a function over its declarator only, so no symbol encloses a line of its
@@ -424,9 +427,6 @@ impl Buffer {
             .or_else(|| syms.iter().filter(|_| declarator_only).filter(callable).map(|s| s.start_line).filter(|&l| l <= frame_line).max())
             .unwrap_or(frame_line);
         let start = start.max(frame_line + 1 - MAX_VALUE_LINES.min(frame_line + 1));
-        if let Some(s) = &mut self.syntax {
-            s.reparse(&self.rope);
-        }
         Some(start..frame_line + 1)
     }
 

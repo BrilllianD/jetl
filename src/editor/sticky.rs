@@ -119,8 +119,10 @@ pub(super) fn draw(
     }
     // Colours of the pinned lines, kept apart from the view's one-window
     // highlight cache so that is not evicted every frame.
-    if st.hl_key != Some((b.id, b.version())) {
-        st.hl_key = Some((b.id, b.version()));
+    // Colours read from a pending parse's old tree are not kept.
+    let settled = !b.syntax.as_ref().is_some_and(|s| s.parse_pending());
+    if !settled || st.hl_key != Some((b.id, b.version())) {
+        st.hl_key = settled.then_some((b.id, b.version()));
         st.hl.clear();
     }
     for p in &pins {
