@@ -297,11 +297,16 @@ pub fn tree_key(root: &Path) -> Option<u64> {
     Some(fnv1a64(&buf))
 }
 
+/// Git for the cache key: a repository's `core.fsmonitor` hook may lie about changes or run code of a nested repository.
+fn key_git(dir: &Path, a: &[&str]) -> anyhow::Result<crate::git::cli::CliOutput> {
+    git_blocking(dir, &args(&[&["-c", "core.fsmonitor=false"], a].concat()))
+}
+
 /// Key of one repository at `dir`: HEAD plus every status entry with its content;
 /// a directory entry recurses into the nested repository it holds.
 fn repo_key(dir: &Path, depth: u8) -> Option<u64> {
     use std::os::unix::ffi::OsStrExt;
-    let top = git_blocking(dir, &args(&["rev-parse", "--show-toplevel"])).ok().filter(|o| o.ok)?;
+    let top = key_git(dir, &["rev-parse", "--show-toplevel"]).ok().filter(|o| o.ok)?;
     let top = std::path::PathBuf::from(std::ffi::OsStr::from_bytes(top.stdout.strip_suffix(b"\n").unwrap_or(&top.stdout)));
     // a plain directory entry inside a repository reports the parent as toplevel and
     // would otherwise be keyed as the parent again, hiding its content
@@ -309,19 +314,17 @@ fn repo_key(dir: &Path, depth: u8) -> Option<u64> {
         return None;
     }
     let mut buf = Vec::new();
-    let head = git_blocking(dir, &args(&["rev-parse", "-q", "--verify", "HEAD"])).ok()?;
+    let head = key_git(dir, &["rev-parse", "-q", "--verify", "HEAD"]).ok()?;
     if head.ok {
         buf.extend_from_slice(head.stdout.trim_ascii());
     } else {
         buf.extend_from_slice(b"unborn");
     }
     buf.push(b'\n');
-    let status = git_blocking(
-        dir,
-        &args(&["--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=none"]),
-    )
-    .ok()
-    .filter(|o| o.ok)?;
+    let status =
+        key_git(dir, &["--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=none"])
+            .ok()
+            .filter(|o| o.ok)?;
     for (xy, path, orig) in status_entries(&status.stdout) {
         buf.extend_from_slice(&xy);
         buf.extend_from_slice(&path);
@@ -426,6 +429,32 @@ mod tests {
         run(&["add", "a.txt"]);
         run(&["commit", "-qm", "one"]);
         d
+    }
+
+    #[test]
+    fn tree_key_ignores_fsmonitor_hook() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = repo("fsmon");
+        let marker = root("fsmon-mark").join("ran");
+        let hook = root("fsmon-hook").join("hook");
+        std::fs::write(&hook, format!("#!/bin/sh\ntouch '{}'\nprintf 'tok\\0'\n", marker.display())).unwrap();
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let git = |a: &[&str]| {
+            let out = crate::git::cli::test_git().arg("-C").arg(&d).args(a).output().unwrap();
+            assert!(out.status.success(), "git {a:?}: {}", String::from_utf8_lossy(&out.stderr));
+        };
+        git(&["config", "core.fsmonitor", hook.to_str().unwrap()]);
+        git(&["config", "core.fsmonitorHookVersion", "2"]);
+        git(&["update-index", "--fsmonitor"]);
+        git(&["status"]);
+        let _ = std::fs::remove_file(&marker);
+        let k1 = tree_key(&d);
+        std::fs::write(d.join("a.txt"), "2").unwrap();
+        let k2 = tree_key(&d);
+        // catches: repo_key running git without -c core.fsmonitor=false
+        assert!(!marker.exists(), "fsmonitor hook ran");
+        assert!(k1.is_some() && k2.is_some());
+        assert_ne!(k1, k2);
     }
 
     #[test]
