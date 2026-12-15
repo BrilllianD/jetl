@@ -929,6 +929,45 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Catches `inflight.clear()` removed from `LspService::reset`. The old
+    /// server's own late answer is dropped by its server id, so the answer is
+    /// forged through the restarted server's id: only the cleared inflight
+    /// slot rejects it.
+    #[tokio::test]
+    async fn an_answer_from_before_a_restart_is_dropped() {
+        use crate::lsp::caps::HOVER;
+        use crate::lsp::{DocTag, PendingTag};
+        let hover = |text: &str| json!({"contents": {"kind": "markdown", "value": text}});
+        let (mut app, dir) = test_app("lsp-restart-inflight");
+        let mut caps = incremental();
+        caps["hoverProvider"] = json!(true);
+        let mut servers = with_fake_servers(&mut app, caps);
+        let mut server = open_on_server(&mut app, &mut servers, "a.rs", "fn main() {}\n").await;
+        app.perform(Action::Lsp(LspAction::QuickDoc));
+        server.recv("textDocument/hover").await;
+        let seq = app.lsp.inflight[HOVER].seq;
+        let (buffer, pos) = app.caret_position().unwrap();
+        let version = app.editor.active_buffer().unwrap().version();
+        let group = app.editor.focused_group().id;
+        let old = PendingTag::Hover(DocTag { buffer, version, pos, seq, group });
+
+        app.lsp_restart();
+        let mut server = servers.try_recv().expect("restarted");
+        handle_next(&mut app, |m| matches!(m, AppMsg::Lsp(LspMsg::Started { .. }))).await;
+        server.recv("textDocument/didOpen").await;
+        let (generation, id) = (app.workspace.generation, app.lsp.clients["rust-analyzer"].id);
+        app.handle_msg(AppMsg::Lsp(LspMsg::Response { generation, server: id, tag: old, result: Ok(hover("old")) }));
+        assert!(app.hover.is_none(), "an answer to a request from before the restart");
+
+        // A fresh hover after the restart still opens.
+        app.perform(Action::Lsp(LspAction::QuickDoc));
+        let request = server.recv("textDocument/hover").await["id"].as_i64().unwrap();
+        server.respond(request, hover("new"));
+        handle_next(&mut app, is_lsp).await;
+        assert_eq!(app.hover.as_ref().unwrap().lines()[0].text, "new");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[tokio::test]
     async fn a_rename_that_changes_the_language_moves_the_document() {
         let (mut app, dir) = test_app("lsp-rename-language");
