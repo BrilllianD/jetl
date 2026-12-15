@@ -4333,6 +4333,78 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn clean_reload_spread_matches_one_shot() {
+        use std::time::{Duration, Instant, SystemTime};
+        let dir = reload_dir("clean-reload-spread");
+        let names = ["a", "b", "c", "d"];
+        let paths: Vec<PathBuf> = names.iter().map(|n| dir.join(format!("{n}.txt"))).collect();
+        let mut one = Editor::new(&Config::default());
+        let mut spread = Editor::new(&Config::default());
+        for p in &paths {
+            std::fs::write(p, "old\n").unwrap();
+            for ed in [&mut one, &mut spread] {
+                ed.open_text(p.clone(), "old\n", false, &Theme::default());
+            }
+        }
+        // Each call writes `<prefix>-<x>` into file x, its mtime `secs` ahead.
+        let rewrite = |prefix: &str, secs: u64| {
+            for (n, p) in names.iter().zip(&paths) {
+                std::fs::write(p, format!("{prefix}-{n}\n")).unwrap();
+                let f = std::fs::OpenOptions::new().write(true).open(p).unwrap();
+                f.set_modified(SystemTime::now() + Duration::from_secs(secs)).unwrap();
+            }
+        };
+        let passed = || Instant::now() - Duration::from_millis(1);
+        let texts_of = |ed: &Editor| ed.buffers.iter().map(|b| b.text()).collect::<Vec<_>>();
+        let mut sink = Vec::new();
+
+        // Spread over turns equals one shot; a passed deadline is one tab a turn.
+        rewrite("new", 10);
+        let (seq, reads) = one.clean_reload_requests();
+        assert_eq!(one.apply_clean_reloads(seq, read_clean(reads), &mut sink), 4);
+        let (seq, reads) = spread.clean_reload_requests();
+        assert!(spread.queue_clean_reloads(seq, read_clean(reads)));
+        let mut turns = 0;
+        while spread.clean_reloads_pending() {
+            assert_eq!(spread.apply_queued_clean_reloads(passed(), &mut sink), 1);
+            turns += 1;
+        }
+        assert_eq!(turns, 4);
+        let want: Vec<String> = names.iter().map(|n| format!("new-{n}\n")).collect();
+        assert_eq!(texts_of(&one), want);
+        assert_eq!(texts_of(&spread), want);
+
+        // A tab dirtied between turns is skipped and answers a conflict.
+        rewrite("newer", 20);
+        let (seq, reads) = spread.clean_reload_requests();
+        assert!(spread.queue_clean_reloads(seq, read_clean(reads)));
+        assert_eq!(spread.apply_queued_clean_reloads(passed(), &mut sink), 1);
+        spread.buffers[2].insert("x", TxKind::Typing);
+        assert_eq!(spread.apply_queued_clean_reloads(passed(), &mut sink), 1, "b");
+        assert_eq!(spread.apply_queued_clean_reloads(passed(), &mut sink), 0, "c is skipped");
+        assert_eq!(spread.apply_queued_clean_reloads(passed(), &mut sink), 1, "d");
+        assert!(!spread.clean_reloads_pending());
+        let t = texts_of(&spread);
+        assert_eq!((t[0].as_str(), t[1].as_str(), t[3].as_str()), ("newer-a\n", "newer-b\n", "newer-d\n"));
+        assert!(spread.buffers[2].dirty());
+        assert!(t[2].contains('x') && t[2].contains("new-c"), "c keeps its edit: {:?}", t[2]);
+        assert_eq!(spread.on_disk_change(&paths[2]), DiskChange::Conflict(2));
+
+        // A new request drops what waits; its older number queues nothing.
+        rewrite("newest", 30);
+        let (old_seq, reads) = spread.clean_reload_requests();
+        let old_texts = read_clean(reads.clone());
+        assert!(spread.queue_clean_reloads(old_seq, read_clean(reads)));
+        assert_eq!(spread.apply_queued_clean_reloads(passed(), &mut sink), 1);
+        assert!(spread.clean_reloads_pending());
+        let _ = spread.clean_reload_requests();
+        assert!(!spread.clean_reloads_pending(), "a new request drops the queue");
+        assert!(!spread.queue_clean_reloads(old_seq, old_texts));
+        assert!(!spread.clean_reloads_pending());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// `cargo test --release --lib reload_clean_50_tabs_timing -- --ignored --nocapture`.
     #[test]
     #[ignore]
