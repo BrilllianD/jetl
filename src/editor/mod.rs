@@ -4042,7 +4042,7 @@ mod tests {
         ed.buffers[0].disk_mtime = Some(std::time::UNIX_EPOCH);
         std::fs::write(&path, "new\n").unwrap();
         let mut sink = Vec::new();
-        assert!(ed.reload_clean(&path, "new\n".into(), &mut sink));
+        assert!(ed.reload_clean(&path, "new\n".into(), crate::editor::buffer::file_mtime(&path), &mut sink));
         assert_eq!(ed.buffers[0].text(), "new\n");
         let [Capture { path: p, text: CaptureText::Rope(r), kind: Kind::BeforeReload, .. }] = sink.as_slice() else {
             panic!("one capture: {sink:?}")
@@ -4053,7 +4053,10 @@ mod tests {
         std::fs::write(&path, "newer\n").unwrap();
         ed.buffers[0].disk_mtime = Some(std::time::UNIX_EPOCH);
         ed.buffers[0].insert("x", TxKind::Typing);
-        assert!(!ed.reload_clean(&path, "newer\n".into(), &mut sink), "unsaved edits are not reloaded");
+        assert!(
+            !ed.reload_clean(&path, "newer\n".into(), crate::editor::buffer::file_mtime(&path), &mut sink),
+            "unsaved edits are not reloaded"
+        );
         let (seq, reads) = ed.clean_reload_requests();
         assert_eq!(ed.apply_clean_reloads(seq, read_clean(reads), &mut sink), 0);
         ed.buffers[0].undo();
@@ -4126,11 +4129,11 @@ mod tests {
         let id = mark_preview(&mut ed, "a.txt");
         let mut sink = Vec::new();
         ed.buffers[0].disk_mtime = Some(std::time::UNIX_EPOCH);
-        assert!(ed.reload_clean(&path, "new\n".into(), &mut sink));
+        assert!(ed.reload_clean(&path, "new\n".into(), crate::editor::buffer::file_mtime(&path), &mut sink));
         assert_eq!(ed.buffers[0].text(), "new\n");
         assert_eq!(ed.preview(), Some(id));
         ed.buffers[0].disk_mtime = Some(std::time::UNIX_EPOCH);
-        assert!(ed.reload_clean_bytes(&path, b"newer\n".to_vec(), &mut sink));
+        assert!(ed.reload_clean_bytes(&path, b"newer\n".to_vec(), crate::editor::buffer::file_mtime(&path), &mut sink));
         assert_eq!(ed.buffers[0].text(), "newer\n");
         assert_eq!(ed.preview(), Some(id));
         let _ = std::fs::remove_dir_all(&dir);
@@ -4176,7 +4179,7 @@ mod tests {
         ed.open_text(path.clone(), "old\n", false, &Theme::default());
         ed.buffers[0].disk_mtime = Some(std::time::UNIX_EPOCH);
         let mut sink = Vec::new();
-        assert!(ed.reload_clean_bytes(&path, b"a\xffb\n".to_vec(), &mut sink));
+        assert!(ed.reload_clean_bytes(&path, b"a\xffb\n".to_vec(), crate::editor::buffer::file_mtime(&path), &mut sink));
         let b = &ed.buffers[0];
         assert_eq!(b.text(), "a\u{FFFD}b\n");
         assert!(b.lossy && !b.dirty());
@@ -4196,7 +4199,7 @@ mod tests {
         ed.open_text(path.clone(), "a\u{FFFD}\n", true, &Theme::default());
         assert!(ed.buffers[0].lossy);
         ed.buffers[0].disk_mtime = Some(std::time::UNIX_EPOCH);
-        assert!(ed.reload_clean_bytes(&path, b"fine\n".to_vec(), &mut Vec::new()));
+        assert!(ed.reload_clean_bytes(&path, b"fine\n".to_vec(), crate::editor::buffer::file_mtime(&path), &mut Vec::new()));
         assert_eq!(ed.buffers[0].text(), "fine\n");
         assert!(!ed.buffers[0].lossy);
         let _ = std::fs::remove_dir_all(&dir);
@@ -4210,7 +4213,7 @@ mod tests {
         ed.open_text(path.clone(), "", false, &Theme::default());
         assert!(ed.buffers[0].disk_mtime.is_none());
         std::fs::write(&path, "new\n").unwrap();
-        assert!(ed.reload_clean_bytes(&path, b"new\n".to_vec(), &mut Vec::new()));
+        assert!(ed.reload_clean_bytes(&path, b"new\n".to_vec(), crate::editor::buffer::file_mtime(&path), &mut Vec::new()));
         assert_eq!(ed.buffers[0].text(), "new\n");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -4224,7 +4227,7 @@ mod tests {
         ed.open_text(path.clone(), "old\n", false, &Theme::default());
         ed.buffers[0].disk_mtime = Some(std::time::UNIX_EPOCH);
         let mut sink = Vec::new();
-        assert!(!ed.reload_clean_bytes(&path, b"a\0b\n".to_vec(), &mut sink));
+        assert!(!ed.reload_clean_bytes(&path, b"a\0b\n".to_vec(), crate::editor::buffer::file_mtime(&path), &mut sink));
         assert_eq!(ed.buffers[0].text(), "old\n");
         assert!(sink.is_empty());
         let _ = std::fs::remove_dir_all(&dir);

@@ -1302,7 +1302,7 @@ mod tests {
         assert_ne!(ed.focused, first);
         ed.buffers[0].disk_mtime = Some(std::time::UNIX_EPOCH);
         let mut sink = Vec::new();
-        assert!(ed.reload_clean(&path, new.clone(), &mut sink));
+        assert!(ed.reload_clean(&path, new.clone(), crate::editor::buffer::file_mtime(&path), &mut sink));
         assert_eq!(ed.buffers[0].text(), new);
         let line = |ed: &Editor| ed.active_buffer().unwrap().cursor_line_col();
         // The live view (right group).

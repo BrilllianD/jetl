@@ -632,11 +632,7 @@ impl App {
             for &(k, i) in &kept {
                 let f = &set.files[k];
                 if let Some(ReadFile { mtime, bytes: Ok(bytes) }) = files.get(k) {
-                    let reloaded = self.editor.reload_clean_bytes(&f.path, bytes.clone(), &mut sink);
-                    if reloaded && mtime.is_some() {
-                        // The stamp of the read, not of the file now (see `file_loaded`).
-                        self.editor.buffers[i].disk_mtime = *mtime;
-                    }
+                    self.editor.reload_clean_bytes(&f.path, bytes.clone(), *mtime, &mut sink);
                 }
                 self.editor.buffers[i].set_bookmarks(&f.bookmarks);
             }

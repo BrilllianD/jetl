@@ -187,7 +187,7 @@ impl App {
         let result = match result {
             Ok(bytes) if is_image => {
                 let mut sink = Vec::new();
-                if self.editor.reload_clean_bytes(&path, bytes, &mut sink) {
+                if self.editor.reload_clean_bytes(&path, bytes, mtime, &mut sink) {
                     tracing::info!("reloaded image {} after an outside change", path.display());
                 }
                 for c in sink {
@@ -203,7 +203,7 @@ impl App {
             Err(e) => return tracing::debug!("reload {}: {e}", path.display()),
         };
         let mut sink = Vec::new();
-        if self.editor.reload_clean(&path, text, &mut sink) {
+        if self.editor.reload_clean(&path, text, mtime, &mut sink) {
             tracing::info!("reloaded {} after an outside change", path.display());
         }
         for c in sink {

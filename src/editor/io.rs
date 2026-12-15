@@ -82,8 +82,9 @@ impl Editor {
 
     /// Swap in the disk text of `path` if its tab still has no unsaved
     /// edits and the file still differs from what the tab last saw. The
-    /// text replaced goes to `sink` as a local history snapshot.
-    pub fn reload_clean(&mut self, path: &Path, text: String, sink: &mut Vec<Capture>) -> bool {
+    /// text replaced goes to `sink` as a local history snapshot. `mtime` is
+    /// the file's stamp taken before `text` was read.
+    pub fn reload_clean(&mut self, path: &Path, text: String, mtime: Option<SystemTime>, sink: &mut Vec<Capture>) -> bool {
         let Some(i) = self.index_of(path) else { return false };
         let id = self.buffers[i].id;
         let keep = self.preview() == Some(id);
@@ -91,7 +92,7 @@ impl Editor {
         if b.dirty() || !b.changed_on_disk() {
             return false;
         }
-        if let Some(old) = replace_with_disk_text(b, text, false, path) {
+        if let Some(old) = replace_with_disk_text(b, text, false, mtime) {
             sink.push(Capture::rope(path.to_path_buf(), old, Kind::BeforeReload));
         }
         if keep {
@@ -104,20 +105,20 @@ impl Editor {
     /// lossily and marks the tab lossy; a NUL in the first 8192 bytes means
     /// binary and the tab is left alone. An image tab decodes the bytes and
     /// swaps the image in; bytes that do not decode leave the old one.
-    pub fn reload_clean_bytes(&mut self, path: &Path, bytes: Vec<u8>, sink: &mut Vec<Capture>) -> bool {
+    pub fn reload_clean_bytes(&mut self, path: &Path, bytes: Vec<u8>, mtime: Option<SystemTime>, sink: &mut Vec<Capture>) -> bool {
         let Some(i) = self.index_of(path) else { return false };
         let id = self.buffers[i].id;
         let keep = self.preview() == Some(id);
         let b = &mut self.buffers[i];
         // A tab opened for a missing file has no mtime; the file now exists.
-        let appeared = b.disk_mtime.is_none() && super::buffer::file_mtime(path).is_some();
+        let appeared = b.disk_mtime.is_none() && mtime.is_some();
         if b.dirty() || !(b.changed_on_disk() || appeared) {
             return false;
         }
         if let Some(t) = b.image.as_deref_mut() {
             let Ok(image) = crate::ui::image::decode(&bytes) else { return false };
             t.set_image(image);
-            b.disk_mtime = super::buffer::file_mtime(path);
+            b.disk_mtime = mtime;
             return true;
         }
         if bytes[..bytes.len().min(8192)].contains(&0) {
@@ -127,7 +128,7 @@ impl Editor {
             Ok(text) => (text, false),
             Err(e) => (String::from_utf8_lossy(e.as_bytes()).into_owned(), true),
         };
-        if let Some(old) = replace_with_disk_text(b, text, lossy, path) {
+        if let Some(old) = replace_with_disk_text(b, text, lossy, mtime) {
             sink.push(Capture::rope(path.to_path_buf(), old, Kind::BeforeReload));
         }
         if keep {
@@ -170,7 +171,7 @@ impl Editor {
             {
                 continue;
             }
-            if self.reload_clean_bytes(&read.path, bytes, sink) {
+            if self.reload_clean_bytes(&read.path, bytes, mtime, sink) {
                 n += 1;
             }
         }
@@ -326,9 +327,10 @@ impl Editor {
         let Some(i) = self.index_of_id(id) else { return };
         let b = &mut self.buffers[i];
         let Some(path) = b.path.clone() else { return };
+        let mtime = buffer::file_mtime(&path);
         match std::fs::read(&path).map(String::from_utf8) {
             Ok(Ok(text)) => {
-                if let Some(old) = replace_with_disk_text(b, text, false, &path) {
+                if let Some(old) = replace_with_disk_text(b, text, false, mtime) {
                     let c = Capture::rope(path, old, Kind::BeforeReload);
                     cx.effects.push(Effect::History(crate::history::Request::Capture(c)));
                 }
@@ -599,9 +601,11 @@ pub(super) fn disk_conflict(b: &Buffer) -> bool {
 }
 
 /// Make `b` the clean text of `path` as read from disk, keeping the caret
-/// where it can stay. Returns the text replaced, when it differed.
-pub(super) fn replace_with_disk_text(b: &mut Buffer, text: String, lossy: bool, path: &Path) -> Option<ropey::Rope> {
-    b.disk_mtime = buffer::file_mtime(path);
+/// where it can stay. `mtime` is the file's stamp taken before `text` was
+/// read, so a write that lands during the reload is still seen as a change.
+/// Returns the text replaced, when it differed.
+pub(super) fn replace_with_disk_text(b: &mut Buffer, text: String, lossy: bool, mtime: Option<SystemTime>) -> Option<ropey::Rope> {
+    b.disk_mtime = mtime;
     b.autosave_conflict = false;
     b.lossy = lossy;
     // A rope clone is O(1); the worker makes it bytes.
