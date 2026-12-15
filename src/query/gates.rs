@@ -223,6 +223,20 @@ pub fn render(header: &str, run: &GateRun, cached: bool) -> String {
 
 type StatusEntry = (Vec<u8>, Vec<u8>, Vec<u8>);
 
+/// Parse `git ls-files -s -z`: the paths of gitlink entries (mode 160000), sorted, one per path over conflict stages.
+fn gitlinks(out: &[u8]) -> Vec<Vec<u8>> {
+    let mut paths = Vec::new();
+    for rec in out.split(|b| *b == 0).filter(|r| !r.is_empty()) {
+        let Some(tab) = rec.iter().position(|b| *b == b'\t') else { continue };
+        if rec.split(|b| *b == b' ').next() == Some(&b"160000"[..]) {
+            paths.push(rec[tab + 1..].to_vec());
+        }
+    }
+    paths.sort();
+    paths.dedup();
+    paths
+}
+
 /// Parse `git status --porcelain=v1 -z`: (XY, path, original path or empty), sorted by path.
 fn status_entries(out: &[u8]) -> Vec<StatusEntry> {
     let mut fields = out.split(|b| *b == 0).filter(|f| !f.is_empty());
@@ -287,7 +301,8 @@ const NESTED_MAX_DEPTH: u8 = 4;
 
 /// Fingerprint of the work tree for the result cache: HEAD, the gate file and the
 /// content of every changed, staged and untracked (not ignored) file; a nested
-/// repository or submodule is keyed by its own HEAD, status and content. `None`
+/// repository or submodule is keyed by its own HEAD, status and content, and every
+/// submodule in the index by whether it is checked out. `None`
 /// when the tree cannot be keyed (not a git work tree, unreadable path, a
 /// directory entry that is not a repository, nesting too deep): do not cache.
 pub fn tree_key(root: &Path) -> Option<u64> {
@@ -303,7 +318,7 @@ fn key_git(dir: &Path, a: &[&str]) -> anyhow::Result<crate::git::cli::CliOutput>
 }
 
 /// Key of one repository at `dir`: HEAD plus every status entry with its content;
-/// a directory entry recurses into the nested repository it holds.
+/// a directory entry recurses into the nested repository it holds, and so does every checked-out gitlink of the index.
 fn repo_key(dir: &Path, depth: u8) -> Option<u64> {
     use std::os::unix::ffi::OsStrExt;
     let top = key_git(dir, &["rev-parse", "--show-toplevel"]).ok().filter(|o| o.ok)?;
@@ -341,6 +356,23 @@ fn repo_key(dir: &Path, depth: u8) -> Option<u64> {
             continue;
         }
         digest(&full, &mut buf).ok()?;
+    }
+    // status hides a submodule that is clean, deinitialised, or ignored by its parent's config: take every gitlink from the index
+    let ls = key_git(dir, &["ls-files", "-s", "-z"]).ok().filter(|o| o.ok)?;
+    for path in gitlinks(&ls.stdout) {
+        let full = top.join(std::ffi::OsStr::from_bytes(&path));
+        buf.push(b'g');
+        buf.extend_from_slice(&path);
+        buf.push(0);
+        if std::fs::symlink_metadata(full.join(".git")).is_err() {
+            buf.push(b'0');
+            continue;
+        }
+        if depth + 1 > NESTED_MAX_DEPTH {
+            return None;
+        }
+        buf.push(b'1');
+        buf.extend_from_slice(&repo_key(&full, depth + 1)?.to_le_bytes());
     }
     Some(fnv1a64(&buf))
 }
@@ -525,6 +557,61 @@ mod tests {
         let k4 = tree_key(&d);
         assert!(k4.is_some());
         assert_ne!(k4, k3);
+    }
+
+    #[test]
+    fn gitlinks_parses_ls_files() {
+        let h = "1f054332c3b699d773cf116b15430c585063294f";
+        let input = format!(
+            "160000 {h} 3\tc\0100644 {h} 0\ta.txt\0160000 {h} 0\tsub dir\0160000 {h} 2\tc\0160000 {h} 0\tx\ty\0160001 {h} 0\tz\0160000 {h} 1\tc\0"
+        );
+        // catches: splitting the path at the last tab or the first space, matching the mode by prefix ("16"), skipping dedup of conflict stages
+        assert_eq!(gitlinks(input.as_bytes()), vec![b"c".to_vec(), b"sub dir".to_vec(), b"x\ty".to_vec()]);
+    }
+
+    /// Outer repo `d` holding submodule `sub` holding submodule `deep`, each with file `f` = "x"; both `.gitmodules` say `ignore = all`.
+    fn submodule_tree(what: &str) -> std::path::PathBuf {
+        let d = repo(what);
+        let git = |dir: &Path, args: &[&str]| {
+            let out = crate::git::cli::test_git()
+                .arg("-C")
+                .arg(dir)
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        };
+        let sub = d.join("sub");
+        let deep = sub.join("deep");
+        std::fs::create_dir_all(&deep).unwrap();
+        git(&deep, &["init", "-q"]);
+        std::fs::write(deep.join("f"), "x").unwrap();
+        git(&deep, &["add", "f"]);
+        git(&deep, &["commit", "-qm", "one"]);
+        git(&sub, &["init", "-q"]);
+        std::fs::write(sub.join("f"), "x").unwrap();
+        std::fs::write(sub.join(".gitmodules"), "[submodule \"deep\"]\n\tpath = deep\n\turl = ./deep\n\tignore = all\n").unwrap();
+        git(&sub, &["add", "f", ".gitmodules", "deep"]);
+        git(&sub, &["commit", "-qm", "one"]);
+        std::fs::write(d.join(".gitmodules"), "[submodule \"sub\"]\n\tpath = sub\n\turl = ./sub\n\tignore = all\n").unwrap();
+        git(&d, &["add", ".gitmodules", "sub"]);
+        git(&d, &["commit", "-qm", "sub"]);
+        d
+    }
+
+    #[test]
+    fn tree_key_sees_hidden_grandchild_submodule() {
+        let d = submodule_tree("hiddendeep");
+        let k1 = tree_key(&d);
+        assert!(k1.is_some());
+        std::fs::write(d.join("sub/deep/f"), "y").unwrap();
+        let k2 = tree_key(&d);
+        // catches: gitlinks taken only from status entries (the child status hides deep under ignore = all)
+        assert!(k2.is_some());
+        assert_ne!(k2, k1);
+        std::fs::write(d.join("sub/deep/f"), "x").unwrap();
+        assert_eq!(tree_key(&d), k1);
     }
 
     #[test]
