@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A tab linked to a file outside the project keeps noticing outside changes when jetl restarts watching and the file's folder can no longer be watched (yman 670).
 - A `jetl --query` client whose binary was replaced on disk while it ran now finds and starts the daemon of the new binary instead of falling back to the in-process answer (yman 657).
 - The `gates` verdict cache key no longer runs a repository's `core.fsmonitor` hook, which could hide a change or run code from a nested repository (yman 658).
 - The `gates` verdict cache key follows every submodule recorded in the index, so an edit in a submodule hidden by `ignore = all` one level down, or a submodule checked out or deinitialised at its recorded commit, no longer answers a stale `pass (cached)` (yman 658).

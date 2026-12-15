@@ -10,12 +10,14 @@ use crate::files::watch::{self, Changes, Watcher};
 
 /// Watches the symlink targets outside the root of the open tabs (see
 /// [`App::watch_link_targets`]): the tab paths the targets were computed
-/// from, the targets the running watcher covers, and the watcher.
+/// from, the wanted targets some held watcher covers, and the watchers with
+/// the targets each covers (the newest last; an older one is kept while it
+/// alone covers a wanted target).
 #[derive(Debug, Default)]
 pub(super) struct LinkWatch {
     tabs: Vec<PathBuf>,
     targets: Vec<PathBuf>,
-    watcher: Option<Watcher>,
+    watchers: Vec<(Watcher, Vec<PathBuf>)>,
 }
 
 impl LinkWatch {
@@ -26,8 +28,20 @@ impl LinkWatch {
 
     #[cfg(test)]
     pub(super) fn watching(&self) -> bool {
-        self.watcher.is_some()
+        !self.watchers.is_empty()
     }
+
+    // Read by the key check of yman 670's second task.
+    #[cfg(test)]
+    #[allow(dead_code)]
+    pub(super) fn held(&self) -> usize {
+        self.watchers.len()
+    }
+}
+
+/// The held watchers that still cover a wanted target the new watcher does not.
+fn still_needed<W>(held: Vec<(W, Vec<PathBuf>)>, wanted: &[PathBuf], watched: &[PathBuf]) -> Vec<(W, Vec<PathBuf>)> {
+    held.into_iter().filter(|(_, covered)| covered.iter().any(|p| wanted.contains(p) && !watched.contains(p))).collect()
 }
 
 /// The canonical targets of the symlink tabs that lie outside the root, sorted and deduplicated.
@@ -80,20 +94,23 @@ impl App {
             return;
         }
         if targets.is_empty() {
-            self.link_watch.watcher = None;
+            self.link_watch.watchers.clear();
             self.link_watch.targets = targets;
         } else {
-            // Start the new watcher before dropping the old one, so a write to a retained
-            // target is never unwatched. On failure keep the old one and the old targets,
-            // so the next tab change retries. Only covered targets are stored, so one
-            // whose folder could not be watched is retried at the next tab change.
+            // Start the new watcher before dropping the old ones, so a write to a retained
+            // target is never unwatched. An old watcher stays while it alone covers a wanted
+            // target whose folder the new one could not watch. On failure keep everything,
+            // so the next tab change retries.
             match watch::start_targets(&targets, self.workspace.generation, self.bus_tx.clone()) {
                 Ok((w, watched)) => {
-                    self.link_watch.watcher = Some(w);
+                    let mut watchers = still_needed(std::mem::take(&mut self.link_watch.watchers), &targets, &watched);
+                    watchers.push((w, watched.clone()));
+                    self.link_watch.targets = targets.iter().filter(|t| watchers.iter().any(|(_, c)| c.contains(t))).cloned().collect();
+                    self.link_watch.watchers = watchers;
                     // A write between the tab's read and this registration, or a batch the
-                    // replaced watcher still held, is caught here by the mtime check.
+                    // replaced watcher still held, is caught here by the mtime check. A kept
+                    // watcher never stopped, so only the new one's targets need it.
                     let tabs = linked_tabs(&self.editor.buffers, &watched);
-                    self.link_watch.targets = watched;
                     self.disk_changed(tabs);
                 }
                 Err(e) => {
@@ -234,4 +251,28 @@ fn linked_tabs(buffers: &[crate::editor::buffer::Buffer], changed: &[PathBuf]) -
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn p(s: &str) -> PathBuf {
+        PathBuf::from(s)
+    }
+
+    // Mutations caught: keep every old watcher (fails b, c), drop every old watcher
+    // (fails a, d), keep when the target is merely in `watched` (fails b).
+    #[test]
+    fn still_needed_keeps_only_watchers_of_uncovered_targets() {
+        let (a, b, c) = (p("/a"), p("/b"), p("/c"));
+        let kept = |held: Vec<(u8, Vec<PathBuf>)>, wanted: &[PathBuf], watched: &[PathBuf]| -> Vec<u8> {
+            still_needed(held, wanted, watched).into_iter().map(|(w, _)| w).collect()
+        };
+        let all = [a.clone(), b.clone(), c.clone()];
+        assert_eq!(kept(vec![(1, vec![a.clone(), b.clone()])], &all, &[b.clone(), c.clone()]), vec![1]);
+        assert!(kept(vec![(1, vec![a.clone(), b.clone()])], &all, &all).is_empty());
+        assert!(kept(vec![(1, vec![p("/x")])], &[a.clone(), b.clone()], std::slice::from_ref(&a)).is_empty());
+        assert_eq!(kept(vec![(1, vec![a.clone()]), (2, vec![b.clone()])], &[a.clone(), b.clone()], std::slice::from_ref(&a)), vec![2]);
+    }
 }

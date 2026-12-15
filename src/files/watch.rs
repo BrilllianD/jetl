@@ -463,10 +463,10 @@ mod tests {
             }
         }
         // Wait until a whole debounce window passes with nothing new, so a late
-        // batch of one phase cannot satisfy the next.
+        // batch of one phase cannot satisfy the next. A closed channel ends the wait too.
         async fn quiet(rx: &mut tokio::sync::mpsc::UnboundedReceiver<AppMsg>, seen: &mut Vec<Changes>) {
-            while let Ok(m) = tokio::time::timeout(DEBOUNCE * 4, rx.recv()).await {
-                if let Some(AppMsg::FsChanged { changes, .. }) = m {
+            while let Ok(Some(m)) = tokio::time::timeout(DEBOUNCE * 4, rx.recv()).await {
+                if let AppMsg::FsChanged { changes, .. } = m {
                     seen.push(changes);
                 }
             }
