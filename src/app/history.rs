@@ -1275,7 +1275,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn git2_operation_rename_carries_history() {
+    async fn in_process_branch_switch_carries_history_to_the_renamed_file() {
         let (mut app, dir) = test_app("history-git2-rename");
         with_history(&mut app);
         init_repo(&app, &[("a.txt", "one\ntwo\nthree\nfour\n")]);
