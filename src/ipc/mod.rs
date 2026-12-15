@@ -16,6 +16,9 @@ pub mod client;
 pub mod mcp;
 pub mod server;
 
+/// Wire version, checked in the handshake together with the build. Bump it whenever the
+/// serialization of `Hello`, `Ask` or `Reply` changes: the build id no longer carries the
+/// version, so a client left running across an upgrade talks to the new daemon.
 pub const PROTOCOL: u32 = 1;
 
 /// Longest accepted frame line in bytes; a longer one is `InvalidData`.
@@ -32,19 +35,19 @@ pub struct Ask {
     pub lines: Vec<String>,
 }
 
-/// Version plus the mtime of the running binary, so a reinstalled binary replaces a daemon.
+/// The build id of the running binary's path, so a reinstalled binary replaces its daemon.
 pub fn build_id() -> String {
     build_id_of(&exe_path())
 }
 
-/// Version plus the mtime of `exe`; mtime `0` when `exe` cannot be stat'ed.
+/// Byte length and mtime (ns) of `exe`, `"0 0"` when it cannot be stat'ed: the identity of the
+/// binary on disk, not of the running one. Wire compatibility is `PROTOCOL`.
 pub fn build_id_of(exe: &Path) -> String {
-    let nanos = std::fs::metadata(exe)
-        .ok()
-        .and_then(|m| m.modified().ok())
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map_or(0, |d| d.as_nanos());
-    format!("{} {}", env!("CARGO_PKG_VERSION"), nanos)
+    let Ok(meta) = std::fs::metadata(exe) else {
+        return "0 0".to_string();
+    };
+    let nanos = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
+    format!("{} {}", meta.len(), nanos)
 }
 
 /// `$XDG_RUNTIME_DIR/jetl`; `None` when the variable is unset or empty.
@@ -144,7 +147,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Catches: a build id that stats the raw `(deleted)` path (mtime 0 for a stale client).
+    /// Catches: `build_id_of` stating anything but its argument (for example `exe_path()`, which
+    /// makes the missing path end in a non-zero mtime). Callers passing the raw current_exe are
+    /// caught by tests/daemon.rs replaced_client_uses_the_new_daemon.
     #[test]
     fn build_id_of_reads_the_given_binary() {
         let dir = tmp("buildid");
@@ -209,9 +214,24 @@ mod tests {
         assert_eq!(e.kind(), io::ErrorKind::InvalidData);
     }
 
+    /// Catches: the client's version in the id (a stale client never matches the new daemon), a
+    /// dropped length, mtime in seconds.
     #[test]
-    fn build_id_starts_with_the_version() {
-        assert!(build_id().starts_with(concat!(env!("CARGO_PKG_VERSION"), " ")));
+    fn build_id_of_is_length_and_mtime() {
+        let dir = tmp("buildidfmt");
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("jetl");
+        std::fs::write(&f, b"xyz").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&f)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_nanos(1_500_000_001))
+            .unwrap();
+        assert_eq!(build_id_of(&f), "3 1500000001");
+        assert_eq!(build_id_of(&dir.join("missing")), "0 0");
+        assert_eq!(build_id(), build_id_of(&exe_path()));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
