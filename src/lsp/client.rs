@@ -764,12 +764,9 @@ mod tests {
 
     /// Register a never-dropped dispatcher so tracing-core never decides callsite interest with a single dispatcher
     /// (yman 622). `NoSubscriber` has no `max_level_hint`, so registering it raised `MAX_LEVEL` to TRACE while
-    /// `has_just_one` was still true; a subscriber-less thread could then register a callsite through
-    /// `Rebuilder::JustOne` and store `never` after our rebuilds. With an `OFF` hint the level first rises in the same
-    /// `register_dispatch` that makes `has_just_one` false (tracing-core 0.1.36 `callsite.rs`
-    /// `Dispatchers::register_dispatch`, `metadata.rs:245`), and this dispatcher keeps it false. This relies on
-    /// `capture_log` being the only code in the lib test binary that creates a dispatcher: a test that calls
-    /// `set_default` with its own subscriber without calling this first reopens the window.
+    /// `has_just_one` was still true; with an `OFF` hint the level first rises in the same `register_dispatch` that
+    /// makes `has_just_one` false (tracing-core 0.1.36). The ordering relies on x86_64 (TSO) memory ordering, and on
+    /// `capture_log` being the only code here that creates a dispatcher.
     fn hold_silent_dispatcher() {
         static SECOND: std::sync::OnceLock<tracing::Dispatch> = std::sync::OnceLock::new();
         SECOND.get_or_init(|| tracing::Dispatch::new(Silent));
@@ -846,35 +843,43 @@ mod tests {
         assert!(log.contains(r#"adapt: spawning ["sh", "-c", "echo out; echo err >&2"]"#), "the log lacks the argv line: {log:?}");
     }
 
-    /// A callsite used only by `capture_log_raises_no_level_before_its_subscriber`.
+    /// Callsites used only by the fresh-child checks below.
     fn capture_probe() {
         tracing::debug!("capture-log probe");
     }
 
+    fn capture_probe_cross_thread() {
+        tracing::debug!("capture-log cross-thread probe");
+    }
+
+    /// Run the `#[ignore]` child test `name` alone in a fresh process of this binary and check it passed. The max level
+    /// and the callsite cache are process-global and other tests touch them, so the checks need a fresh process; an
+    /// `--ignored --exact` run cannot be selected by ambient environment.
+    #[cfg(unix)]
+    fn run_fresh_child(name: &str) {
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--ignored", "--test-threads=1", "--nocapture"])
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "the child failed:\nstdout: {stdout}\nstderr: {stderr}");
+        assert!(stdout.contains("test result: ok. 1 passed"), "the child ran no test:\nstdout: {stdout}\nstderr: {stderr}");
+    }
+
     // Catches a guard dispatcher without an `OFF` `max_level_hint` (the old `NoSubscriber`): it raises the process-wide
-    // max level to TRACE while tracing-core may still decide callsite interest with one dispatcher (yman 622). The max
-    // level is process-global and other tests raise it, so the check runs in a fresh child process of this binary.
+    // max level to TRACE while tracing-core may still decide callsite interest with one dispatcher (yman 622).
     #[cfg(unix)]
     #[test]
     fn capture_log_raises_no_level_before_its_subscriber() {
+        run_fresh_child("lsp::client::tests::capture_log_level_child");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "child of capture_log_raises_no_level_before_its_subscriber"]
+    fn capture_log_level_child() {
         use tracing::level_filters::LevelFilter;
-        if std::env::var_os("JETL_CAPTURE_LOG_CHILD").is_none() {
-            let out = std::process::Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "lsp::client::tests::capture_log_raises_no_level_before_its_subscriber",
-                    "--test-threads=1",
-                    "--nocapture",
-                ])
-                .env("JETL_CAPTURE_LOG_CHILD", "1")
-                .output()
-                .unwrap();
-            let stdout = String::from_utf8_lossy(&out.stdout);
-            let stderr = String::from_utf8_lossy(&out.stderr);
-            assert!(out.status.success(), "the child failed:\nstdout: {stdout}\nstderr: {stderr}");
-            assert!(stdout.contains("1 passed"), "the child ran no test:\nstdout: {stdout}\nstderr: {stderr}");
-            return;
-        }
         assert_eq!(LevelFilter::current(), LevelFilter::OFF, "a fresh process starts with no level");
         hold_silent_dispatcher();
         assert_eq!(
@@ -887,6 +892,24 @@ mod tests {
         assert_eq!(LevelFilter::current(), LevelFilter::DEBUG);
         capture_probe();
         assert!(buf.text().contains("capture-log probe"), "the probe line is lost: {:?}", buf.text());
+    }
+
+    // Catches `capture_log` not holding the guard dispatcher itself: a subscriber-less thread registers a fresh callsite
+    // while only the capture subscriber is live, and the main thread's later hit of it must still be logged.
+    #[cfg(unix)]
+    #[test]
+    fn capture_log_keeps_callsites_of_other_threads_enabled() {
+        run_fresh_child("lsp::client::tests::capture_log_cross_thread_child");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "child of capture_log_keeps_callsites_of_other_threads_enabled"]
+    fn capture_log_cross_thread_child() {
+        let (buf, _g) = capture_log();
+        std::thread::spawn(capture_probe_cross_thread).join().unwrap();
+        capture_probe_cross_thread();
+        assert!(buf.text().contains("capture-log cross-thread probe"), "the probe line is lost: {:?}", buf.text());
     }
 
     const GEN: u64 = 3;
