@@ -345,6 +345,7 @@ position report.
 | `Ctrl+C` | `tree.copy_path` | Tree: copy absolute path |
 | `Ctrl+Shift+C` * | `tree.copy_path` | Tree: copy absolute path |
 | `Ctrl+Alt+Shift+C` * | `tree.copy_rel_path` | Tree: copy path relative to the project |
+| `Menu` * | `tree.context_menu` | Tree: context menu |
 | `Shift+F10` | `tree.context_menu` | Tree: context menu |
 
 ## git
@@ -362,6 +363,7 @@ position report.
 | `Alt+U` | `git.toggle_diff_layout` | Git: diff side-by-side or unified |
 | `Alt+F` | `git.toggle_diff_collapse` | Git: fold or show unchanged lines in the diff |
 | `Ctrl+F` | `git.log_filter` | Git: filter the log (branch, text, author, path) |
+| `Menu` * | `git.context_menu` | Git: context menu of the selected commit, branch or commit file |
 | `Shift+F10` | `git.context_menu` | Git: context menu of the selected commit, branch or commit file |
 | `Ctrl+C` | `git.copy_sha` | Git: copy the selected commit's revision number |
 | `Ctrl+D` | `git.show_diff` | Git: show the diff in an editor tab: the selected file, or in the Log list the selected commits |
@@ -581,6 +583,7 @@ position report.
 | `Alt+Shift+Down` | `local_history.line_extend_down` | Local History: in the diff, select the changed line below too |
 | `Alt+L` | `local_history.put_label` | Local History: put a label on the file… |
 | `Delete` | `local_history.remove_label` | Local History: remove the selected label (of every file it is on)… |
+| `Menu` * | `local_history.context_menu` | Local History: actions for the selected snapshot |
 | `Shift+F10` | `local_history.context_menu` | Local History: actions for the selected snapshot |
 | `Esc` | `local_history.escape` | Local History: clear the filter, back to the list, or focus the editor |
 
@@ -656,6 +659,7 @@ position report.
 | `Alt+Insert` | `tasks.new_task` | Tasks: new task… |
 | `F5` | `tasks.refresh` | Tasks: reload the tracker |
 | `Ctrl+Alt+Y` | `tasks.sync` | Tasks: sync the tracker with its remote (yman sync) |
+| `Menu` * | `tasks.context_menu` | Tasks: actions for the selected task |
 | `Shift+F10` | `tasks.context_menu` | Tasks: actions for the selected task |
 | `Esc` | `tasks.escape` | Tasks: clear the filter, back to the list, or focus the editor |
 

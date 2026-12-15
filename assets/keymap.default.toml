@@ -462,6 +462,7 @@
 # Ctrl+Alt+Shift+C needs the kitty protocol; the context menu has the item.
 "ctrl-alt-shift-c" = "tree.copy_rel_path"
 "shift-f10" = "tree.context_menu"
+"menu" = "tree.context_menu"
 # Typing filters the tree (speed search); Esc clears the filter first.
 "esc" = "app.focus_editor"
 
@@ -486,6 +487,7 @@
 "shift-f7" = "git.prev_hunk"
 "ctrl-f" = "git.log_filter"
 "shift-f10" = "git.context_menu"
+"menu" = "git.context_menu"
 "ctrl-c" = "git.copy_sha"
 "ctrl-d" = "git.show_diff"
 "alt-shift-c" = "git.log_checkout"
@@ -714,6 +716,7 @@
 "alt-l" = "local_history.put_label"
 "delete" = "local_history.remove_label"
 "shift-f10" = "local_history.context_menu"
+"menu" = "local_history.context_menu"
 "esc" = "local_history.escape"
 
 # The Tasks window (View > Tasks): typing filters the list, Esc clears the
@@ -741,6 +744,7 @@
 "f5" = "tasks.refresh"
 "ctrl-alt-y" = "tasks.sync"
 "shift-f10" = "tasks.context_menu"
+"menu" = "tasks.context_menu"
 "esc" = "tasks.escape"
 
 [palette]
