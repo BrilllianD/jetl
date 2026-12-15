@@ -3916,6 +3916,34 @@ pub(crate) mod tests {
         handle_next(app, |m| matches!(m, AppMsg::Git(GitMsg::Status { .. }))).await;
     }
 
+    /// Mutation caught: `GitService::apply_status` rejecting an equal seq. The startup answer (seq 1) read before
+    /// `init_repo` says "not a repo"; handled after a fed seq 1 it replaces it, so a test that feeds its own
+    /// status and later calls `handle_next` must settle first (yman 676).
+    #[tokio::test]
+    async fn a_startup_status_left_unhandled_undoes_a_fed_one() {
+        use crate::actions::GitAction;
+        let (mut app, dir) = test_app("late-startup-status");
+        let kept = tokio::time::timeout(BUS_WAIT, async {
+            loop {
+                match app.bus_rx.recv().await {
+                    Some(m @ AppMsg::Git(GitMsg::Status { .. })) => break m,
+                    Some(_) => {}
+                    None => panic!("bus closed"),
+                }
+            }
+        })
+        .await
+        .expect("the startup status within BUS_WAIT");
+        init_repo(&app, &[("a.txt", "a\n")]);
+        feed_status(&mut app, 1);
+        assert_eq!(app.git.has_repo(), Some(true));
+        app.handle_msg(kept);
+        assert_eq!(app.git.has_repo(), Some(false));
+        app.perform(Action::Git(GitAction::Refresh));
+        assert_eq!(app.notifications.last().map(|n| n.text.as_str()), Some("Not a git repository"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     /// Wait for the next `AppMsg::FallbackUsages` and return it unhandled, so a test can feed it back changed.
     #[cfg_attr(not(feature = "lang-rust"), allow(dead_code))]
     pub(crate) async fn take_fallback(app: &mut App) -> FallbackUsages {
@@ -4543,6 +4571,8 @@ pub(crate) mod tests {
     }
 
     /// Feed the app a fresh status of its root, as the service would.
+    /// A test that later calls `handle_next` first calls `settle_startup_status`, or the startup answer lands after
+    /// the fed one and replaces it (yman 676).
     pub(crate) fn feed_status(app: &mut App, seq: u64) {
         let result = crate::git::repo::status(&app.workspace.root);
         app.handle_msg(AppMsg::Git(GitMsg::Status { generation: app.git.generation, seq, result }));
