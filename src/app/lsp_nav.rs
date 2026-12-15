@@ -501,6 +501,9 @@ impl App {
                 }
                 let word = self.editor.active_buffer().map(|b| word_at(b, b.view.sel().head)).unwrap_or_default();
                 if !self.lsp.docs.contains_key(&id) && !word.is_empty() {
+                    // This request is the newest: an older SCIP definition job must not jump after the palette opened.
+                    self.lsp.last_seq += 1;
+                    self.lsp.nav_seq = self.lsp.last_seq;
                     self.open_symbols_on(&word);
                 } else if !why.is_empty() {
                     self.lsp_hint(why);
