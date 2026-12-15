@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The `gates` verdict cache key no longer runs a repository's `core.fsmonitor` hook, which could hide a change or run code from a nested repository (yman 658).
 - The `gates` verdict cache key follows every submodule recorded in the index, so an edit in a submodule hidden by `ignore = all` one level down, or a submodule checked out or deinitialised at its recorded commit, no longer answers a stale `pass (cached)` (yman 658).
 - A tab reloaded after an outside change records the file time taken before the read, so a second write that lands during the reload is picked up by the next change instead of leaving the tab stale (yman 664).
+- A clean tab reloaded after a git operation now also loads a file created while it was being read, and a tab opened on a missing file reloads when the file appears (yman 671).
 - A tab linked to a file outside the project now notices a change made while jetl was starting to watch that file, and a target whose folder could not be watched is retried when the open tabs change instead of counting as watched (yman 659).
 - Go to Definition without a language server no longer jumps to an older SCIP answer after it opened Go to Symbol (yman 660).
 - An older call hierarchy request from the symbol index no longer opens its tree after a newer Hierarchy tree was built (yman 660).

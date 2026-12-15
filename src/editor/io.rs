@@ -42,17 +42,28 @@ pub struct CleanText {
 /// Read the files of `reads` (blocking). A file whose mtime still equals the
 /// tab's, and one that cannot be read, is left out.
 pub fn read_clean(reads: Vec<CleanRead>) -> Vec<CleanText> {
-    reads
-        .into_iter()
-        .filter_map(|read| {
-            let mtime = buffer::file_mtime(&read.path);
-            if mtime.is_some() && mtime == read.disk_mtime {
-                return None;
-            }
-            let bytes = std::fs::read(&read.path).ok()?;
-            Some(CleanText { read, mtime, bytes })
-        })
-        .collect()
+    reads.into_iter().filter_map(|read| read_one(read, buffer::file_mtime)).collect()
+}
+
+/// `read_clean` for one tab; `stat` gives the file's mtime. The stamp of the text is taken before
+/// its bytes.
+fn read_one(read: CleanRead, mut stat: impl FnMut(&Path) -> Option<SystemTime>) -> Option<CleanText> {
+    let mut mtime = stat(&read.path);
+    if mtime.is_some() && mtime == read.disk_mtime {
+        return None;
+    }
+    let mut bytes = std::fs::read(&read.path).ok()?;
+    if mtime.is_none() {
+        // The file appeared between the stat and the read: stat again and read again, so the
+        // stamp still comes before its bytes (a stamp taken after them would hide a write in
+        // between, yman 664). One retry; a second `None` stamp is kept.
+        mtime = stat(&read.path);
+        if mtime.is_some() && mtime == read.disk_mtime {
+            return None;
+        }
+        bytes = std::fs::read(&read.path).ok()?;
+    }
+    Some(CleanText { read, mtime, bytes })
 }
 
 /// What an outside change of a file means for its tab.
@@ -84,16 +95,17 @@ impl Editor {
         DiskChange::Conflict(i)
     }
 
-    /// Swap in the disk text of `path` if its tab still has no unsaved
-    /// edits and the file still differs from what the tab last saw. The
-    /// text replaced goes to `sink` as a local history snapshot. `mtime` is
-    /// the file's stamp taken before `text` was read.
+    /// Swap in the disk text of `path` if its tab has no unsaved edits and
+    /// `mtime`, the file's stamp taken before `text` was read, differs from
+    /// the one the tab last saw. The file is not stat'ed here: callers
+    /// revalidate the stamp against the file. The text replaced goes to
+    /// `sink` as a local history snapshot.
     pub fn reload_clean(&mut self, path: &Path, text: String, mtime: Option<SystemTime>, sink: &mut Vec<Capture>) -> bool {
         let Some(i) = self.index_of(path) else { return false };
         let id = self.buffers[i].id;
         let keep = self.preview() == Some(id);
         let b = &mut self.buffers[i];
-        if b.dirty() || !b.changed_on_disk() {
+        if b.dirty() || mtime == b.disk_mtime {
             return false;
         }
         if let Some(old) = replace_with_disk_text(b, text, false, mtime) {
@@ -109,14 +121,13 @@ impl Editor {
     /// lossily and marks the tab lossy; a NUL in the first 8192 bytes means
     /// binary and the tab is left alone. An image tab decodes the bytes and
     /// swaps the image in; bytes that do not decode leave the old one.
+    /// Eligibility is as in `reload_clean`: the supplied stamp against the tab's.
     pub fn reload_clean_bytes(&mut self, path: &Path, bytes: Vec<u8>, mtime: Option<SystemTime>, sink: &mut Vec<Capture>) -> bool {
         let Some(i) = self.index_of(path) else { return false };
         let id = self.buffers[i].id;
         let keep = self.preview() == Some(id);
         let b = &mut self.buffers[i];
-        // A tab opened for a missing file has no mtime; the file now exists.
-        let appeared = b.disk_mtime.is_none() && mtime.is_some();
-        if b.dirty() || !(b.changed_on_disk() || appeared) {
+        if b.dirty() || mtime == b.disk_mtime {
             return false;
         }
         if let Some(t) = b.image.as_deref_mut() {
@@ -985,5 +996,40 @@ mod tests {
         ed.buffers[0].insert("x", TxKind::Typing);
         with_cx(|cx| assert!(ed.save(0, cx)));
         assert_eq!(std::fs::read(&a).unwrap(), b"\xEF\xBB\xBFxthree\r\n");
+    }
+
+    #[test]
+    fn read_clean_stamps_a_file_created_during_the_read() {
+        // Mutations caught: no retry (the text keeps a `None` stamp, `apply_one_clean_reload`
+        // skips it and the tab stays empty); a retry that keeps the first bytes ("early").
+        let dir = TmpDir::new("read-created");
+        let p = dir.0.join("a.txt");
+        let mut ed = Editor::new(&Config::default());
+        ed.open_text(p.clone(), "", false, &Theme::default());
+        let (seq, reads) = ed.clean_reload_requests();
+        let read = reads.into_iter().next().unwrap();
+        assert!(read.disk_mtime.is_none());
+        let mut calls = 0;
+        let stat = |q: &Path| {
+            calls += 1;
+            match calls {
+                1 => {
+                    std::fs::write(q, "early\n").unwrap();
+                    None
+                }
+                2 => {
+                    std::fs::write(q, "new\n").unwrap();
+                    buffer::file_mtime(q)
+                }
+                _ => buffer::file_mtime(q),
+            }
+        };
+        let text = read_one(read, stat).expect("a text");
+        assert_eq!(text.mtime, buffer::file_mtime(&p));
+        assert!(text.mtime.is_some());
+        assert_eq!(text.bytes, b"new\n");
+        let n = ed.apply_clean_reloads(seq, vec![text], &mut Vec::new());
+        assert_eq!(n, 1);
+        assert_eq!(ed.buffers[0].text(), "new\n");
     }
 }

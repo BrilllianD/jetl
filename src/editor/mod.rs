@@ -4259,6 +4259,55 @@ mod tests {
     }
 
     #[test]
+    fn clean_reload_eligibility_follows_the_supplied_stamp() {
+        // Mutation caught: eligibility through `changed_on_disk()` (a fresh stat) instead of the
+        // supplied pre-read stamp: (a) and (c) refuse, (b) accepts.
+        use std::time::{Duration, UNIX_EPOCH};
+        let dir = reload_dir("reload-eligibility");
+        let set_mtime = |p: &Path, t| std::fs::File::options().write(true).open(p).unwrap().set_modified(t).unwrap();
+        let t1 = UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let t2 = t1 + Duration::from_secs(5);
+        for bytes in [false, true] {
+            let reload = |ed: &mut Editor, p: &Path, text: &str, m| {
+                if bytes {
+                    ed.reload_clean_bytes(p, text.as_bytes().to_vec(), m, &mut Vec::new())
+                } else {
+                    ed.reload_clean(p, text.into(), m, &mut Vec::new())
+                }
+            };
+            // (a) The file's stamp equals the tab's, the supplied one differs: reloaded.
+            let p = dir.join(format!("a{bytes}.txt"));
+            std::fs::write(&p, "old\n").unwrap();
+            set_mtime(&p, t1);
+            let mut ed = Editor::new(&Config::default());
+            ed.open_text(p.clone(), "old\n", false, &Theme::default());
+            ed.buffers[0].disk_mtime = Some(t1);
+            assert!(reload(&mut ed, &p, "new\n", Some(t2)), "a bytes={bytes}");
+            assert_eq!(ed.buffers[0].text(), "new\n", "a bytes={bytes}");
+            assert_eq!(ed.buffers[0].disk_mtime, Some(t2), "a bytes={bytes}");
+            // (b) The file's stamp differs from the tab's, the supplied one equals it: refused.
+            let p = dir.join(format!("b{bytes}.txt"));
+            std::fs::write(&p, "old\n").unwrap();
+            set_mtime(&p, t2);
+            let mut ed = Editor::new(&Config::default());
+            ed.open_text(p.clone(), "old\n", false, &Theme::default());
+            ed.buffers[0].disk_mtime = Some(t1);
+            assert!(!reload(&mut ed, &p, "new\n", Some(t1)), "b bytes={bytes}");
+            assert_eq!(ed.buffers[0].text(), "old\n", "b bytes={bytes}");
+            // (c) A tab opened on a missing path, the file written since: loaded.
+            let p = dir.join(format!("c{bytes}.txt"));
+            let mut ed = Editor::new(&Config::default());
+            ed.open_text(p.clone(), "", false, &Theme::default());
+            assert!(ed.buffers[0].disk_mtime.is_none());
+            std::fs::write(&p, "new\n").unwrap();
+            let m = crate::editor::buffer::file_mtime(&p);
+            assert!(reload(&mut ed, &p, "new\n", m), "c bytes={bytes}");
+            assert_eq!(ed.buffers[0].text(), "new\n", "c bytes={bytes}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn reload_clean_bytes_skips_binary() {
         let dir = reload_dir("reload-bytes-binary");
         let path = dir.join("a.bin");
