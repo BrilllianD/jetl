@@ -739,17 +739,45 @@ mod tests {
         }
     }
 
+    /// A subscriber that wants nothing: no callsite registers through it and it reports an `OFF` max level.
+    struct Silent;
+
+    impl tracing::Subscriber for Silent {
+        fn register_callsite(&self, _: &'static tracing::Metadata<'static>) -> tracing::subscriber::Interest {
+            tracing::subscriber::Interest::never()
+        }
+        fn max_level_hint(&self) -> Option<tracing::level_filters::LevelFilter> {
+            Some(tracing::level_filters::LevelFilter::OFF)
+        }
+        fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+            false
+        }
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(0xDEAD)
+        }
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+        fn event(&self, _: &tracing::Event<'_>) {}
+        fn enter(&self, _: &tracing::span::Id) {}
+        fn exit(&self, _: &tracing::span::Id) {}
+    }
+
+    /// Register a never-dropped dispatcher so tracing-core never decides callsite interest with a single dispatcher
+    /// (yman 622). `NoSubscriber` has no `max_level_hint`, so registering it raised `MAX_LEVEL` to TRACE while
+    /// `has_just_one` was still true; a subscriber-less thread could then register a callsite through
+    /// `Rebuilder::JustOne` and store `never` after our rebuilds. With an `OFF` hint the level first rises in the same
+    /// `register_dispatch` that makes `has_just_one` false (tracing-core 0.1.36 `callsite.rs`
+    /// `Dispatchers::register_dispatch`, `metadata.rs:245`), and this dispatcher keeps it false. This relies on
+    /// `capture_log` being the only code in the lib test binary that creates a dispatcher: a test that calls
+    /// `set_default` with its own subscriber without calling this first reopens the window.
+    fn hold_silent_dispatcher() {
+        static SECOND: std::sync::OnceLock<tracing::Dispatch> = std::sync::OnceLock::new();
+        SECOND.get_or_init(|| tracing::Dispatch::new(Silent));
+    }
+
     /// Capture the debug log of this thread into a buffer until the guard drops.
     fn capture_log() -> (LogBuf, tracing::subscriber::DefaultGuard) {
-        /// A second dispatcher that is never dropped. While at most one dispatcher is registered, tracing-core
-        /// (`Rebuilder::JustOne`) asks only the registering thread's default about a new callsite, so a test on
-        /// another thread without a subscriber can cache `Interest::never` for the argv line (yman 622).
-        /// `set_default(sub)` below builds a `Dispatch`, and registering it (`callsite::register_dispatch`) already
-        /// rebuilds every callsite interest. The explicit `rebuild_interest_cache()` after it only covers a
-        /// JustOne-era registration that stores `never` between those two rebuilds; run with this test's subscriber
-        /// live, it sets the combined interest again (tracing-core 0.1.36 `callsite.rs:316-320`).
-        static SECOND: std::sync::OnceLock<tracing::Dispatch> = std::sync::OnceLock::new();
-        SECOND.get_or_init(|| tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default()));
+        hold_silent_dispatcher();
         let buf = LogBuf::default();
         let sub = tracing_subscriber::fmt()
             .with_max_level(tracing::Level::DEBUG)
@@ -760,7 +788,6 @@ mod tests {
             })
             .finish();
         let guard = tracing::subscriber::set_default(sub);
-        tracing::callsite::rebuild_interest_cache();
         (buf, guard)
     }
 
