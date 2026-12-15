@@ -685,6 +685,27 @@ mod tests {
     }
 
     #[test]
+    fn tree_key_gitlink_dir_with_files_is_none() {
+        let d = submodule_tree("gitlinkfiles");
+        git(&d, &["submodule", "deinit", "-f", "sub"]);
+        assert!(!d.join("sub/.git").exists());
+        assert!(d.join("sub").is_dir());
+        let k0 = tree_key(&d);
+        assert!(k0.is_some());
+        std::fs::write(d.join("sub/f"), "x").unwrap();
+        assert_eq!(tree_key(&d), None);
+        std::fs::remove_file(d.join("sub/f")).unwrap();
+        assert_eq!(tree_key(&d), k0);
+        std::fs::write(d.join("sub/.hidden"), "x").unwrap();
+        assert_eq!(tree_key(&d), None);
+        std::fs::remove_file(d.join("sub/.hidden")).unwrap();
+        std::fs::remove_dir(d.join("sub")).unwrap();
+        assert!(tree_key(&d).is_some());
+        // catches: a gitlink dir with no .git keyed as absent whatever it holds (the None branch removed);
+        // an empty deinitialised dir no longer cached; hidden entries skipped
+    }
+
+    #[test]
     fn tree_key_sees_submodule_with_ignore_config() {
         let d = repo("ignoresub");
         let n = d.join("sub");
