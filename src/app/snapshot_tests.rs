@@ -3827,6 +3827,7 @@ fn menu_labels(app: &mut App, key: KeyEvent) -> Vec<String> {
 /// the key: see yman 665 (outcome A).
 #[tokio::test]
 async fn menu_key_opens_each_context_menu() {
+    // No legacy encoding: see yman 665 (outcome A).
     use crate::yman::panel::tests::{sample, set_snapshot};
     let shift_f10 = KeyEvent::new(KeyCode::F(10), KeyModifiers::SHIFT);
     let menu_key = KeyEvent::new(KeyCode::Menu, KeyModifiers::NONE);

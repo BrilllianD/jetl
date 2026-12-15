@@ -653,7 +653,7 @@ fn needs_kitty(keys: &str) -> bool {
             || k == "Shift+Esc"
             || k == "Alt+Shift+Tab"
             || k == "Ctrl+Alt+M"
-            || k == "Menu"
+            || key == "Menu"
     }) || keys == "Shift Shift"
 }
 
@@ -1021,6 +1021,13 @@ mod tests {
         assert_eq!(menu.display(), "Menu");
         assert_eq!(parse_combo(&menu.display()).unwrap(), menu);
         assert!(needs_kitty("Menu") && !needs_kitty("Shift+F10"));
+    }
+
+    #[test]
+    fn needs_kitty_marks_modified_menu_bindings() {
+        for k in ["Shift+Menu", "Ctrl+Menu", "Ctrl+Shift+Menu"] {
+            assert!(needs_kitty(k), "{k}");
+        }
     }
 
     #[test]
