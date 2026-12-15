@@ -33,7 +33,7 @@ pub(crate) fn not_there(e: &io::Error) -> bool {
 /// Asks the daemon of `root` (socket under `runtime_dir`), starting one when none runs.
 pub fn ask(runtime_dir: &Path, root: &Path, lines: &[String]) -> anyhow::Result<Reply> {
     let exe = super::exe_path();
-    ask_locked(runtime_dir, root, lines, &build_id_of(&exe), &exe, &mut || spawn_daemon(runtime_dir, root, &exe), LOCK_WAIT)
+    ask_locked(runtime_dir, root, lines, &|| build_id_of(&exe), &exe, &mut || spawn_daemon(runtime_dir, root, &exe), LOCK_WAIT)
 }
 
 /// One connect and `session`: `Ok(None)` when no daemon is there. `release` runs once the
@@ -67,7 +67,7 @@ pub(crate) fn ask_with(
     build: &str,
     spawn: &mut dyn FnMut() -> io::Result<()>,
 ) -> anyhow::Result<Reply> {
-    ask_locked(runtime_dir, root, lines, build, &super::exe_path(), spawn, LOCK_WAIT)
+    ask_locked(runtime_dir, root, lines, &|| build.to_string(), &super::exe_path(), spawn, LOCK_WAIT)
 }
 
 /// The spawn lock covers deciding, spawning and the wait until the socket accepts; the `Ask`
@@ -76,13 +76,14 @@ fn ask_locked(
     runtime_dir: &Path,
     root: &Path,
     lines: &[String],
-    build: &str,
+    build: &dyn Fn() -> String,
     exe: &Path,
     spawn: &mut dyn FnMut() -> io::Result<()>,
     lock_wait: Duration,
 ) -> anyhow::Result<Reply> {
     let sock = socket_path(runtime_dir, root, exe);
-    let first = probe(&sock, build, lines, || {})?;
+    let mut build_now = build();
+    let first = probe(&sock, &build_now, lines, || {})?;
     if let Some(Session::Reply(r)) = first {
         return Ok(r);
     }
@@ -90,7 +91,7 @@ fn ask_locked(
     let lock = std::cell::RefCell::new(Some(SpawnLock::acquire(&sock.with_extension("lock"), lock_wait).context("spawn lock")?));
     let release = || drop(lock.borrow_mut().take());
     // Another client may have started the daemon while this one waited for the lock.
-    match probe(&sock, build, lines, release) {
+    match probe(&sock, &build_now, lines, release) {
         Ok(Some(Session::Reply(r))) => return Ok(r),
         Ok(Some(Session::Mismatch)) => mismatch = true,
         Ok(None) | Err(_) => {}
@@ -99,9 +100,34 @@ fn ask_locked(
         // The old daemon leaves after a mismatched handshake and removes its socket.
         wait_for(MISMATCH_WAIT, || !sock.exists());
     }
+    match spawn_session(&sock, &build_now, lines, spawn, release)? {
+        Session::Reply(r) => return Ok(r),
+        Session::Mismatch => {}
+    }
+    // The binary may have been replaced between the first lookup and the spawn.
+    let fresh = build();
+    if fresh == build_now {
+        return Err(anyhow!("daemon build differs"));
+    }
+    build_now = fresh;
+    wait_for(MISMATCH_WAIT, || !sock.exists());
+    match spawn_session(&sock, &build_now, lines, spawn, release)? {
+        Session::Reply(r) => Ok(r),
+        Session::Mismatch => Err(anyhow!("daemon build differs")),
+    }
+}
+
+/// Spawns a daemon, waits for its socket to accept and runs the handshake and `Ask`.
+fn spawn_session(
+    sock: &Path,
+    build: &str,
+    lines: &[String],
+    spawn: &mut dyn FnMut() -> io::Result<()>,
+    release: impl FnOnce(),
+) -> anyhow::Result<Session> {
     spawn().context("spawn daemon")?;
     let mut stream = None;
-    let up = wait_for(CONNECT_WAIT, || match UnixStream::connect(&sock) {
+    let up = wait_for(CONNECT_WAIT, || match UnixStream::connect(sock) {
         Ok(s) => {
             stream = Some(s);
             true
@@ -109,10 +135,7 @@ fn ask_locked(
         Err(_) => false,
     });
     let Some(stream) = stream.filter(|_| up) else { return Err(anyhow!("daemon did not come up")) };
-    match session_with(stream, build, lines, release)? {
-        Session::Reply(r) => Ok(r),
-        Session::Mismatch => Err(anyhow!("daemon build differs")),
-    }
+    session_with(stream, build, lines, release)
 }
 
 /// Starts `exe --serve root` detached, in its own session, and reaps it.
@@ -290,6 +313,64 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// Catches: no refresh after a spawned daemon mismatched (Err "daemon build differs"), a
+    /// respawn before the mismatched daemon's socket is gone.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn respawn_after_replace_between_lookup_and_spawn() {
+        let root = tmp("client-replace");
+        let rt = root.join("rt");
+        std::fs::write(root.join("a.rs"), "fn alpha() {}\n").unwrap();
+        let count = Spawned::default();
+        let mut spawn = spawner(tokio::runtime::Handle::current(), &root, &rt, &count);
+        let (r2, rt2) = (root.clone(), rt.clone());
+        let (got, builds) = tokio::task::spawn_blocking(move || {
+            let calls = std::cell::Cell::new(0u32);
+            let build = || {
+                calls.set(calls.get() + 1);
+                if calls.get() == 1 { "old".to_string() } else { "b".to_string() }
+            };
+            let got = ask_locked(&rt2, &r2, &lines(&["grep alpha"]), &build, &crate::ipc::exe_path(), &mut spawn, LOCK_WAIT);
+            (got, calls.get())
+        })
+        .await
+        .unwrap();
+        assert_eq!(got.unwrap(), headless(&root, &lines(&["grep alpha"]), &st()));
+        assert_eq!(count.load(Ordering::SeqCst), 2);
+        assert_eq!(builds, 2);
+        stop_daemon(&rt, &root);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Catches: a retry when the build did not change (count 2), a recompute loop.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn unchanged_build_after_mismatch_is_err() {
+        let root = tmp("client-same");
+        let rt = root.join("rt");
+        std::fs::write(root.join("a.rs"), "fn alpha() {}\n").unwrap();
+        let count = Spawned::default();
+        let mut spawn = spawner(tokio::runtime::Handle::current(), &root, &rt, &count);
+        let (r2, rt2) = (root.clone(), rt.clone());
+        let (got, builds) = tokio::task::spawn_blocking(move || {
+            let calls = std::cell::Cell::new(0u32);
+            let build = || {
+                calls.set(calls.get() + 1);
+                "old".to_string()
+            };
+            let got = ask_locked(&rt2, &r2, &lines(&["grep alpha"]), &build, &crate::ipc::exe_path(), &mut spawn, LOCK_WAIT);
+            (got, calls.get())
+        })
+        .await
+        .unwrap();
+        let err = got.unwrap_err();
+        assert!(err.to_string().contains("daemon build differs"), "{err}");
+        assert_eq!(count.load(Ordering::SeqCst), 1);
+        assert_eq!(builds, 2);
+        // The spawned daemon exits by itself on the mismatch.
+        let sock = socket_path(&rt, &root, &crate::ipc::exe_path());
+        assert!(wait_for(Duration::from_secs(5), || !sock.exists()));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn concurrent_clients_spawn_once() {
         let root = tmp("client-conc");
@@ -353,7 +434,15 @@ mod tests {
                 fake_daemon(&sock1, hold_rx.take(), asked1.clone());
                 Ok(())
             };
-            ask_locked(&rt1, &root1, &lines(&["grep a"]), "b", &crate::ipc::exe_path(), &mut spawn, Duration::from_millis(300))
+            ask_locked(
+                &rt1,
+                &root1,
+                &lines(&["grep a"]),
+                &|| "b".to_string(),
+                &crate::ipc::exe_path(),
+                &mut spawn,
+                Duration::from_millis(300),
+            )
         });
         asked_rx.recv_timeout(Duration::from_secs(5)).expect("first client reached the daemon");
         // The first daemon's socket is gone; the second client must spawn its own, under the lock.
@@ -363,7 +452,15 @@ mod tests {
             fake_daemon(&sock2, None, asked_tx.clone());
             Ok(())
         };
-        let second = ask_locked(&rt, &root, &lines(&["grep a"]), "b", &crate::ipc::exe_path(), &mut spawn2, Duration::from_millis(300));
+        let second = ask_locked(
+            &rt,
+            &root,
+            &lines(&["grep a"]),
+            &|| "b".to_string(),
+            &crate::ipc::exe_path(),
+            &mut spawn2,
+            Duration::from_millis(300),
+        );
         hold_tx.send(()).unwrap();
         let first = first.join().unwrap();
         assert_eq!(second.expect("second client got the lock while the first reply was pending").out, "x");
@@ -384,7 +481,7 @@ mod tests {
             fake_daemon(&sock, None, tx.clone());
             Ok(())
         };
-        let got = ask_locked(&rt, &root, &lines(&["grep a"]), "b", exe, &mut spawn, Duration::from_millis(300));
+        let got = ask_locked(&rt, &root, &lines(&["grep a"]), &|| "b".to_string(), exe, &mut spawn, Duration::from_millis(300));
         assert_eq!(got.expect("daemon on the given exe's socket").out, "x");
         let _ = std::fs::remove_dir_all(&root);
     }
