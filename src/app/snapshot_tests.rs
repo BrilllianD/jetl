@@ -3813,6 +3813,51 @@ async fn tree_context_menu() {
     assert_snapshot!("tree_context_menu", snapshot(&term, &marks, None));
 }
 
+/// The labels of the context menu that `key` opens, `app.menu` cleared first.
+fn menu_labels(app: &mut App, key: KeyEvent) -> Vec<String> {
+    app.menu = None;
+    app.handle_key(key);
+    let menu = app.menu.take().unwrap_or_else(|| panic!("{key:?} opened no menu"));
+    menu.items.iter().map(|i| i.label.clone()).collect()
+}
+
+/// The Menu key opens the same context menu as Shift+F10 in the tree, the
+/// Git log, Local History and Tasks. Catches: a section's `menu` binding
+/// removed from `assets/keymap.default.toml`. No legacy encoding exists for
+/// the key: see yman 665 (outcome A).
+#[tokio::test]
+async fn menu_key_opens_each_context_menu() {
+    use crate::yman::panel::tests::{sample, set_snapshot};
+    let shift_f10 = KeyEvent::new(KeyCode::F(10), KeyModifiers::SHIFT);
+    let menu_key = KeyEvent::new(KeyCode::Menu, KeyModifiers::NONE);
+    let check = |app: &mut App, panel: &str| {
+        let control = menu_labels(app, shift_f10);
+        assert!(!control.is_empty(), "{panel}: Shift+F10 opened an empty menu");
+        assert_eq!(menu_labels(app, menu_key), control, "{panel}: Menu differs from Shift+F10");
+    };
+
+    let mut fx = stable_app("menu-key-tree");
+    tree_fixture(&mut fx.app);
+    check(&mut fx.app, "tree");
+
+    let mut fx = stable_app("menu-key-git");
+    open_log(&mut fx.app, merge_history());
+    fx.app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    check(&mut fx.app, "git");
+
+    let mut fx = stable_app("menu-key-history");
+    fx.app.perform(Action::App(AppAction::LocalHistory));
+    assert!(fx.app.focus.is(PanelId::LocalHistory));
+    check(&mut fx.app, "local history");
+
+    let mut fx = stable_app("menu-key-tasks");
+    fx.app.yman.program = "jetl-no-such-yman-xyz".into();
+    fx.app.toggle_tool_window(ToolWindowId::Tasks);
+    set_snapshot(&mut fx.app.yman, sample());
+    draw_app(&mut fx.app, 100, 30);
+    check(&mut fx.app, "tasks");
+}
+
 #[tokio::test]
 async fn confirm_dialog() {
     let mut fx = stable_app("confirm-dialog");
