@@ -4140,6 +4140,41 @@ mod tests {
     }
 
     #[test]
+    fn a_write_during_a_clean_reload_is_reloaded_next() {
+        use std::time::{Duration, UNIX_EPOCH};
+        let dir = reload_dir("reload-write-during");
+        let set_mtime = |p: &Path, t| std::fs::File::options().write(true).open(p).unwrap().set_modified(t).unwrap();
+        let t2 = UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let t3 = t2 + Duration::from_secs(5);
+        for bytes in [false, true] {
+            let p = dir.join(if bytes { "b.txt" } else { "a.txt" });
+            std::fs::write(&p, "v1\n").unwrap();
+            let mut ed = Editor::new(&Config::default());
+            ed.open_text(p.clone(), "v1\n", false, &Theme::default());
+            ed.buffers[0].disk_mtime = Some(UNIX_EPOCH);
+            // The read sees v2 and takes its stamp first.
+            std::fs::write(&p, "v2\n").unwrap();
+            set_mtime(&p, t2);
+            let read_at = crate::editor::buffer::file_mtime(&p);
+            // A write lands after the read, before the reload.
+            std::fs::write(&p, "v3\n").unwrap();
+            set_mtime(&p, t3);
+            let mut sink = Vec::new();
+            let done = if bytes {
+                ed.reload_clean_bytes(&p, b"v2\n".to_vec(), read_at, &mut sink)
+            } else {
+                ed.reload_clean(&p, "v2\n".into(), read_at, &mut sink)
+            };
+            assert!(done, "bytes={bytes}");
+            assert_eq!(ed.buffers[0].text(), "v2\n", "bytes={bytes}");
+            assert_eq!(ed.buffers[0].disk_mtime, Some(t2), "bytes={bytes}");
+            assert!(ed.buffers[0].changed_on_disk(), "bytes={bytes}");
+            assert_eq!(ed.on_disk_change(&p), DiskChange::Reload, "bytes={bytes}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn preview_tab_title_is_italic() {
         let mut ed = editor_tabs(&Config::default(), 2);
         let theme = Theme::default();
