@@ -268,13 +268,13 @@ repo root; `V` is the `[package]` version of `Cargo.toml`.
 1. Tag check:
 
    ```sh
-   V=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
+   V=$(sed -n '/^\[package\]/,/^\[/{s/^version[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p}' Cargo.toml | head -n1)
    scripts/release-check.sh "v$V" | head -3; scripts/release-check.sh "v$V" >/dev/null; echo "exit $?"
    scripts/release-check.sh v0.0.0; echo "exit $?"
    ```
 
-   The first call prints the first lines of the version's CHANGELOG section
-   (`### Added` first) and `exit 0`. The second prints
+   The first call prints the first lines of the `$V` section of `CHANGELOG.md`
+   (the text under its `## [$V]` header, whatever it starts with) and `exit 0`. The second prints
    `tag v0.0.0 does not match Cargo.toml version ...` and `exit 1`.
 2. Missing section and section boundaries, in a scratch copy:
 
@@ -293,7 +293,8 @@ repo root; `V` is the `[package]` version of `Cargo.toml`.
    (`index($0, "## [" v) == 1`, with `-v v="$version"`): the run prints `- y`
    (the `9.9.90` section) instead. Never edit the repo script for this.
 3. Static checks: `shellcheck scripts/release-check.sh scripts/package.sh` is
-   silent; the PyYAML parse
+   silent (when plain `shellcheck` has no version set, run it as
+   `mise x shellcheck@0.11.0 -- shellcheck scripts/release-check.sh scripts/package.sh`); the PyYAML parse
    `python3 -c 'import yaml,sys; [print(f, sorted(map(str, yaml.safe_load(open(f)).keys()))) for f in sys.argv[1:]]' .github/workflows/ci.yml .github/workflows/release.yml`
    lists `permissions` for both (the `on` key loads as `True`; expected);
    `grep -n 'secrets\.' .github/workflows/*.yml` prints nothing;
