@@ -144,6 +144,8 @@ pub struct Editor {
     clean_reload_seq: u64,
     /// Texts of the current `clean_reload_seq` still to apply, a budget per loop turn.
     clean_reload_queue: std::collections::VecDeque<CleanText>,
+    /// A group drawn by the last `render` left its buffer's parse pending; the loop draws again.
+    frame_parse_pending: bool,
     /// The preview tab: its buffer and the buffer's `version()` when it was
     /// marked. Read through `preview()`, which drops it once the buffer
     /// changed.
@@ -287,6 +289,7 @@ impl Editor {
             buffers: Vec::new(),
             clean_reload_seq: 0,
             clean_reload_queue: std::collections::VecDeque::new(),
+            frame_parse_pending: false,
             preview_tab: None,
             find_action: None,
             groups: vec![TabGroup::new(0)],
@@ -2179,6 +2182,11 @@ impl Editor {
         let mut text_rect = area;
         let mut bar_focused = false;
         let (search_rope, search_version) = (b.rope().clone(), b.version());
+        // One budgeted parse per drawn group, before any tree reader; the readers skip their own while it is pending.
+        if let Some(s) = &mut b.syntax {
+            s.frame_parse(&search_rope);
+            self.frame_parse_pending |= s.parse_pending();
+        }
         if let Some(s) = b.view.search.as_mut() {
             // Matches follow buffer edits; recomputed only on change.
             s.update(&search_rope, search_version);
@@ -2731,6 +2739,35 @@ mod tests {
         let mut ed = Editor::new(&Config::default());
         ed.open_text(PathBuf::from(format!("/tmp/{name}")), text, false, &Theme::default());
         ed
+    }
+
+    // Catches: render not calling frame_parse first (a reader then full-parses), the flag never set, or a hidden buffer setting it.
+    #[cfg(feature = "lang-rust")]
+    #[test]
+    fn render_leaves_a_cut_parse_pending_and_flags_it() {
+        use crate::editor::undo::{Change, TxKind};
+        let theme = Theme::default();
+        let text: String = (0..2000).map(|k| format!("fn f{k}() {{\n    let x = {k};\n}}\n")).collect();
+        let mut ed = editor_with("a.rs", &text);
+        ed.breadcrumbs = true;
+        ed.sticky_scroll = true;
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 40)).unwrap();
+        let mut draw = |ed: &mut Editor| {
+            term.draw(|f| ed.render(f, Rect::new(0, 0, 100, 1), Rect::new(0, 1, 100, 39), true, &theme)).unwrap();
+        };
+        draw(&mut ed);
+        assert!(!ed.take_parse_pending(), "the first parse runs to the end");
+        let i = 0;
+        ed.buffers[i].syntax.as_mut().unwrap().set_frame_budget(std::time::Duration::ZERO);
+        ed.buffers[i].apply(vec![Change::replace(0, "", "fn g() {\n}\n{")], Selection::point(0), TxKind::Other);
+        draw(&mut ed);
+        assert!(ed.buffers[i].syntax.as_ref().unwrap().parse_pending(), "precondition: the edit cut the parse");
+        assert!(ed.take_parse_pending());
+        assert!(!ed.take_parse_pending());
+        ed.open_text(PathBuf::from("/tmp/b.rs"), "fn h() {}\n", false, &theme);
+        draw(&mut ed);
+        assert!(ed.buffers[i].syntax.as_ref().unwrap().parse_pending(), "the hidden buffer is still pending");
+        assert!(!ed.take_parse_pending(), "a hidden buffer sets nothing");
     }
 
     #[test]

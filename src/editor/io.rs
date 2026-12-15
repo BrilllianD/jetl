@@ -184,6 +184,11 @@ impl Editor {
         !self.clean_reload_queue.is_empty()
     }
 
+    /// Whether a group drawn since the last call left its parse pending; reading clears it.
+    pub fn take_parse_pending(&mut self) -> bool {
+        std::mem::take(&mut self.frame_parse_pending)
+    }
+
     /// Drop the queued clean reloads (a root switch).
     pub fn cancel_clean_reloads(&mut self) {
         self.clean_reload_queue.clear();
