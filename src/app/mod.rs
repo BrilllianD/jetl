@@ -3355,9 +3355,10 @@ pub(crate) mod tests {
         }
         // Mutation caught: storing the requested targets instead of the watched ones.
         app.watch_link_targets();
-        assert!(app.link_watch.watching());
-        assert_eq!(app.link_watch.targets(), std::slice::from_ref(&t1));
+        let (watching, first) = (app.link_watch.watching(), app.link_watch.targets().to_vec());
         std::fs::set_permissions(&d2, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(watching);
+        assert_eq!(first, std::slice::from_ref(&t1));
         load(&mut app, "p.txt", "p\n");
         app.watch_link_targets();
         assert_eq!(app.link_watch.targets(), [t1, t2]);

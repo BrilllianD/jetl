@@ -90,10 +90,10 @@ impl App {
             match watch::start_targets(&targets, self.workspace.generation, self.bus_tx.clone()) {
                 Ok((w, watched)) => {
                     self.link_watch.watcher = Some(w);
-                    self.link_watch.targets = watched.clone();
                     // A write between the tab's read and this registration, or a batch the
                     // replaced watcher still held, is caught here by the mtime check.
                     let tabs = linked_tabs(&self.editor.buffers, &watched);
+                    self.link_watch.targets = watched;
                     self.disk_changed(tabs);
                 }
                 Err(e) => {
