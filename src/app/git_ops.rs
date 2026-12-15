@@ -285,6 +285,18 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// `App::new` already asked for status seq 1, so this `refresh_status` only sets `pending`. `handle_next` skips
+    /// seq 1; it must still hand it to `handle_msg`, or the follow-up walk (seq 2) never starts. Catches: the Status
+    /// arm removed from `handle_next`.
+    #[tokio::test]
+    async fn handle_next_passes_a_skipped_git_status_through() {
+        let (mut app, dir) = test_app("git-status-through");
+        app.git.refresh_status();
+        handle_next(&mut app, |m| matches!(m, AppMsg::Git(GitMsg::Status { seq, .. }) if *seq >= 2)).await;
+        assert_eq!(app.git.has_repo(), Some(false));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[tokio::test]
     async fn init_from_the_menu_turns_the_git_rows_on() {
         let (mut app, dir) = test_app("git-init-flow");

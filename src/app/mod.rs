@@ -3710,7 +3710,9 @@ pub(crate) mod tests {
                     Some(m) if want(&m) => break m,
                     // Local History diff builds run one at a time: an answer
                     // skipped here would hold the next one back for good.
+                    // A skipped git status answer holds the next status walk back for `LOST_AFTER`.
                     Some(m @ AppMsg::LocalHistory(crate::history::HistoryMsg::Diff { .. })) => app.handle_msg(m),
+                    Some(m @ AppMsg::Git(crate::git::GitMsg::Status { .. })) => app.handle_msg(m),
                     Some(_) => {}
                     None => panic!("bus closed"),
                 }
@@ -3721,6 +3723,13 @@ pub(crate) mod tests {
         app.handle_msg(msg);
     }
 
+    /// Handle the status answer `App::new` asked for. A test that feeds its own status with `feed_status` calls this
+    /// first: the startup answer (seq 1, maybe read before `init_repo`) is no longer dropped by `handle_next`, so it
+    /// would land later and overwrite the fed one (yman 663).
+    pub(crate) async fn settle_startup_status(app: &mut App) {
+        handle_next(app, |m| matches!(m, AppMsg::Git(GitMsg::Status { .. }))).await;
+    }
+
     /// Wait for the next `AppMsg::FallbackUsages` and return it unhandled, so a test can feed it back changed.
     #[cfg_attr(not(feature = "lang-rust"), allow(dead_code))]
     pub(crate) async fn take_fallback(app: &mut App) -> FallbackUsages {
@@ -3728,8 +3737,9 @@ pub(crate) mod tests {
             loop {
                 match app.bus_rx.recv().await {
                     Some(AppMsg::FallbackUsages(f)) => break *f,
-                    // Handled as `handle_next` does: a skipped Local History diff answer holds the next one back.
+                    // Handled as `handle_next` does: a skipped Local History diff or git status answer holds the next one back.
                     Some(m @ AppMsg::LocalHistory(crate::history::HistoryMsg::Diff { .. })) => app.handle_msg(m),
+                    Some(m @ AppMsg::Git(crate::git::GitMsg::Status { .. })) => app.handle_msg(m),
                     Some(_) => {}
                     None => panic!("bus closed"),
                 }
@@ -4971,6 +4981,7 @@ pub(crate) mod tests {
         use crate::actions::GitAction;
         use crossterm::event::KeyModifiers;
         let (mut app, dir) = test_app("amend");
+        settle_startup_status(&mut app).await;
         init_repo(&app, &[("a.txt", "a\n")]);
         feed_status(&mut app, 1);
         let g = app.git.generation;
@@ -5047,9 +5058,11 @@ pub(crate) mod tests {
     async fn stash_push_pop_and_drop_round_trip() {
         use crate::actions::GitAction;
         let (mut app, dir) = test_app("stash");
+        settle_startup_status(&mut app).await;
         init_repo(&app, &[("a.txt", "a\n")]);
         let a = app.workspace.root.join("a.txt");
         std::fs::write(&a, "mine\n").unwrap();
+        feed_status(&mut app, 1);
         let g = app.git.generation;
         let feed_stashes = |app: &mut App| {
             let result = crate::git::repo::stashes(&app.workspace.root);
@@ -5147,6 +5160,7 @@ pub(crate) mod tests {
     async fn unshelve_conflict_warns_and_sets_pending_conflicts() {
         use crate::actions::GitAction;
         let (mut app, dir) = test_app("unshelve-conflict");
+        settle_startup_status(&mut app).await;
         init_repo(&app, &[("a.txt", "a\n")]);
         let root = app.workspace.root.clone();
         std::fs::write(root.join("a.txt"), "mine\n").unwrap();
@@ -5176,6 +5190,7 @@ pub(crate) mod tests {
     async fn delete_shelf_entry_asks_first() {
         use crate::actions::GitAction;
         let (mut app, dir) = test_app("shelf-delete");
+        settle_startup_status(&mut app).await;
         init_repo(&app, &[("a.txt", "a\n")]);
         let root = app.workspace.root.clone();
         std::fs::write(root.join("a.txt"), "mine\n").unwrap();
@@ -5274,6 +5289,7 @@ pub(crate) mod tests {
         use crate::actions::GitAction;
         use crate::git::{BlobWhich, Section};
         let (mut app, dir) = test_app("hunk-stage");
+        settle_startup_status(&mut app).await;
         let base: String = (1..=12).map(|i| format!("{i}\n")).collect();
         init_repo(&app, &[("f.txt", &base)]);
         let f = app.workspace.root.join("f.txt");
@@ -5307,6 +5323,7 @@ pub(crate) mod tests {
         use crate::actions::GitAction;
         use crate::git::{BlobWhich, Section};
         let (mut app, dir) = test_app("line-stage");
+        settle_startup_status(&mut app).await;
         let base: String = (1..=12).map(|i| format!("{i}\n")).collect();
         init_repo(&app, &[("f.txt", &base)]);
         let f = app.workspace.root.join("f.txt");
@@ -5884,6 +5901,7 @@ pub(crate) mod tests {
     async fn show_diff_as_patch_opens_a_patch_tab() {
         use crate::actions::GitAction;
         let (mut app, dir) = test_app("show-diff");
+        settle_startup_status(&mut app).await;
         init_repo(&app, &[("a.txt", "a\n")]);
         let root = app.workspace.root.clone();
         std::fs::write(root.join("a.txt"), "b\n").unwrap();
@@ -5930,6 +5948,7 @@ pub(crate) mod tests {
         use crate::actions::GitAction;
         use crate::git::model::DiffKey;
         let (mut app, dir) = test_app("show-diff-tab");
+        settle_startup_status(&mut app).await;
         init_repo(&app, &[("a.txt", "a\n")]);
         let root = app.workspace.root.clone();
         std::fs::write(root.join("a.txt"), "b\n").unwrap();
@@ -6018,6 +6037,7 @@ pub(crate) mod tests {
         use crate::actions::GitAction;
         use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
         let (mut app, dir) = test_app("log-multi-select");
+        settle_startup_status(&mut app).await;
         init_repo(&app, &[("x.txt", "x=1\n")]);
         let root = app.workspace.root.clone();
         for v in ["x=2", "x=3"] {
