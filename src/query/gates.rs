@@ -358,15 +358,20 @@ fn repo_key(dir: &Path, depth: u8) -> Option<u64> {
         digest(&full, &mut buf).ok()?;
     }
     // status hides a submodule that is clean, deinitialised, or ignored by its parent's config: take every gitlink from the index
-    let ls = key_git(dir, &["ls-files", "-s", "-z"]).ok().filter(|o| o.ok)?;
+    let ls = key_git(&top, &["ls-files", "-s", "-z"]).ok().filter(|o| o.ok)?;
     for path in gitlinks(&ls.stdout) {
         let full = top.join(std::ffi::OsStr::from_bytes(&path));
         buf.push(b'g');
         buf.extend_from_slice(&path);
         buf.push(0);
-        if std::fs::symlink_metadata(full.join(".git")).is_err() {
-            buf.push(b'0');
-            continue;
+        match std::fs::symlink_metadata(full.join(".git")) {
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                buf.push(b'0');
+                continue;
+            }
+            // an unreadable checkout must not share the key of a deinitialised one
+            Err(_) => return None,
         }
         if depth + 1 > NESTED_MAX_DEPTH {
             return None;
@@ -569,19 +574,15 @@ mod tests {
         assert_eq!(gitlinks(input.as_bytes()), vec![b"c".to_vec(), b"sub dir".to_vec(), b"x\ty".to_vec()]);
     }
 
+    fn git(dir: &Path, args: &[&str]) {
+        let out =
+            crate::git::cli::test_git().arg("-C").arg(dir).args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(args).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    }
+
     /// Outer repo `d` holding submodule `sub` holding submodule `deep`, each with file `f` = "x"; both `.gitmodules` say `ignore = all`.
     fn submodule_tree(what: &str) -> std::path::PathBuf {
         let d = repo(what);
-        let git = |dir: &Path, args: &[&str]| {
-            let out = crate::git::cli::test_git()
-                .arg("-C")
-                .arg(dir)
-                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
-                .args(args)
-                .output()
-                .unwrap();
-            assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
-        };
         let sub = d.join("sub");
         let deep = sub.join("deep");
         std::fs::create_dir_all(&deep).unwrap();
@@ -617,16 +618,6 @@ mod tests {
     #[test]
     fn tree_key_follows_submodule_checkout() {
         let d = submodule_tree("subcheckout");
-        let git = |args: &[&str]| {
-            let out = crate::git::cli::test_git()
-                .arg("-C")
-                .arg(&d)
-                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
-                .args(args)
-                .output()
-                .unwrap();
-            assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
-        };
         let k1 = tree_key(&d);
         assert!(k1.is_some());
         assert_eq!(tree_key(&d), k1);
@@ -636,9 +627,9 @@ mod tests {
         assert_ne!(k2, k1);
         std::fs::write(d.join("sub/deep/f"), "x").unwrap();
         assert_eq!(tree_key(&d), k1);
-        git(&["submodule", "absorbgitdirs"]);
+        git(&d, &["submodule", "absorbgitdirs"]);
         assert_eq!(tree_key(&d), k1);
-        git(&["submodule", "deinit", "-f", "sub"]);
+        git(&d, &["submodule", "deinit", "-f", "sub"]);
         assert!(!d.join("sub/.git").exists());
         let k3 = tree_key(&d);
         // catches: gitlinks taken only from status entries; presence tested by is_dir
@@ -647,20 +638,45 @@ mod tests {
     }
 
     #[test]
+    fn tree_key_in_repo_subdirectory_sees_hidden_submodule() {
+        let d = submodule_tree("subdirroot");
+        let proj = d.join("proj");
+        std::fs::create_dir_all(&proj).unwrap();
+        std::fs::write(proj.join("g"), "x").unwrap();
+        git(&d, &["add", "proj"]);
+        git(&d, &["commit", "-qm", "proj"]);
+        let k1 = tree_key(&proj);
+        assert!(k1.is_some());
+        std::fs::write(d.join("sub/deep/f"), "y").unwrap();
+        let k2 = tree_key(&proj);
+        // catches: ls-files run in the project subdirectory instead of the toplevel (gitlinks outside it vanish)
+        assert!(k2.is_some());
+        assert_ne!(k2, k1);
+    }
+
+    #[test]
+    fn tree_key_unreadable_submodule_checkout_is_none() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = submodule_tree("subunreadable");
+        assert!(tree_key(&d).is_some());
+        let sub = d.join("sub");
+        std::fs::set_permissions(&sub, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let readable = std::fs::symlink_metadata(sub.join(".git")).is_ok();
+        let k = tree_key(&d);
+        std::fs::set_permissions(&sub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // catches: any error on the checkout probe encoded as an absent checkout
+        // (skipped as vacuous when the process can still read the directory, e.g. root)
+        if readable {
+            return;
+        }
+        assert!(k.is_none());
+    }
+
+    #[test]
     fn tree_key_sees_submodule_with_ignore_config() {
         let d = repo("ignoresub");
         let n = d.join("sub");
         std::fs::create_dir_all(&n).unwrap();
-        let git = |dir: &Path, args: &[&str]| {
-            let out = crate::git::cli::test_git()
-                .arg("-C")
-                .arg(dir)
-                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
-                .args(args)
-                .output()
-                .unwrap();
-            assert!(out.status.success(), "{args:?}");
-        };
         git(&n, &["init", "-q"]);
         std::fs::write(n.join("f"), "x").unwrap();
         git(&n, &["add", "f"]);
