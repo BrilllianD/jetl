@@ -846,6 +846,49 @@ mod tests {
         assert!(log.contains(r#"adapt: spawning ["sh", "-c", "echo out; echo err >&2"]"#), "the log lacks the argv line: {log:?}");
     }
 
+    /// A callsite used only by `capture_log_raises_no_level_before_its_subscriber`.
+    fn capture_probe() {
+        tracing::debug!("capture-log probe");
+    }
+
+    // Catches a guard dispatcher without an `OFF` `max_level_hint` (the old `NoSubscriber`): it raises the process-wide
+    // max level to TRACE while tracing-core may still decide callsite interest with one dispatcher (yman 622). The max
+    // level is process-global and other tests raise it, so the check runs in a fresh child process of this binary.
+    #[cfg(unix)]
+    #[test]
+    fn capture_log_raises_no_level_before_its_subscriber() {
+        use tracing::level_filters::LevelFilter;
+        if std::env::var_os("JETL_CAPTURE_LOG_CHILD").is_none() {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "lsp::client::tests::capture_log_raises_no_level_before_its_subscriber",
+                    "--test-threads=1",
+                    "--nocapture",
+                ])
+                .env("JETL_CAPTURE_LOG_CHILD", "1")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.success(), "the child failed:\nstdout: {stdout}\nstderr: {stderr}");
+            assert!(stdout.contains("1 passed"), "the child ran no test:\nstdout: {stdout}\nstderr: {stderr}");
+            return;
+        }
+        assert_eq!(LevelFilter::current(), LevelFilter::OFF, "a fresh process starts with no level");
+        hold_silent_dispatcher();
+        assert_eq!(
+            LevelFilter::current(),
+            LevelFilter::OFF,
+            "the guard dispatcher raised the max level while one dispatcher decides callsite interest"
+        );
+        std::thread::spawn(capture_probe).join().unwrap();
+        let (buf, _g) = capture_log();
+        assert_eq!(LevelFilter::current(), LevelFilter::DEBUG);
+        capture_probe();
+        assert!(buf.text().contains("capture-log probe"), "the probe line is lost: {:?}", buf.text());
+    }
+
     const GEN: u64 = 3;
     const SERVER: ServerId = 7;
 
