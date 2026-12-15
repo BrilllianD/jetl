@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - While the Switcher is open, the tool strip and the toolbar show no hover tooltip and a pending run configuration menu does not open, as with every other overlay (yman 661).
 
+### Fixed
+
+- Find in files no longer reports a structural pattern as not parsing in one language when it parsed in another; with no matches it shows the general hint instead (yman 626).
+
 ## [0.18.0] - 2026-12-09
 
 ### Added

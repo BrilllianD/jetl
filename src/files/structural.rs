@@ -84,7 +84,8 @@ fn expando(name: &str) -> char {
 pub struct Patterns {
     src: String,
     by_lang: HashMap<&'static str, Option<Pattern>>,
-    /// Why the pattern failed to build, for the first language it failed in.
+    /// Why the pattern failed to build, for the first language it failed in;
+    /// reported only when it built in no language.
     error: Option<String>,
 }
 
@@ -93,8 +94,13 @@ impl Patterns {
         Self { src: src.to_string(), by_lang: HashMap::new(), error: None }
     }
 
-    /// The first pattern build failure, `does not parse as <language>: <reason>`.
+    /// The first pattern build failure, `does not parse as <language>: <reason>`,
+    /// only when the pattern built in no language; a pattern that parsed somewhere
+    /// is not a pattern error.
     pub fn error(&self) -> Option<&str> {
+        if self.by_lang.values().any(Option::is_some) {
+            return None;
+        }
         self.error.as_deref()
     }
 
@@ -200,6 +206,25 @@ mod tests {
         let mut ok = Patterns::new("$A.unwrap()");
         search_file(Path::new("a.rs"), b"x.unwrap()\n", &mut ok, 10);
         assert_eq!(ok.error(), None);
+    }
+
+    // Mutation caught: `error()` returning `self.error` unconditionally (the old code), which
+    // blames rust for a pattern that built in python, in either file order.
+    #[cfg(all(feature = "lang-rust", feature = "lang-python"))]
+    #[test]
+    fn pattern_that_builds_in_one_language_is_no_error() {
+        let pat = "x = 1 if y else 2";
+        let mut a = Patterns::new(pat);
+        search_file(Path::new("a.rs"), b"fn f() {}\n", &mut a, 10);
+        let e = a.error().expect("fails as rust");
+        assert!(e.contains("rust"), "{e}");
+        search_file(Path::new("a.py"), b"x = 1 if y else 2\n", &mut a, 10);
+        assert_eq!(a.error(), None);
+        let mut b = Patterns::new(pat);
+        search_file(Path::new("a.py"), b"x = 1 if y else 2\n", &mut b, 10);
+        assert_eq!(b.error(), None);
+        search_file(Path::new("a.rs"), b"fn f() {}\n", &mut b, 10);
+        assert_eq!(b.error(), None);
     }
 
     #[cfg(feature = "lang-rust")]
