@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A tab linked to a file outside the project now notices a change made while jetl was starting to watch that file, and a target whose folder could not be watched is retried when the open tabs change instead of counting as watched (yman 659).
 - Go to Definition without a language server no longer jumps to an older SCIP answer after it opened Go to Symbol (yman 660).
 - An older call hierarchy request from the symbol index no longer opens its tree after a newer Hierarchy tree was built (yman 660).
 - Find in files no longer reports a structural pattern as not parsing in one language when it parsed in another; with no matches it shows the general hint instead (yman 626).

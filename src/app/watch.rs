@@ -90,7 +90,11 @@ impl App {
             match watch::start_targets(&targets, self.workspace.generation, self.bus_tx.clone()) {
                 Ok((w, watched)) => {
                     self.link_watch.watcher = Some(w);
-                    self.link_watch.targets = watched;
+                    self.link_watch.targets = watched.clone();
+                    // A write between the tab's read and this registration, or a batch the
+                    // replaced watcher still held, is caught here by the mtime check.
+                    let tabs = linked_tabs(&self.editor.buffers, &watched);
+                    self.disk_changed(tabs);
                 }
                 Err(e) => {
                     tracing::warn!("cannot watch symlink targets outside the project: {e:#}");
@@ -138,7 +142,12 @@ impl App {
         }
         self.coverage_fs_changed(&changes.paths);
         let linked = linked_tabs(&self.editor.buffers, &changes.paths);
-        for path in changes.paths.into_iter().chain(linked) {
+        self.disk_changed(changes.paths.into_iter().chain(linked));
+    }
+
+    /// Route changed paths through each open tab: reload a clean one, raise the conflict for a dirty one.
+    fn disk_changed(&mut self, paths: impl IntoIterator<Item = PathBuf>) {
+        for path in paths {
             match self.editor.on_disk_change(&path) {
                 DiskChange::None => {}
                 DiskChange::Reload => self.read_changed(path),
