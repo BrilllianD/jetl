@@ -4454,6 +4454,68 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn a_tab_dirty_at_the_reads_version_is_not_reloaded() {
+        // Mutation caught: `b.dirty()` removed from `apply_one_clean_reload` and from the gate of
+        // `reload_clean_bytes` (the outer term alone is redundant with the inner one).
+        let dir = reload_dir("reload-dirty-at-version");
+        let p = dir.join("a.txt");
+        std::fs::write(&p, "old\n").unwrap();
+        let mut ed = Editor::new(&Config::default());
+        ed.open_text(p.clone(), "old\n", false, &Theme::default());
+        ed.buffers[0].insert("x", TxKind::Typing);
+        ed.buffers[0].mark_saved();
+        assert!(!ed.buffers[0].dirty());
+        // The file counts as changed.
+        ed.buffers[0].disk_mtime = Some(std::time::UNIX_EPOCH);
+        let (seq, reads) = ed.clean_reload_requests();
+        assert_eq!(reads.len(), 1);
+        let version = reads[0].version;
+        std::fs::write(&p, "new\n").unwrap();
+        let texts = read_clean(reads);
+        assert_eq!(texts.len(), 1);
+        // A formatted save of an earlier state landing after an undo (`io.rs`, save path): state 0
+        // is the empty undo stack, so the tab is dirty and its version did not move.
+        ed.buffers[0].mark_saved_at(0);
+        assert_eq!(ed.buffers[0].version(), version);
+        assert!(ed.buffers[0].dirty());
+        assert!(ed.queue_clean_reloads(seq, texts));
+        let mut sink = Vec::new();
+        let past = std::time::Instant::now() - std::time::Duration::from_millis(1);
+        assert_eq!(ed.apply_queued_clean_reloads(past, |c| sink.push(c)), 0);
+        assert_eq!(ed.buffers[0].text(), "xold\n");
+        assert!(sink.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clean_reload_capture_counts_inside_the_turn_budget() {
+        // Mutation caught: captures handed over after the loop. A slow capture must end the turn
+        // after the first tab; with captures deferred the loop never feels it and applies all.
+        use std::time::{Duration, Instant};
+        let dir = reload_dir("reload-capture-budget");
+        let mut ed = Editor::new(&Config::default());
+        for n in ["a", "b", "c"] {
+            let p = dir.join(format!("{n}.txt"));
+            std::fs::write(&p, "old\n").unwrap();
+            ed.open_text(p.clone(), "old\n", false, &Theme::default());
+            std::fs::write(&p, "new\n").unwrap();
+            let f = std::fs::OpenOptions::new().write(true).open(&p).unwrap();
+            f.set_modified(std::time::SystemTime::now() + Duration::from_secs(10)).unwrap();
+        }
+        let (seq, reads) = ed.clean_reload_requests();
+        assert!(ed.queue_clean_reloads(seq, read_clean(reads)));
+        let mut captured = 0;
+        let n = ed.apply_queued_clean_reloads(Instant::now() + Duration::from_millis(20), |_| {
+            captured += 1;
+            std::thread::sleep(Duration::from_millis(60));
+        });
+        assert_eq!(n, 1, "the slow capture used the budget");
+        assert_eq!(captured, 1);
+        assert!(ed.clean_reloads_pending());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// `cargo test --release --lib reload_clean_50_tabs_timing -- --ignored --nocapture`.
     #[test]
     #[ignore]

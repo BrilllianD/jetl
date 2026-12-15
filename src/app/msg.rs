@@ -1184,6 +1184,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn git_op_reloads_clean_tabs_in_the_loop_turn_and_keeps_a_dirty_one() {
+        use std::time::{Duration, SystemTime};
+        let (mut app, dir) = test_app("msg-reload-turn");
+        let root = app.workspace.root.clone();
+        let a = load(&mut app, "a.txt", "a1\n");
+        let c = load(&mut app, "c.txt", "c1\n");
+        // Tab B opens on a missing file; the file appears after the open, before the read.
+        let b = root.join("b.txt");
+        app.editor.open_text(b.clone(), "", false, &app.theme);
+        let text = |app: &App, p: &PathBuf| app.editor.buffers[app.editor.index_of(p).unwrap()].rope().to_string();
+        let ci = app.editor.index_of(&c).unwrap();
+        app.editor.buffers[ci].insert("x", TxKind::Typing);
+        // The mtimes sit 10 s ahead so a coarse clock cannot hide the rewrite.
+        for (p, s) in [(&a, "a2\n"), (&b, "b\n"), (&c, "c2\n")] {
+            std::fs::write(p, s).unwrap();
+            let f = std::fs::OpenOptions::new().write(true).open(p).unwrap();
+            f.set_modified(SystemTime::now() + Duration::from_secs(10)).unwrap();
+        }
+
+        done(&mut app, GitOp::Pull, "git pull", true, "");
+        handle_next(&mut app, |m| matches!(m, AppMsg::CleanTexts { .. })).await;
+        // The arrival only queued: the loop's ready branch applies.
+        assert_eq!(text(&app, &a), "a1\n");
+        assert!(app.editor.clean_reloads_pending());
+
+        crate::app::tests::drain_clean_reloads(&mut app);
+        assert_eq!(text(&app, &a), "a2\n");
+        assert_eq!(text(&app, &b), "b\n");
+        assert!(!app.editor.buffers[app.editor.index_of(&b).unwrap()].dirty());
+        assert_eq!(text(&app, &c), "xc1\n");
+        assert!(app.editor.buffers[ci].dirty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
     async fn clean_tab_edited_before_its_read_lands_is_not_reloaded() {
         let (mut app, dir) = test_app("msg-reload-edited");
         let path = load(&mut app, "a.txt", "one\n");
