@@ -1837,6 +1837,29 @@ mod tests {
         app.symbols.build_edges_now();
     }
 
+    /// `src/main.rs` (open) calls `helper`, `src/util.rs` calls it too; tags index built.
+    fn call_roots_app(name: &str) -> (App, PathBuf) {
+        const MAIN: &str = "mod util;\nfn helper() {}\nfn main() {\n    helper();\n}\n";
+        let (mut app, dir) = test_app(name);
+        let (root, g) = (app.workspace.root.clone(), app.workspace.generation);
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join("src/util.rs"), "fn f() {\n    helper();\n}\n").unwrap();
+        std::fs::write(root.join("src/main.rs"), MAIN).unwrap();
+        let files = ["src/main.rs", "src/util.rs"];
+        app.handle_msg(AppMsg::FileIndex { generation: g, seq: 1, files: files.iter().map(|s| s.to_string()).collect() });
+        run_tags_job(&mut app);
+        crate::app::tests::load(&mut app, "src/main.rs", MAIN);
+        (app, dir)
+    }
+
+    fn feed_usages(app: &mut App, f: FallbackUsages) {
+        app.handle_msg(AppMsg::FallbackUsages(Box::new(f)))
+    }
+
+    fn request_calls(app: &mut App) {
+        app.perform(Action::Lsp(LspAction::CallHierarchy))
+    }
+
     /// A project with `src/main.rs` (open, caret file) and `src/util.rs`, a
     /// loaded SCIP index in between them in age, and the tags index built.
     async fn scip_app(name: &str) -> (App, PathBuf, PathBuf) {
@@ -2129,20 +2152,9 @@ mod tests {
     #[tokio::test]
     async fn stale_call_roots_answer_is_dropped() {
         use crate::lsp::hierarchy::HierarchyTree;
-        const MAIN: &str = "mod util;\nfn helper() {}\nfn main() {\n    helper();\n}\n";
-        let (mut app, dir) = test_app("call-roots-stale");
-        let (root, g) = (app.workspace.root.clone(), app.workspace.generation);
-        std::fs::create_dir_all(root.join("src")).unwrap();
-        std::fs::write(root.join("src/util.rs"), "fn f() {\n    helper();\n}\n").unwrap();
-        std::fs::write(root.join("src/main.rs"), MAIN).unwrap();
-        let files = ["src/main.rs", "src/util.rs"];
-        app.handle_msg(AppMsg::FileIndex { generation: g, seq: 1, files: files.iter().map(|s| s.to_string()).collect() });
-        run_tags_job(&mut app);
-        crate::app::tests::load(&mut app, "src/main.rs", MAIN);
-        let feed = |app: &mut App, f: FallbackUsages| app.handle_msg(AppMsg::FallbackUsages(Box::new(f)));
-        let request = |app: &mut App| app.perform(Action::Lsp(LspAction::CallHierarchy));
+        let (mut app, dir) = call_roots_app("call-roots-stale");
         goto(&mut app, 3, 6);
-        request(&mut app);
+        request_calls(&mut app);
         let f = crate::app::tests::take_fallback(&mut app).await;
         match &f.purpose {
             UsagesFor::CallRoots { roots } => assert!(!roots.is_empty()),
@@ -2151,69 +2163,58 @@ mod tests {
         assert!(app.hierarchy.is_none());
         // (a) the caret moved.
         goto(&mut app, 3, 7);
-        feed(&mut app, f);
+        feed_usages(&mut app, f);
         assert!(app.hierarchy.is_none(), "the caret moved");
         // (a2) a newer request is pending and no tree is shown: the older answer is dropped, the newer one opens.
         goto(&mut app, 3, 6);
-        request(&mut app);
-        request(&mut app);
+        request_calls(&mut app);
+        request_calls(&mut app);
         let (older, newer) = take_two_fallbacks(&mut app).await;
-        feed(&mut app, older);
+        feed_usages(&mut app, older);
         assert!(app.hierarchy.is_none(), "an older request answered");
-        feed(&mut app, newer);
+        feed_usages(&mut app, newer);
         assert!(app.hierarchy.is_some());
         app.hierarchy = None;
         // (a3) a request that finds no roots makes an older roots job stale.
-        request(&mut app);
+        request_calls(&mut app);
         let pending = crate::app::tests::take_fallback(&mut app).await;
         goto(&mut app, 0, 1);
-        request(&mut app);
+        request_calls(&mut app);
         assert!(toasts(&app).iter().any(|t| t == "No call hierarchy here"), "{:?}", toasts(&app));
         goto(&mut app, 3, 6);
-        feed(&mut app, pending);
+        feed_usages(&mut app, pending);
         assert!(app.hierarchy.is_none(), "a newer request found no roots");
         // (b) a newer tree is shown.
         goto(&mut app, 3, 6);
-        request(&mut app);
+        request_calls(&mut app);
         let f = crate::app::tests::take_fallback(&mut app).await;
         app.hierarchy_files();
-        feed(&mut app, f);
+        feed_usages(&mut app, f);
         assert_eq!(app.hierarchy.as_ref().expect("File Dependencies").direction, crate::lsp::hierarchy::Direction::Imports);
         // (c) a fresh request.
-        request(&mut app);
+        request_calls(&mut app);
         let f = crate::app::tests::take_fallback(&mut app).await;
-        feed(&mut app, f);
+        feed_usages(&mut app, f);
         let t = app.hierarchy.as_ref().expect("call tree");
         assert_eq!(t.direction, crate::lsp::hierarchy::Direction::Callers);
         assert!(!t.nodes.is_empty());
         // (d) a tree with the request's own id is not newer than it.
-        request(&mut app);
+        request_calls(&mut app);
         let f = crate::app::tests::take_fallback(&mut app).await;
         let item = app.hierarchy.as_ref().unwrap().nodes[0].item.clone();
         app.hierarchy = Some(HierarchyTree::new(f.tag.seq, String::new(), crate::lsp::hierarchy::Direction::Imports, vec![item]));
-        feed(&mut app, f);
+        feed_usages(&mut app, f);
         assert_eq!(app.hierarchy.as_ref().unwrap().direction, crate::lsp::hierarchy::Direction::Callers);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
     async fn call_roots_answer_after_a_closed_newer_tree_is_dropped() {
-        const MAIN: &str = "mod util;\nfn helper() {}\nfn main() {\n    helper();\n}\n";
-        let (mut app, dir) = test_app("call-roots-closed");
-        let (root, g) = (app.workspace.root.clone(), app.workspace.generation);
-        std::fs::create_dir_all(root.join("src")).unwrap();
-        std::fs::write(root.join("src/util.rs"), "fn f() {\n    helper();\n}\n").unwrap();
-        std::fs::write(root.join("src/main.rs"), MAIN).unwrap();
-        let files = ["src/main.rs", "src/util.rs"];
-        app.handle_msg(AppMsg::FileIndex { generation: g, seq: 1, files: files.iter().map(|s| s.to_string()).collect() });
-        run_tags_job(&mut app);
-        crate::app::tests::load(&mut app, "src/main.rs", MAIN);
-        let feed = |app: &mut App, f: FallbackUsages| app.handle_msg(AppMsg::FallbackUsages(Box::new(f)));
-        let request = |app: &mut App| app.perform(Action::Lsp(LspAction::CallHierarchy));
+        let (mut app, dir) = call_roots_app("call-roots-closed");
         goto(&mut app, 3, 6);
         app.hierarchy_files();
         assert_eq!(app.hierarchy.as_ref().expect("File Dependencies").direction, crate::lsp::hierarchy::Direction::Imports);
-        request(&mut app);
+        request_calls(&mut app);
         let f = crate::app::tests::take_fallback(&mut app).await;
         assert!(matches!(f.purpose, UsagesFor::CallRoots { .. }), "{:?}", f.purpose);
         // A newer tree id, then the tree is closed.
@@ -2222,12 +2223,12 @@ mod tests {
         // must not rely on it.
         app.hierarchy = None;
         // Red when `call_roots_show` checks only the tree on screen (no `tree_seq`).
-        feed(&mut app, f);
+        feed_usages(&mut app, f);
         assert!(app.hierarchy.is_none(), "an older roots answer reopened a tree");
         // A fresh request still opens.
-        request(&mut app);
+        request_calls(&mut app);
         let f = crate::app::tests::take_fallback(&mut app).await;
-        feed(&mut app, f);
+        feed_usages(&mut app, f);
         let t = app.hierarchy.as_ref().expect("call tree");
         assert_eq!(t.direction, crate::lsp::hierarchy::Direction::Callers);
         assert!(!t.nodes.is_empty());
