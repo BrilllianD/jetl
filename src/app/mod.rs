@@ -4566,6 +4566,7 @@ pub(crate) mod tests {
     async fn branch_switch_swaps_the_editor_set() {
         use crate::git::repo::tests::git_cli;
         let (mut app, dir) = test_app("branch-swap");
+        settle_startup_status(&mut app).await;
         init_repo(&app, &[("a.txt", "a\n"), ("b.txt", "b\n"), ("c.txt", "c\n")]);
         let root = app.workspace.root.clone();
         let main = crate::git::repo::status(&root).unwrap().branch.unwrap();
@@ -4632,6 +4633,7 @@ pub(crate) mod tests {
     async fn discard_asks_then_restores_the_file_and_reloads_its_tab() {
         use crate::actions::GitAction;
         let (mut app, dir) = test_app("discard");
+        settle_startup_status(&mut app).await;
         init_repo(&app, &[("a.txt", "a\n")]);
         let a = load(&mut app, "a.txt", "changed\n");
         feed_status(&mut app, 1);
@@ -5207,6 +5209,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn unreadable_commit_message_history_is_moved_aside() {
         let (mut app, dir) = test_app("messages-aside");
+        settle_startup_status(&mut app).await;
         init_repo(&app, &[("a.txt", "a\n")]);
         feed_status(&mut app, 1);
         let commit = |app: &mut App, message: &str| {
@@ -5282,6 +5285,7 @@ pub(crate) mod tests {
     async fn a_conflicting_stash_pop_offers_the_resolver() {
         use crate::git::{GitRequest, repo};
         let (mut app, dir) = test_app("stash-conflict");
+        settle_startup_status(&mut app).await;
         init_repo(&app, &[("a.txt", "a\n")]);
         let root = app.workspace.root.clone();
         std::fs::write(root.join("a.txt"), "mine\n").unwrap();
@@ -5319,6 +5323,7 @@ pub(crate) mod tests {
     async fn shelve_asks_for_a_name_then_snapshots_and_reverts() {
         use crate::actions::GitAction;
         let (mut app, dir) = test_app("shelve");
+        settle_startup_status(&mut app).await;
         with_history(&mut app);
         init_repo(&app, &[("a.txt", "a\n")]);
         let a = app.workspace.root.join("a.txt");
@@ -5676,6 +5681,7 @@ pub(crate) mod tests {
         use crate::editor::gutter::MarkKind;
         use crate::files::ops::FsOp;
         let (mut app, dir) = test_app("rename-base");
+        settle_startup_status(&mut app).await;
         let text = "one\ntwo\nthree\n";
         init_repo(&app, &[("a.rs", text), ("b.rs", "b\n")]);
         feed_status(&mut app, 1);
@@ -5710,6 +5716,7 @@ pub(crate) mod tests {
     async fn filtered_file_gutter_marks_only_the_edited_line() {
         use crate::editor::gutter::MarkKind;
         let (mut app, dir) = test_app("crlf-gutter");
+        settle_startup_status(&mut app).await;
         let text = "one\r\ntwo\r\nthree\r\n";
         init_repo(&app, &[(".gitattributes", "*.txt text eol=crlf\n"), ("a.txt", text)]);
         let root = app.workspace.root.clone();
@@ -5852,6 +5859,7 @@ pub(crate) mod tests {
     async fn branch_delete_asks_to_force_and_merge_conflicts_show_as_u() {
         use crate::git::model::BranchOp;
         let (mut app, dir) = test_app("branches");
+        settle_startup_status(&mut app).await;
         init_repo(&app, &[("a.txt", "a\n")]);
         let main = crate::git::repo::status(&app.workspace.root).unwrap().branch.unwrap();
         git(&app, &["switch", "-qc", "dev"]);
@@ -5890,6 +5898,7 @@ pub(crate) mod tests {
         use crate::actions::GitAction;
         use crate::git::model::{BranchOp, InProgress, InProgressKind};
         let (mut app, dir) = test_app("in-progress");
+        settle_startup_status(&mut app).await;
         init_repo(&app, &[("a.txt", "a\n")]);
         let root = app.workspace.root.clone();
         let main = crate::git::repo::status(&root).unwrap().branch.unwrap();

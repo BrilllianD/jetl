@@ -185,7 +185,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use crate::actions::{Action, EditorAction, GitAction, MergeAction};
-    use crate::app::tests::{feed_status, handle_next, init_repo, test_app};
+    use crate::app::tests::{feed_status, handle_next, init_repo, settle_startup_status, test_app};
     use crate::event::AppMsg;
     use crate::git::GitMsg;
     use crate::git::cli::testing::git;
@@ -207,6 +207,7 @@ mod tests {
     #[tokio::test]
     async fn a_merge_conflict_opens_the_resolver_and_apply_stages_the_result() {
         let (mut app, dir) = test_app("merge-resolver");
+        settle_startup_status(&mut app).await;
         let root = app.workspace.root.clone();
         init_repo(&app, &[("a.txt", "one\ntwo\nthree\nfour\nfive\nsix\n")]);
         let main = crate::git::repo::status(&root).unwrap().branch.unwrap();
@@ -262,6 +263,7 @@ mod tests {
     async fn a_conflicted_file_opens_the_resolver_from_the_tree_and_changes() {
         use crate::actions::TreeAction;
         let (mut app, dir) = test_app("merge-tree-open");
+        settle_startup_status(&mut app).await;
         let root = app.workspace.root.clone();
         init_repo(&app, &[("a.txt", "one\ntwo\n"), ("b.txt", "b\n")]);
         let main = crate::git::repo::status(&root).unwrap().branch.unwrap();
@@ -344,6 +346,7 @@ mod tests {
     #[tokio::test]
     async fn resolving_a_file_offers_the_next_one() {
         let (mut app, dir) = test_app("merge-next");
+        settle_startup_status(&mut app).await;
         let root = app.workspace.root.clone();
         init_repo(&app, &[("a.txt", "one\ntwo\n"), ("b.txt", "x\ny\n")]);
         let main = crate::git::repo::status(&root).unwrap().branch.unwrap();
