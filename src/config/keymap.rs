@@ -3,7 +3,7 @@
 //! Key string grammar: `[ctrl-][alt-][shift-]<key>` (also `Ctrl+Shift+N`, as
 //! keys are displayed; there the case of a letter does not imply Shift) where `<key>` is a single
 //! character, `f1`..`f12`, or one of `enter tab esc space backspace delete
-//! insert up down left right home end pageup pagedown`. Space-separated
+//! insert up down left right home end pageup pagedown menu`. Space-separated
 //! combos form a chord. The special token `shift shift` binds a double tap
 //! of the Shift key.
 
@@ -106,6 +106,7 @@ impl KeyCombo {
             KeyCode::End => "End".into(),
             KeyCode::PageUp => "PageUp".into(),
             KeyCode::PageDown => "PageDown".into(),
+            KeyCode::Menu => "Menu".into(),
             other => format!("{other:?}"),
         };
         s.push_str(&k);
@@ -179,6 +180,7 @@ pub fn parse_combo(s: &str) -> Result<KeyCombo> {
         "slash" => KeyCode::Char('/'),
         "backslash" => KeyCode::Char('\\'),
         "play" => KeyCode::Media(MediaKeyCode::Play),
+        "menu" => KeyCode::Menu,
         k if k.len() > 1 && k.starts_with('f') && k[1..].chars().all(|c| c.is_ascii_digit()) => {
             let n: u8 = k[1..].parse().map_err(|_| anyhow!("bad function key {k:?}"))?;
             if n == 0 || n > 24 {
@@ -632,7 +634,7 @@ impl Keymap {
 /// those as Ctrl+\, Ctrl+] and Ctrl+^; Ctrl+7 is Ctrl+/ there, which jetl
 /// reads as Ctrl+/: [`KeyCombo::legacy_input`]), Ctrl+Tab, Ctrl+Enter,
 /// Shift+Enter, Shift+F3, Shift+Esc, Alt+Shift+Tab, Ctrl+Shift+Tab, Ctrl+Alt+M (legacy terminals send
-/// Alt+Enter) and Shift Shift.
+/// Alt+Enter), the Menu key (legacy terminals and tmux 3.8 send nothing for it) and Shift Shift.
 fn needs_kitty(keys: &str) -> bool {
     keys.split(' ').any(|k| {
         let key = k.rsplit('+').next().unwrap_or("");
@@ -651,6 +653,7 @@ fn needs_kitty(keys: &str) -> bool {
             || k == "Shift+Esc"
             || k == "Alt+Shift+Tab"
             || k == "Ctrl+Alt+M"
+            || k == "Menu"
     }) || keys == "Shift Shift"
 }
 
@@ -1003,6 +1006,21 @@ mod tests {
         assert!(msgs[0].contains("using the default keymap"));
         assert!(km.table("global").unwrap().bindings.contains_key(&parse_chord("ctrl-q").unwrap()));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // Catches `"menu"` mapped to another key (or left out, so it fails with
+    // `unknown key`), a changed display spelling, and a Menu key that the
+    // doc generator would not mark as kitty-only.
+    #[test]
+    fn menu_key_parses_and_displays() {
+        let menu = KeyCombo { code: KeyCode::Menu, mods: KeyModifiers::NONE };
+        for s in ["menu", "Menu", "MENU"] {
+            assert_eq!(parse_combo(s).unwrap(), menu, "{s}");
+        }
+        assert_eq!(parse_combo("shift-menu").unwrap().mods, KeyModifiers::SHIFT);
+        assert_eq!(menu.display(), "Menu");
+        assert_eq!(parse_combo(&menu.display()).unwrap(), menu);
+        assert!(needs_kitty("Menu") && !needs_kitty("Shift+F10"));
     }
 
     #[test]
