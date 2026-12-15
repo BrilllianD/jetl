@@ -3422,6 +3422,63 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn retained_link_target_stays_watched_when_its_folder_fails_on_restart() {
+        use std::os::unix::fs::PermissionsExt;
+        let (mut app, dir) = test_app("link-watch-retain");
+        let outside =
+            std::fs::canonicalize(std::env::temp_dir()).unwrap().join(format!("jetl-test-link-watch-retain-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&outside);
+        let (d1, d2) = (outside.join("d1"), outside.join("d2"));
+        std::fs::create_dir_all(&d1).unwrap();
+        std::fs::create_dir_all(&d2).unwrap();
+        let g = app.workspace.generation;
+        let open = |app: &mut App, name: &str, target: &std::path::Path| {
+            std::fs::write(target, "A\n").unwrap();
+            let link = app.workspace.root.join(name);
+            std::os::unix::fs::symlink(target, &link).unwrap();
+            app.handle_msg(AppMsg::FileLoaded {
+                generation: g,
+                path: link.clone(),
+                mtime: crate::editor::buffer::file_mtime(&link),
+                result: Ok(b"A\n".to_vec()),
+                focus: true,
+                view: None,
+            });
+            link
+        };
+        let (t1, t2) = (d1.join("t.txt"), d2.join("t.txt"));
+        app.config.files.watch = true;
+        let l1 = open(&mut app, "l1.txt", &t1);
+        app.watch_link_targets();
+        assert_eq!(app.link_watch.targets(), std::slice::from_ref(&t1));
+        std::fs::set_permissions(&d1, std::fs::Permissions::from_mode(0o300)).unwrap();
+        if std::fs::read_dir(&d1).is_ok() {
+            eprintln!("skipped: needs a non-root user, chmod does not bite as root");
+            let _ = std::fs::remove_dir_all(&outside);
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        }
+        open(&mut app, "l2.txt", &t2);
+        app.watch_link_targets();
+        // The kept watch was registered before the chmod; the folder may be writable again now.
+        std::fs::set_permissions(&d1, std::fs::Permissions::from_mode(0o700)).unwrap();
+        // Mutation caught: the old link watcher dropped unconditionally on a successful restart.
+        assert_eq!(app.link_watch.held(), 2);
+        assert_eq!(app.link_watch.targets(), [t1.clone(), t2]);
+        std::fs::write(&t1, "B\n").unwrap();
+        set_mtime(&t1, crate::editor::buffer::file_mtime(&t1).unwrap() + Duration::from_secs(5));
+        handle_next(&mut app, |m| matches!(m, AppMsg::FsChanged { changes, .. } if changes.paths.contains(&t1))).await;
+        handle_next(&mut app, |m| matches!(m, AppMsg::DiskText { path, .. } if *path == l1)).await;
+        let i1 = app.editor.index_of(&l1).unwrap();
+        assert_eq!(app.editor.buffers[i1].text(), "B\n");
+        assert!(!app.editor.buffers[i1].dirty());
+        assert!(app.dialog.is_none());
+        let _ = std::fs::remove_dir_all(&outside);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[tokio::test]
     async fn outside_change_never_replaces_an_open_dialog() {
         use crate::files::watch::Changes;

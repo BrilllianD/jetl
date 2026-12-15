@@ -31,9 +31,7 @@ impl LinkWatch {
         !self.watchers.is_empty()
     }
 
-    // Read by the key check of yman 670's second task.
     #[cfg(test)]
-    #[allow(dead_code)]
     pub(super) fn held(&self) -> usize {
         self.watchers.len()
     }
