@@ -615,6 +615,38 @@ mod tests {
     }
 
     #[test]
+    fn tree_key_follows_submodule_checkout() {
+        let d = submodule_tree("subcheckout");
+        let git = |args: &[&str]| {
+            let out = crate::git::cli::test_git()
+                .arg("-C")
+                .arg(&d)
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        };
+        let k1 = tree_key(&d);
+        assert!(k1.is_some());
+        assert_eq!(tree_key(&d), k1);
+        std::fs::write(d.join("sub/deep/f"), "y").unwrap();
+        let k2 = tree_key(&d);
+        assert!(k2.is_some());
+        assert_ne!(k2, k1);
+        std::fs::write(d.join("sub/deep/f"), "x").unwrap();
+        assert_eq!(tree_key(&d), k1);
+        git(&["submodule", "absorbgitdirs"]);
+        assert_eq!(tree_key(&d), k1);
+        git(&["submodule", "deinit", "-f", "sub"]);
+        assert!(!d.join("sub/.git").exists());
+        let k3 = tree_key(&d);
+        // catches: gitlinks taken only from status entries; presence tested by is_dir
+        assert!(k3.is_some());
+        assert!(k3 != k1 && k3 != k2);
+    }
+
+    #[test]
     fn tree_key_sees_submodule_with_ignore_config() {
         let d = repo("ignoresub");
         let n = d.join("sub");
