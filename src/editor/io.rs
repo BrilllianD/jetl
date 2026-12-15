@@ -192,13 +192,17 @@ impl Editor {
     /// Apply queued tabs from the front, stopping after the first tab at which
     /// `deadline` has passed: every call applies at least one, so the queue
     /// drains. A tab whose version moved, that became dirty, or whose file
-    /// changed again since the read is skipped. Returns the number reloaded.
-    pub fn apply_queued_clean_reloads(&mut self, deadline: Instant, sink: &mut Vec<Capture>) -> usize {
+    /// changed again since the read is skipped. Each tab's captures go to
+    /// `capture` before the deadline check, so the capture is part of the
+    /// turn's budget. Returns the number reloaded.
+    pub fn apply_queued_clean_reloads(&mut self, deadline: Instant, mut capture: impl FnMut(Capture)) -> usize {
         let mut n = 0;
+        let mut sink = Vec::new();
         while let Some(t) = self.clean_reload_queue.pop_front() {
-            if self.apply_one_clean_reload(t, sink) {
+            if self.apply_one_clean_reload(t, &mut sink) {
                 n += 1;
             }
+            sink.drain(..).for_each(&mut capture);
             if Instant::now() >= deadline {
                 break;
             }

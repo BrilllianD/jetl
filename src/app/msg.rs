@@ -784,19 +784,16 @@ impl App {
         });
     }
 
+    /// Only queues; the loop's ready branch applies the queue, one budget per iteration.
     fn clean_texts(&mut self, seq: u64, texts: Vec<crate::editor::CleanText>) {
-        if self.editor.queue_clean_reloads(seq, texts) {
-            self.clean_reload_turn();
-        }
+        self.editor.queue_clean_reloads(seq, texts);
     }
 
     /// One budgeted apply of the queued clean reloads; the loop runs it again while some are pending.
     pub(super) fn clean_reload_turn(&mut self) {
-        let mut sink = Vec::new();
-        let n = self.editor.apply_queued_clean_reloads(std::time::Instant::now() + crate::editor::CLEAN_RELOAD_TURN, &mut sink);
-        for c in sink {
-            self.history.capture(c);
-        }
+        let history = &self.history;
+        let n =
+            self.editor.apply_queued_clean_reloads(std::time::Instant::now() + crate::editor::CLEAN_RELOAD_TURN, |c| history.capture(c));
         if n > 0 {
             self.dirty_frame = true;
             tracing::info!("reloaded {n} buffer(s) after a git operation");
@@ -1174,6 +1171,7 @@ mod tests {
         assert_eq!(text(&app), "one\n");
         done(&mut app, GitOp::Pull, "git pull", true, "");
         handle_next(&mut app, |m| matches!(m, AppMsg::CleanTexts { .. })).await;
+        crate::app::tests::drain_clean_reloads(&mut app);
         assert_eq!(text(&app), "two\n");
         let i = app.editor.index_of(&path).unwrap();
         assert!(!app.editor.buffers[i].dirty());
@@ -1194,6 +1192,7 @@ mod tests {
         let i = app.editor.index_of(&path).unwrap();
         app.editor.buffers[i].insert("x", TxKind::Typing);
         handle_next(&mut app, |m| matches!(m, AppMsg::CleanTexts { .. })).await;
+        crate::app::tests::drain_clean_reloads(&mut app);
         assert_eq!(app.editor.buffers[i].rope().to_string(), "xone\n");
         assert!(app.editor.buffers[i].dirty());
         let _ = std::fs::remove_dir_all(&dir);

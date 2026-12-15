@@ -3823,6 +3823,13 @@ pub(crate) mod tests {
     /// so this is no sleep (yman 655).
     const BUS_WAIT: Duration = Duration::from_secs(30);
 
+    /// Run the loop's clean-reload turns until the queue is empty.
+    pub(crate) fn drain_clean_reloads(app: &mut App) {
+        while app.editor.clean_reloads_pending() {
+            app.clean_reload_turn();
+        }
+    }
+
     /// Wait for the first bus message `want` accepts and handle it; other
     /// messages are dropped.
     pub(crate) async fn handle_next(app: &mut App, want: impl Fn(&AppMsg) -> bool) {
@@ -4583,6 +4590,7 @@ pub(crate) mod tests {
         handle_next(&mut app, git_op_done).await;
         assert_eq!(std::fs::read_to_string(&a).unwrap(), "a\n");
         handle_next(&mut app, |m| matches!(m, AppMsg::CleanTexts { .. })).await;
+        crate::app::tests::drain_clean_reloads(&mut app);
         assert_eq!(app.editor.buffers[0].text(), "a\n", "the clean tab reloads");
         let _ = std::fs::remove_dir_all(&dir);
     }

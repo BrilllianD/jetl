@@ -1254,6 +1254,7 @@ mod tests {
         assert!(ok, "{output}");
         assert_eq!(git(&root, &["show", "HEAD:a.txt"]), "b");
         crate::app::tests::handle_next(&mut app, |m| matches!(m, AppMsg::CleanTexts { .. })).await;
+        crate::app::tests::drain_clean_reloads(&mut app);
         assert_eq!(std::fs::read_to_string(&a).unwrap(), "hooked\n");
         assert_eq!(app.editor.active_buffer().unwrap().text(), "hooked\n");
         let snaps = crate::app::history::tests::snapshots(&app, &a);

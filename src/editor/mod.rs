@@ -4416,7 +4416,7 @@ mod tests {
         assert!(spread.queue_clean_reloads(seq, read_clean(reads)));
         let mut turns = 0;
         while spread.clean_reloads_pending() {
-            assert_eq!(spread.apply_queued_clean_reloads(passed(), &mut sink), 1);
+            assert_eq!(spread.apply_queued_clean_reloads(passed(), |c| sink.push(c)), 1);
             turns += 1;
         }
         assert_eq!(turns, 4);
@@ -4428,11 +4428,11 @@ mod tests {
         rewrite("newer", 20);
         let (seq, reads) = spread.clean_reload_requests();
         assert!(spread.queue_clean_reloads(seq, read_clean(reads)));
-        assert_eq!(spread.apply_queued_clean_reloads(passed(), &mut sink), 1);
+        assert_eq!(spread.apply_queued_clean_reloads(passed(), |c| sink.push(c)), 1);
         spread.buffers[2].insert("x", TxKind::Typing);
-        assert_eq!(spread.apply_queued_clean_reloads(passed(), &mut sink), 1, "b");
-        assert_eq!(spread.apply_queued_clean_reloads(passed(), &mut sink), 0, "c is skipped");
-        assert_eq!(spread.apply_queued_clean_reloads(passed(), &mut sink), 1, "d");
+        assert_eq!(spread.apply_queued_clean_reloads(passed(), |c| sink.push(c)), 1, "b");
+        assert_eq!(spread.apply_queued_clean_reloads(passed(), |c| sink.push(c)), 0, "c is skipped");
+        assert_eq!(spread.apply_queued_clean_reloads(passed(), |c| sink.push(c)), 1, "d");
         assert!(!spread.clean_reloads_pending());
         let t = texts_of(&spread);
         assert_eq!((t[0].as_str(), t[1].as_str(), t[3].as_str()), ("newer-a\n", "newer-b\n", "newer-d\n"));
@@ -4445,7 +4445,7 @@ mod tests {
         let (old_seq, reads) = spread.clean_reload_requests();
         let old_texts = read_clean(reads.clone());
         assert!(spread.queue_clean_reloads(old_seq, read_clean(reads)));
-        assert_eq!(spread.apply_queued_clean_reloads(passed(), &mut sink), 1);
+        assert_eq!(spread.apply_queued_clean_reloads(passed(), |c| sink.push(c)), 1);
         assert!(spread.clean_reloads_pending());
         let _ = spread.clean_reload_requests();
         assert!(!spread.clean_reloads_pending(), "a new request drops the queue");
@@ -4522,14 +4522,16 @@ mod tests {
             let f = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
             f.set_modified(SystemTime::now() + Duration::from_secs(20)).unwrap();
         }
-        let mut sink = Vec::new();
+        // The turn includes the capture of each replaced text.
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let history = crate::history::Handle::spawn(dir.join("history"), crate::history::LocalHistoryConfig::default(), tx);
         let (seq, reads) = ed.clean_reload_requests();
         let texts = read_clean(reads);
         assert!(ed.queue_clean_reloads(seq, texts));
         let (mut total, mut turns, mut longest) = (0, 0, Duration::ZERO);
         while ed.clean_reloads_pending() {
             let t = Instant::now();
-            total += ed.apply_queued_clean_reloads(t + CLEAN_RELOAD_TURN, &mut sink);
+            total += ed.apply_queued_clean_reloads(t + CLEAN_RELOAD_TURN, |c| history.capture(c));
             longest = longest.max(t.elapsed());
             turns += 1;
         }
@@ -4553,7 +4555,7 @@ mod tests {
         let (seq, reads) = ed.clean_reload_requests();
         assert!(ed.queue_clean_reloads(seq, read_clean(reads)));
         let past = std::time::Instant::now() - std::time::Duration::from_millis(1);
-        assert_eq!(ed.apply_queued_clean_reloads(past, &mut Vec::new()), 1);
+        assert_eq!(ed.apply_queued_clean_reloads(past, |_| {}), 1);
         assert!(ed.clean_reloads_pending());
         let _ = ed.clean_reload_requests();
         assert!(!ed.clean_reloads_pending(), "a new request drops what waits");
