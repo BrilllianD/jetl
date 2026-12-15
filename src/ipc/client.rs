@@ -315,8 +315,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// Catches: no refresh after a spawned daemon mismatched (Err "daemon build differs"), a
-    /// respawn before the mismatched daemon's socket is gone.
+    /// Catches: no refresh after a spawned daemon mismatched (Err "daemon build differs").
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn respawn_after_replace_between_lookup_and_spawn() {
         let root = tmp("client-replace");

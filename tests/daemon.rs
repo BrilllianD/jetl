@@ -22,6 +22,15 @@ fn retry_busy<T>(what: &str, mut f: impl FnMut() -> std::io::Result<T>) -> T {
     }
 }
 
+/// Replaces `bin` the way a rebuild does: copies the test binary to a temp name, waits until that
+/// copy can be executed (no forked child still holds its write fd), then renames it into place.
+fn replace_binary(bin: &Path) {
+    let tmp = bin.with_extension("new");
+    std::fs::copy(env!("CARGO_BIN_EXE_jetl"), &tmp).unwrap();
+    retry_busy("exec rebuilt binary", || Command::new(&tmp).arg("--version").stdout(Stdio::null()).status());
+    std::fs::rename(&tmp, bin).unwrap();
+}
+
 struct Env {
     dir: PathBuf,
     rt: PathBuf,
@@ -149,9 +158,7 @@ fn other_build_is_replaced() {
     });
     assert!(e.connects(5), "old daemon did not come up");
     // A rebuild replaces the file at the same path (new inode, current mtime), as cargo does.
-    let rebuilt = e.dir.join("bin/jetl.new");
-    std::fs::copy(env!("CARGO_BIN_EXE_jetl"), &rebuilt).unwrap();
-    std::fs::rename(&rebuilt, &bin).unwrap();
+    replace_binary(&bin);
     let want = e.query(true);
     let got = e.query(false);
     assert_eq!(got.stdout, want.stdout);
@@ -230,9 +237,7 @@ fn replaced_client_uses_the_new_daemon() {
         e.jetl(&e.exe).args(["--query", "--root"]).arg(&e.root).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()
     });
     // The running client's /proc/self/exe now ends in " (deleted)".
-    let rebuilt = e.dir.join("bin/jetl.new");
-    std::fs::copy(env!("CARGO_BIN_EXE_jetl"), &rebuilt).unwrap();
-    std::fs::rename(&rebuilt, &bin).unwrap();
+    replace_binary(&bin);
     client.stdin.take().unwrap().write_all(b"grep alpha\n").unwrap();
     let got = client.wait_with_output().unwrap();
     assert_eq!(got.stdout, e.query(true).stdout);
