@@ -385,4 +385,35 @@ mod tests {
         d.retry_not_ready(&mut r, ResponseError::CONTENT_MODIFIED, b, 1, BASE, t0);
         assert!(!d.due(t0 + Duration::from_secs(10)));
     }
+
+    // Catches `Retries::next` running before the key check in
+    // `retry_not_ready`: a late answer for a stale version would restart the
+    // count of the current version.
+    #[test]
+    fn a_stale_version_answer_keeps_the_retry_count() {
+        let b = BufferId::default();
+        let mut d = Debounce::<LinesKey>::default();
+        let mut r = Retries::default();
+        let t0 = Instant::now();
+        let ms = Duration::from_millis;
+        d.settle((b, 1, 0..5), t0, BASE);
+        d.finish();
+        d.retry_not_ready(&mut r, TIMED_OUT, b, 1, BASE, t0);
+        assert!(!d.due(t0 + ms(299)));
+        assert!(d.due(t0 + ms(300)));
+        d.finish();
+        d.retry_not_ready(&mut r, TIMED_OUT, b, 2, BASE, t0);
+        assert!(!d.due(t0 + Duration::from_secs(10)));
+        d.retry_not_ready(&mut r, TIMED_OUT, b, 1, BASE, t0);
+        assert!(!d.due(t0 + ms(599)));
+        assert!(d.due(t0 + ms(600)));
+        d.finish();
+        d.retry_not_ready(&mut r, TIMED_OUT, b, 1, BASE, t0);
+        assert!(!d.due(t0 + ms(1199)));
+        assert!(d.due(t0 + ms(1200)));
+        d.finish();
+        d.retry_not_ready(&mut r, TIMED_OUT, b, 2, BASE, t0);
+        d.retry_not_ready(&mut r, TIMED_OUT, b, 1, BASE, t0);
+        assert!(!d.due(t0 + Duration::from_secs(10)));
+    }
 }
