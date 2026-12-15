@@ -304,7 +304,8 @@ const NESTED_MAX_DEPTH: u8 = 4;
 /// repository or submodule is keyed by its own HEAD, status and content, and every
 /// submodule in the index by whether it is checked out. `None`
 /// when the tree cannot be keyed (not a git work tree, unreadable path, a
-/// directory entry that is not a repository, nesting too deep): do not cache.
+/// directory entry that is not a repository, a submodule directory that is not
+/// checked out but holds files, nesting too deep): do not cache.
 pub fn tree_key(root: &Path) -> Option<u64> {
     let mut buf = Vec::new();
     digest(&root.join(GATE_FILE), &mut buf).ok()?;
@@ -318,7 +319,8 @@ fn key_git(dir: &Path, a: &[&str]) -> anyhow::Result<crate::git::cli::CliOutput>
 }
 
 /// Key of one repository at `dir`: HEAD plus every status entry with its content;
-/// a directory entry recurses into the nested repository it holds, and so does every checked-out gitlink of the index.
+/// a directory entry recurses into the nested repository it holds, and so does every checked-out gitlink of the index;
+/// a gitlink directory with no `.git` that holds any entry gives `None`.
 fn repo_key(dir: &Path, depth: u8) -> Option<u64> {
     use std::os::unix::ffi::OsStrExt;
     let top = key_git(dir, &["rev-parse", "--show-toplevel"]).ok().filter(|o| o.ok)?;
@@ -367,6 +369,16 @@ fn repo_key(dir: &Path, depth: u8) -> Option<u64> {
         match std::fs::symlink_metadata(full.join(".git")) {
             Ok(_) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                // git status hides files in a gitlink directory with no .git, so the key cannot cover them
+                match std::fs::read_dir(&full) {
+                    Ok(mut entries) => {
+                        if entries.next().is_some() {
+                            return None;
+                        }
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(_) => return None,
+                }
                 buf.push(b'0');
                 continue;
             }
@@ -568,10 +580,10 @@ mod tests {
     fn gitlinks_parses_ls_files() {
         let h = "1f054332c3b699d773cf116b15430c585063294f";
         let input = format!(
-            "160000 {h} 3\tc\0100644 {h} 0\ta.txt\0160000 {h} 0\tsub dir\0160000 {h} 2\tc\0160000 {h} 0\tx\ty\0160001 {h} 0\tz\0160000 {h} 1\tc\0"
+            "160000 {h} 0\tx\ty\0160000 {h} 0\tsub dir\0160000 {h} 0\tZ\0160000 {h} 3\tc\0100644 {h} 0\ta.txt\0160000 {h} 2\tc\0160001 {h} 0\tz\0160000 {h} 1\tc\0"
         );
-        // catches: splitting the path at the last tab or the first space, matching the mode by prefix ("16"), skipping dedup of conflict stages
-        assert_eq!(gitlinks(input.as_bytes()), vec![b"c".to_vec(), b"sub dir".to_vec(), b"x\ty".to_vec()]);
+        // catches: splitting the path at the last tab or the first space, matching the mode by prefix ("16"), skipping dedup of conflict stages, encounter-order dedup without sort, a case-insensitive sort
+        assert_eq!(gitlinks(input.as_bytes()), vec![b"Z".to_vec(), b"c".to_vec(), b"sub dir".to_vec(), b"x\ty".to_vec()]);
     }
 
     fn git(dir: &Path, args: &[&str]) {
