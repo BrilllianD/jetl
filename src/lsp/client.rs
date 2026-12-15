@@ -768,14 +768,34 @@ mod tests {
     /// makes `has_just_one` false (tracing-core 0.1.36). The ordering relies on x86_64 (TSO) memory ordering, and on
     /// `capture_log` being the only code here that creates a dispatcher.
     fn hold_silent_dispatcher() {
-        static SECOND: std::sync::OnceLock<tracing::Dispatch> = std::sync::OnceLock::new();
-        SECOND.get_or_init(|| tracing::Dispatch::new(Silent));
+        SILENT_GUARD.get_or_init(|| tracing::Dispatch::new(Silent));
+    }
+
+    /// The never-dropped guard dispatcher of `hold_silent_dispatcher`.
+    static SILENT_GUARD: std::sync::OnceLock<tracing::Dispatch> = std::sync::OnceLock::new();
+
+    /// Set when a capture subscriber registered before `SILENT_GUARD` was held. Sticky and process-wide, so only a test
+    /// that is the first `capture_log` of a fresh process may assert it.
+    static CAPTURE_BEFORE_GUARD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+    /// Records whether the guard dispatcher was held when the capture subscriber registered. `on_register_dispatch`
+    /// runs right after tracing-core decides `has_just_one` (tracing-core 0.1.36 `callsite::register_dispatch`). It
+    /// implements no `max_level_hint`, `register_callsite` or `enabled`, so the fmt subscriber's `DEBUG` hint stays.
+    struct RegisterProbe;
+
+    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for RegisterProbe {
+        fn on_register_dispatch(&self, _: &tracing::Dispatch) {
+            if SILENT_GUARD.get().is_none() {
+                CAPTURE_BEFORE_GUARD.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
     }
 
     /// Capture the debug log of this thread into a buffer until the guard drops.
     fn capture_log() -> (LogBuf, tracing::subscriber::DefaultGuard) {
         hold_silent_dispatcher();
         let buf = LogBuf::default();
+        use tracing_subscriber::layer::SubscriberExt;
         let sub = tracing_subscriber::fmt()
             .with_max_level(tracing::Level::DEBUG)
             .with_ansi(false)
@@ -783,7 +803,8 @@ mod tests {
                 let buf = buf.clone();
                 move || buf.clone()
             })
-            .finish();
+            .finish()
+            .with(RegisterProbe);
         let guard = tracing::subscriber::set_default(sub);
         (buf, guard)
     }
@@ -853,18 +874,33 @@ mod tests {
     }
 
     /// Run the `#[ignore]` child test `name` alone in a fresh process of this binary and check it passed. The max level
-    /// and the callsite cache are process-global and other tests touch them, so the checks need a fresh process; an
-    /// `--ignored --exact` run cannot be selected by ambient environment.
+    /// and the callsite cache are process-global and other tests touch them, so the checks need a fresh process. The
+    /// child runs only when `JETL_FRESH_CHILD` names it, which only this function sets, so a blanket `--ignored` run
+    /// skips it; the stdout marker keeps a lost variable from passing vacuously.
     #[cfg(unix)]
     fn run_fresh_child(name: &str) {
         let out = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", name, "--ignored", "--test-threads=1", "--nocapture"])
+            .env("JETL_FRESH_CHILD", name)
             .output()
             .unwrap();
         let stdout = String::from_utf8_lossy(&out.stdout);
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(out.status.success(), "the child failed:\nstdout: {stdout}\nstderr: {stderr}");
         assert!(stdout.contains("test result: ok. 1 passed"), "the child ran no test:\nstdout: {stdout}\nstderr: {stderr}");
+        assert!(stdout.contains(&format!("fresh child running: {name}")), "the child skipped:\nstdout: {stdout}\nstderr: {stderr}");
+    }
+
+    /// True when `run_fresh_child` started this child (it names the child in `JETL_FRESH_CHILD`); a blanket
+    /// `--ignored` run in the shared test process skips it.
+    fn started_by_parent(name: &str) -> bool {
+        if std::env::var("JETL_FRESH_CHILD").as_deref() == Ok(name) {
+            println!("fresh child running: {name}");
+            true
+        } else {
+            eprintln!("{name} runs only from its parent test");
+            false
+        }
     }
 
     // Catches a guard dispatcher without an `OFF` `max_level_hint` (the old `NoSubscriber`): it raises the process-wide
@@ -877,8 +913,11 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    #[ignore = "child of capture_log_raises_no_level_before_its_subscriber"]
+    #[ignore = "child of capture_log_raises_no_level_before_its_subscriber; skips unless its parent started it"]
     fn capture_log_level_child() {
+        if !started_by_parent("lsp::client::tests::capture_log_level_child") {
+            return;
+        }
         use tracing::level_filters::LevelFilter;
         assert_eq!(LevelFilter::current(), LevelFilter::OFF, "a fresh process starts with no level");
         hold_silent_dispatcher();
@@ -904,9 +943,17 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    #[ignore = "child of capture_log_keeps_callsites_of_other_threads_enabled"]
+    #[ignore = "child of capture_log_keeps_callsites_of_other_threads_enabled; skips unless its parent started it"]
     fn capture_log_cross_thread_child() {
+        if !started_by_parent("lsp::client::tests::capture_log_cross_thread_child") {
+            return;
+        }
         let (buf, _g) = capture_log();
+        // Catches `hold_silent_dispatcher()` moved after `set_default(sub)` in `capture_log`.
+        assert!(
+            !CAPTURE_BEFORE_GUARD.load(std::sync::atomic::Ordering::SeqCst),
+            "capture_log registered its subscriber before the guard dispatcher"
+        );
         std::thread::spawn(capture_probe_cross_thread).join().unwrap();
         capture_probe_cross_thread();
         assert!(buf.text().contains("capture-log cross-thread probe"), "the probe line is lost: {:?}", buf.text());
