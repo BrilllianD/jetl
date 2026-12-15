@@ -927,6 +927,22 @@ mod tests {
         std::fs::canonicalize(&dir).unwrap()
     }
 
+    /// Restores 0o755 on the locked path and removes the tree, also when an assert panics.
+    #[cfg(unix)]
+    struct Cleanup {
+        locked: PathBuf,
+        root: PathBuf,
+    }
+
+    #[cfg(unix)]
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&self.locked, std::fs::Permissions::from_mode(0o755));
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
     fn names(p: &ProjectPanel) -> Vec<String> {
         p.rows.iter().map(|r| format!("{}{}", "  ".repeat(r.depth), r.name)).collect()
     }
@@ -1129,10 +1145,9 @@ mod tests {
         let root = tmp_tree("locked");
         let locked = root.join("locked");
         std::fs::create_dir(&locked).unwrap();
+        let _cleanup = Cleanup { locked: locked.clone(), root: root.clone() };
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
         if std::fs::read_dir(&locked).is_ok() {
-            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
-            let _ = std::fs::remove_dir_all(&root);
             return;
         }
         let mut p = ProjectPanel::new(root.clone(), false, false);
@@ -1149,18 +1164,17 @@ mod tests {
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
         p.refresh();
         assert!(p.unreadable.is_empty());
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[cfg(unix)]
     #[test]
     fn reexpanded_unreadable_folder_drops_old_children() {
-        // Mutations caught: `set_expanded` returning `expanded && children.is_none()` (base code,
-        // no refresh on re-expand, old children stay); `prune_unreadable` called before
-        // `merge_listing` in `merge_refresh` (a deleted expanded directory keeps its entry).
+        // Mutation caught: `set_expanded` returning `expanded && children.is_none()` (base code,
+        // no refresh on re-expand, old children stay).
         use std::os::unix::fs::PermissionsExt;
         let root = tmp_tree("relock");
         let a = root.join("a");
+        let _cleanup = Cleanup { locked: a.clone(), root: root.clone() };
         let mut p = ProjectPanel::new(root.clone(), false, false);
         p.expand_paths(std::slice::from_ref(&a));
         p.refresh();
@@ -1168,8 +1182,6 @@ mod tests {
         assert!(!p.set_expanded(&a, false));
         std::fs::set_permissions(&a, std::fs::Permissions::from_mode(0o000)).unwrap();
         if std::fs::read_dir(&a).is_ok() {
-            std::fs::set_permissions(&a, std::fs::Permissions::from_mode(0o755)).unwrap();
-            let _ = std::fs::remove_dir_all(&root);
             return;
         }
         assert!(p.set_expanded(&a, true));
@@ -1179,7 +1191,14 @@ mod tests {
         assert!(err.contains("Permission denied"), "{err}");
         p.set_expanded(&a, false);
         assert!(!p.unreadable.contains_key(&a));
-        std::fs::set_permissions(&a, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[test]
+    fn deleted_expanded_folder_leaves_no_unreadable_entry() {
+        // Mutation caught: `prune_unreadable` called before `merge_listing` in `merge_refresh`
+        // (a deleted expanded directory keeps its entry). Needs no permission change.
+        let root = tmp_tree("deleted");
+        let mut p = ProjectPanel::new(root.clone(), false, false);
         p.expand_paths(&[root.join("b")]);
         p.refresh();
         std::fs::remove_dir_all(root.join("b")).unwrap();
@@ -1195,10 +1214,9 @@ mod tests {
         // checking `unreadable.is_empty()` instead of the root key.
         use std::os::unix::fs::PermissionsExt;
         let root = tmp_tree("locked-root");
+        let _cleanup = Cleanup { locked: root.clone(), root: root.clone() };
         std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o000)).unwrap();
         if std::fs::read_dir(&root).is_ok() {
-            std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).unwrap();
-            let _ = std::fs::remove_dir_all(&root);
             return;
         }
         let mut p = ProjectPanel::new(root.clone(), false, false);
@@ -1221,8 +1239,6 @@ mod tests {
         p.unreadable.insert(root.join("nested"), err);
         let line = row(&mut p);
         assert!(!line.contains("cannot read"), "{line}");
-        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
