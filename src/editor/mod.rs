@@ -4141,6 +4141,8 @@ mod tests {
 
     #[test]
     fn a_write_during_a_clean_reload_is_reloaded_next() {
+        // Mutation caught: a post-read `file_mtime` stat in `replace_with_disk_text` or the
+        // reload makes `disk_mtime` equal t3, so the write after the read goes unnoticed.
         use std::time::{Duration, UNIX_EPOCH};
         let dir = reload_dir("reload-write-during");
         let set_mtime = |p: &Path, t| std::fs::File::options().write(true).open(p).unwrap().set_modified(t).unwrap();
