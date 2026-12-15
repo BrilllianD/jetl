@@ -258,6 +258,68 @@ Checks `jetl --mcp` by hand: the frames a client sends, piped into the binary.
 6. Stop the daemon step 2 spawned: `pkill -f "target/debug/jetl [-]-serve"`; the
    socket under `$XDG_RUNTIME_DIR/jetl` disappears.
 
+## Manual: the release workflow
+
+Checks `.github/workflows/release.yml` without GitHub: the tag check, the
+workflow text, and the `Publish` step run against the real package output.
+The real proof is the first `v*` tag pushed to the GitHub mirror. Run from the
+repo root; `V` is the `[package]` version of `Cargo.toml`.
+
+1. Tag check:
+
+   ```sh
+   V=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
+   scripts/release-check.sh "v$V" | head -3; scripts/release-check.sh "v$V" >/dev/null; echo "exit $?"
+   scripts/release-check.sh v0.0.0; echo "exit $?"
+   ```
+
+   The first call prints the first lines of the version's CHANGELOG section
+   (`### Added` first) and `exit 0`. The second prints
+   `tag v0.0.0 does not match Cargo.toml version ...` and `exit 1`.
+2. Missing section and section boundaries, in a scratch copy:
+
+   ```sh
+   d=$(mktemp -d); mkdir "$d/scripts"; cp scripts/release-check.sh "$d/scripts/"
+   sed 's/^version = ".*"/version = "9.9.9"/' Cargo.toml > "$d/Cargo.toml"; cp CHANGELOG.md "$d/"
+   "$d/scripts/release-check.sh" v9.9.9; echo "exit $?"
+   ```
+
+   Expect `CHANGELOG.md has no section for 9.9.9` and `exit 1`. Then insert
+   after line 7 of `$d/CHANGELOG.md` (before `## [Unreleased]`), in this order:
+   `## [9.9.90] - 2099-01-02`, blank, `- y`, blank, `## [9.9.9] - 2099-01-01`,
+   blank, `- x`, blank. Now `"$d/scripts/release-check.sh" v9.9.9` prints
+   exactly `- x`, exit 0. To see the check bite, change the start test in the
+   scratch script to a prefix match without the closing bracket
+   (`index($0, "## [" v) == 1`, with `-v v="$version"`): the run prints `- y`
+   (the `9.9.90` section) instead. Never edit the repo script for this.
+3. Static checks: `shellcheck scripts/release-check.sh scripts/package.sh` is
+   silent; the PyYAML parse
+   `python3 -c 'import yaml,sys; [print(f, sorted(map(str, yaml.safe_load(open(f)).keys()))) for f in sys.argv[1:]]' .github/workflows/ci.yml .github/workflows/release.yml`
+   lists `permissions` for both (the `on` key loads as `True`; expected);
+   `grep -n 'secrets\.' .github/workflows/*.yml` prints nothing;
+   `yq -r '.jobs.release."runs-on"' .github/workflows/release.yml` prints
+   `ubuntu-22.04`.
+4. Build the real assets: `scripts/package.sh` (several minutes). Its artifact
+   list names `dist/jetl-$V-x86_64-unknown-linux-gnu.tar.gz` and `.sha256`;
+   `(cd dist && sha256sum -c jetl-$V-x86_64-unknown-linux-gnu.tar.gz.sha256)`
+   prints `OK`.
+5. Dry-run the `Publish` step with a fake `gh` that checks every `dist/*`
+   argument exists:
+
+   ```sh
+   t=$(mktemp -d); mkdir "$t/bin"
+   printf '%s\n' '#!/bin/sh' 'for a; do case "$a" in dist/*) test -f "$a" || { echo "missing $a" >&2; exit 1; }; echo "asset $a";; esac; done' > "$t/bin/gh"; chmod +x "$t/bin/gh"
+   yq -r '.jobs.release.steps[] | select(.name=="Publish") | .run' .github/workflows/release.yml > "$t/publish.sh"
+   echo notes > "$t/release-notes.md"
+   PATH="$t/bin:$PATH" GITHUB_REF_NAME="v$V" RUNNER_TEMP="$t" GH_TOKEN=dummy bash -eo pipefail "$t/publish.sh"; echo "exit $?"
+   ```
+
+   Expect two `asset dist/jetl-$V-...` lines (`.tar.gz`, `.tar.gz.sha256`) and
+   `exit 0`. To see it bite, `sed 's/\.sha256/.sha265/' "$t/publish.sh" > "$t/publish-bad.sh"`
+   and run that: `missing dist/...sha265`, `exit 1`.
+6. README agreement: `grep -c 'jetl-<version>-x86_64-unknown-linux-gnu.tar.gz.sha256' README.md`
+   prints at least 1 (the names of step 5 with the version replaced).
+
 ## Manual: the tmux harness
 
 Behavior that needs a real terminal (rendering, mouse, focus, timing) is
