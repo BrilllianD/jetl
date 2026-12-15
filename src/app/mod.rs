@@ -3249,6 +3249,54 @@ pub(crate) mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn partly_watched_link_targets_cache_only_the_watched_ones() {
+        use std::os::unix::fs::PermissionsExt;
+        let (mut app, dir) = test_app("link-watch-part");
+        let outside =
+            std::fs::canonicalize(std::env::temp_dir()).unwrap().join(format!("jetl-test-link-watch-part-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&outside);
+        let (d1, d2) = (outside.join("d1"), outside.join("d2"));
+        std::fs::create_dir_all(&d1).unwrap();
+        std::fs::create_dir_all(&d2).unwrap();
+        let g = app.workspace.generation;
+        let open = |app: &mut App, name: &str, target: &std::path::Path| {
+            std::fs::write(target, "A\n").unwrap();
+            let link = app.workspace.root.join(name);
+            std::os::unix::fs::symlink(target, &link).unwrap();
+            app.handle_msg(AppMsg::FileLoaded {
+                generation: g,
+                path: link.clone(),
+                mtime: crate::editor::buffer::file_mtime(&link),
+                result: Ok(b"A\n".to_vec()),
+                focus: true,
+                view: None,
+            });
+        };
+        let (t1, t2) = (d1.join("t.txt"), d2.join("t.txt"));
+        app.config.files.watch = true;
+        open(&mut app, "l1.txt", &t1);
+        open(&mut app, "l2.txt", &t2);
+        std::fs::set_permissions(&d2, std::fs::Permissions::from_mode(0o300)).unwrap();
+        if std::fs::read_dir(&d2).is_ok() {
+            eprintln!("skipped: needs a non-root user, chmod does not bite as root");
+            let _ = std::fs::remove_dir_all(&outside);
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        }
+        // Mutation caught: storing the requested targets instead of the watched ones.
+        app.watch_link_targets();
+        assert!(app.link_watch.watching());
+        assert_eq!(app.link_watch.targets(), std::slice::from_ref(&t1));
+        std::fs::set_permissions(&d2, std::fs::Permissions::from_mode(0o700)).unwrap();
+        load(&mut app, "p.txt", "p\n");
+        app.watch_link_targets();
+        assert_eq!(app.link_watch.targets(), [t1, t2]);
+        let _ = std::fs::remove_dir_all(&outside);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn failed_link_watch_restart_keeps_the_old_watcher_and_targets() {
         use std::os::unix::fs::PermissionsExt;
         let (mut app, dir) = test_app("link-watch-fail");

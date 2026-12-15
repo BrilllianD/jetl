@@ -129,7 +129,8 @@ pub fn start_outside(dirs: &[(PathBuf, bool)], generation: u64, tx: UnboundedSen
 /// is seen too. Each batch sends `FsChanged` with only those exact paths.
 /// Synchronous is fine: one watch per distinct folder, no tree walk. A
 /// folder that cannot be watched is logged and skipped; `Err` when none could be.
-pub fn start_targets(files: &[PathBuf], generation: u64, tx: UnboundedSender<AppMsg>) -> anyhow::Result<Watcher> {
+/// Returns the watcher and the files whose folder is watched, in input order.
+pub fn start_targets(files: &[PathBuf], generation: u64, tx: UnboundedSender<AppMsg>) -> anyhow::Result<(Watcher, Vec<PathBuf>)> {
     let wanted: HashSet<PathBuf> = files.iter().cloned().collect();
     let mut debouncer = new_debouncer(DEBOUNCE, None, move |res: DebounceEventResult| match res {
         Ok(events) => {
@@ -152,11 +153,11 @@ pub fn start_targets(files: &[PathBuf], generation: u64, tx: UnboundedSender<App
     let mut dirs: Vec<&Path> = files.iter().filter_map(|f| f.parent()).collect();
     dirs.sort();
     dirs.dedup();
-    let mut watched = 0;
+    let mut ok: Vec<&Path> = Vec::new();
     let mut last_err = None;
     for dir in dirs {
         match debouncer.watch(dir, RecursiveMode::NonRecursive) {
-            Ok(()) => watched += 1,
+            Ok(()) => ok.push(dir),
             Err(e) => {
                 tracing::warn!("target watcher: cannot watch {}: {e}", dir.display());
                 last_err = Some(e);
@@ -164,8 +165,11 @@ pub fn start_targets(files: &[PathBuf], generation: u64, tx: UnboundedSender<App
         }
     }
     match last_err {
-        Some(e) if watched == 0 => Err(e.into()),
-        _ => Ok(Watcher { _debouncer: debouncer }),
+        Some(e) if ok.is_empty() => Err(e.into()),
+        _ => {
+            let covered = files.iter().filter(|f| f.parent().is_some_and(|d| ok.contains(&d))).cloned().collect();
+            Ok((Watcher { _debouncer: debouncer }, covered))
+        }
     }
 }
 
@@ -440,7 +444,8 @@ mod tests {
         std::fs::write(&t, "0").unwrap();
         std::fs::write(&other, "0").unwrap();
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let _w = start_targets(std::slice::from_ref(&t), 7, tx).unwrap();
+        let (_w, watched) = start_targets(std::slice::from_ref(&t), 7, tx).unwrap();
+        assert_eq!(watched, std::slice::from_ref(&t));
         let mut seen: Vec<Changes> = Vec::new();
         async fn until_t(rx: &mut tokio::sync::mpsc::UnboundedReceiver<AppMsg>, t: &Path, seen: &mut Vec<Changes>) {
             loop {
@@ -457,18 +462,49 @@ mod tests {
                 }
             }
         }
+        // Wait until a whole debounce window passes with nothing new, so a late
+        // batch of one phase cannot satisfy the next.
+        async fn quiet(rx: &mut tokio::sync::mpsc::UnboundedReceiver<AppMsg>, seen: &mut Vec<Changes>) {
+            while let Ok(m) = tokio::time::timeout(DEBOUNCE * 4, rx.recv()).await {
+                if let Some(AppMsg::FsChanged { changes, .. }) = m {
+                    seen.push(changes);
+                }
+            }
+        }
+        // Phase 1: a write to the target and to a file next to it.
         std::fs::write(&other, "1").unwrap();
         std::fs::write(&t, "1").unwrap();
         until_t(&mut rx, &t, &mut seen).await;
+        quiet(&mut rx, &mut seen).await;
+        // Phase 2: a save by rename over the target.
         let tmp = dir.join("t.tmp");
         std::fs::write(&tmp, "2").unwrap();
         std::fs::rename(&tmp, &t).unwrap();
         until_t(&mut rx, &t, &mut seen).await;
-        // The renamed-in file is a new inode: a later in-place write is still seen.
+        quiet(&mut rx, &mut seen).await;
+        // Phase 3: the renamed-in file is a new inode: a later in-place write is still
+        // seen. Only its own batch can satisfy this wait (mutation: the write below
+        // removed or never seen).
         std::fs::write(&t, "3").unwrap();
         until_t(&mut rx, &t, &mut seen).await;
         assert!(seen.iter().all(|c| !c.git && c.renames.is_empty() && c.events.is_empty()));
         assert!(seen.iter().all(|c| c.paths.iter().all(|p| *p == t)), "only the target is reported: {seen:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn start_targets_returns_only_the_watched_targets() {
+        let dir = std::fs::canonicalize(std::env::temp_dir()).unwrap().join(format!("jetl-test-start-targets-part-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let t = dir.join("t.txt");
+        std::fs::write(&t, "0").unwrap();
+        let gone = dir.join("missing").join("x.txt");
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        // Mutation caught: returning every requested file instead of the watched ones.
+        let (_w, watched) = start_targets(&[gone.clone(), t.clone()], 1, tx.clone()).unwrap();
+        assert_eq!(watched, [t]);
+        assert!(start_targets(&[gone], 1, tx).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -10,7 +10,7 @@ use crate::files::watch::{self, Changes, Watcher};
 
 /// Watches the symlink targets outside the root of the open tabs (see
 /// [`App::watch_link_targets`]): the tab paths the targets were computed
-/// from, the targets, and the running watcher.
+/// from, the targets the running watcher covers, and the watcher.
 #[derive(Debug, Default)]
 pub(super) struct LinkWatch {
     tabs: Vec<PathBuf>,
@@ -81,19 +81,22 @@ impl App {
         }
         if targets.is_empty() {
             self.link_watch.watcher = None;
+            self.link_watch.targets = targets;
         } else {
             // Start the new watcher before dropping the old one, so a write to a retained
             // target is never unwatched. On failure keep the old one and the old targets,
-            // so the next tab change retries.
+            // so the next tab change retries. Only covered targets are stored, so one
+            // whose folder could not be watched is retried at the next tab change.
             match watch::start_targets(&targets, self.workspace.generation, self.bus_tx.clone()) {
-                Ok(w) => self.link_watch.watcher = Some(w),
+                Ok((w, watched)) => {
+                    self.link_watch.watcher = Some(w);
+                    self.link_watch.targets = watched;
+                }
                 Err(e) => {
                     tracing::warn!("cannot watch symlink targets outside the project: {e:#}");
-                    return;
                 }
             }
         }
-        self.link_watch.targets = targets;
     }
 
     pub(super) fn watcher_started(&mut self, result: anyhow::Result<Watcher>) {
