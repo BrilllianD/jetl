@@ -565,11 +565,12 @@ config edit until the daemon exits (idle, signal, or a new build).
   History and Tasks (with the `&YmanService`) also have a `handle_key`.
 - `impl App` blocks may live outside `app/` when they belong to a feature
   (`workspace.rs`, `worktree/flow.rs`). Methods only the app uses are
-  `pub(super)`. A new `App` field is private, which every file under `app/`
-  sees. It is widened to `pub(crate)` only when code outside `app/` reads it:
+  `pub(super)`. A field of `App` is private, which every file under `app/`
+  sees. It is `pub(crate)` only when code outside `app/` reads or writes it:
   an `impl App` block in `workspace.rs`, `worktree/flow.rs` or `scratch.rs`,
-  or the `ui/` render functions. Older fields are plain `pub`; `main.rs` reads
-  `bus_tx`.
+  or the `ui/` render functions. `bus_tx` is `pub` because `main.rs` reads
+  it. A few other fields stay `pub` for now: `App` is exported, and narrowing
+  them would leave the pub methods of their types unused in the lib build.
 - A new service (the state and background work of one feature) lives in its
   feature module as one struct, not in `app/`. The struct owns its state, its
   generation copy and seqs and its bus sender, starts work through methods, and

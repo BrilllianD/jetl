@@ -145,24 +145,24 @@ struct LastClick {
 }
 
 pub struct App {
-    pub workspace: Workspace,
-    pub config: Config,
-    pub paths: Paths,
-    pub theme: Theme,
+    pub(crate) workspace: Workspace,
+    pub(crate) config: Config,
+    pub(crate) paths: Paths,
+    pub(crate) theme: Theme,
     pub layout: LayoutState,
-    pub focus: Focus,
-    pub keymap: Keymap,
-    pub dispatcher: Dispatcher,
-    pub mode: Mode,
-    pub should_quit: bool,
+    pub(crate) focus: Focus,
+    keymap: Keymap,
+    pub(crate) dispatcher: Dispatcher,
+    pub(crate) mode: Mode,
+    should_quit: bool,
     /// The quit dialog's "Discard and exit" was chosen: no hot exit at the loop's end.
-    pub(crate) quit_discards: bool,
+    quit_discards: bool,
     /// An exit signal arrived: `Some(true)` for SIGHUP (the terminal is gone), `Some(false)` for SIGTERM.
     /// Once `Some(true)` it stays so.
-    pub(crate) exit_signal: Option<bool>,
+    exit_signal: Option<bool>,
     /// The run loop itself saw EIO from the terminal: nothing may be written to it.
     tty_failed: bool,
-    pub dirty_frame: bool,
+    pub(crate) dirty_frame: bool,
     /// Tool windows the last frame drew, with the area each got; `ui::render` fills it, `on_shown` takes it.
     pub(crate) drawn: Vec<(ToolWindowId, Rect)>,
     needs_clear: bool,
@@ -174,15 +174,15 @@ pub struct App {
     last_click: Option<LastClick>,
     /// Session notifications, oldest first, at most `NOTIFICATIONS_MAX`;
     /// listed by the Event Log.
-    pub notifications: Vec<Notification>,
+    pub(crate) notifications: Vec<Notification>,
     /// Whether the status bar showed a notification at the last tick.
     notification_shown: bool,
     /// Thread names whose worker panic already raised a toast this run.
     worker_panics_seen: std::collections::HashSet<String>,
     pub toasts: crate::ui::toasts::Toasts,
-    pub dialog: Option<Dialog>,
+    pub(crate) dialog: Option<Dialog>,
     /// Command palette overlay; captures input like a dialog.
-    pub palette: Option<Palette>,
+    pub(crate) palette: Option<Palette>,
     /// Switcher popup (Ctrl+Tab); takes input like the palette, below the
     /// dialogs and menus.
     pub switcher: Option<crate::ui::switcher::Switcher>,
@@ -196,7 +196,7 @@ pub struct App {
     compare_latest: Vec<(crate::git::model::DiffKey, u64)>,
     /// Context menu overlay (right click, Shift+F10); takes input like a
     /// dialog, below dialogs.
-    pub menu: Option<crate::ui::menu::ContextMenu>,
+    pub(crate) menu: Option<crate::ui::menu::ContextMenu>,
     /// Main menu bar overlay (F10); takes input like a dialog, below
     /// dialogs and above the context menu.
     pub menu_bar: Option<crate::ui::menu_bar::MenuBar>,
@@ -205,9 +205,9 @@ pub struct App {
     pub run_configs: Option<crate::ui::run_configs::RunConfigsWindow>,
     /// Tool strip button under the pointer, with its rect; it shows a
     /// tooltip.
-    pub strip_hover: Option<(crate::ui::layout::StripButton, Rect)>,
+    pub(crate) strip_hover: Option<(crate::ui::layout::StripButton, Rect)>,
     /// Toolbar button under the pointer, with its rect; it shows a tooltip.
-    pub toolbar_hover: Option<(crate::ui::layout::ToolbarButton, Rect)>,
+    pub(crate) toolbar_hover: Option<(crate::ui::layout::ToolbarButton, Rect)>,
     pub file_index: FileIndex,
     /// Recent project roots for the palette, cached from the last load.
     recent_projects: Vec<PathBuf>,
@@ -222,7 +222,7 @@ pub struct App {
     recent_projects_forgetting: Vec<(u64, PathBuf)>,
     recent_projects_version: u64,
     /// Saved layouts as of the newest reply, file order.
-    pub(crate) named_layouts: Vec<crate::layouts::NamedLayout>,
+    named_layouts: Vec<crate::layouts::NamedLayout>,
     /// The file version `named_layouts` reflects; older replies are dropped.
     layouts_version: u64,
     /// The layout last applied or saved as new, for Save Changes; not persisted.
@@ -230,7 +230,7 @@ pub struct App {
     /// The keyboard macro recorder and the last macro (`app/macros.rs`).
     pub(crate) macros: crate::macros::Recorder,
     /// Saved macros as of the newest reply, file order.
-    pub(crate) named_macros: Vec<crate::macros::NamedMacro>,
+    named_macros: Vec<crate::macros::NamedMacro>,
     /// The file version `named_macros` reflects; older replies are dropped.
     macros_version: u64,
     /// The macros file is in use (`load_macros` ran): Find Action re-reads it.
@@ -245,24 +245,24 @@ pub struct App {
     pick_project: bool,
     /// A failed branch load was already reported to the open palette.
     branches_error_shown: bool,
-    pub status_hits: Vec<(StatusHit, Rect)>,
-    pub keyboard_enhanced: bool,
+    pub(crate) status_hits: Vec<(StatusHit, Rect)>,
+    pub(crate) keyboard_enhanced: bool,
     /// Whether colors are drawn as true color (`ui.colors` and
     /// `$COLORTERM`); else the theme and the Terminal window's cells use
     /// the 256-color palette. Updated by config hot reload.
-    pub theme_truecolor: bool,
+    pub(crate) theme_truecolor: bool,
     pub project: ProjectPanel,
-    pub worktrees: WorktreePanel,
+    pub(crate) worktrees: WorktreePanel,
     pub git_panel: GitPanel,
     pub find: crate::files::find_panel::FindPanel,
-    pub structure: crate::symbols::panel::StructurePanel,
+    pub(crate) structure: crate::symbols::panel::StructurePanel,
     pub event_log: crate::ui::event_log::EventLogPanel,
     /// Project symbols for Go to Symbol, built after the file index loads.
     pub symbols: crate::symbols::index::SymbolIndex,
     /// The SCIP index of `[index] scip` (`load_scip`).
-    pub scip: crate::symbols::scip::ScipState,
+    pub(crate) scip: crate::symbols::scip::ScipState,
     /// The lcov report's load state (`[coverage] lcov`, `app/coverage.rs`).
-    pub coverage: coverage::CoverageState,
+    coverage: coverage::CoverageState,
     /// When the open Go to Symbol palette last got the index (it is fed at
     /// most every `SYMBOLS_FEED` while batches arrive).
     symbols_fed: Option<Instant>,
@@ -286,16 +286,16 @@ pub struct App {
     pub(crate) session_save: crate::workspace::SessionSave,
     /// The branch swap whose files are being read.
     pub(crate) branch_swap: crate::workspace::BranchSwap,
-    pub git: GitService,
+    pub(crate) git: GitService,
     /// The yman task tracker of the root; loads nothing until `want()`.
-    pub yman: crate::yman::YmanService,
+    pub(crate) yman: crate::yman::YmanService,
     /// Local history's worker (`history/`); `GitService` holds a clone.
-    pub history: crate::history::Handle,
+    pub(crate) history: crate::history::Handle,
     /// A snapshot, or changes of one, to put into a file once its tab opens
     /// (a revert of a file that was not open), as `pending_goto`.
-    pub(crate) pending_revert: std::collections::HashMap<PathBuf, history::PendingRevert>,
+    pending_revert: std::collections::HashMap<PathBuf, history::PendingRevert>,
     /// A New from Template body waiting for its file to open (app/files.rs).
-    pub(crate) pending_template: Option<files::PendingTemplate>,
+    pending_template: Option<files::PendingTemplate>,
     pub editor: Editor,
     /// Watches the root for outside changes; `None` when off or failed.
     watcher: Option<crate::files::watch::Watcher>,
@@ -312,51 +312,51 @@ pub struct App {
     /// The Debug window's Console and toolbar.
     pub debug_panel: crate::dap::panel::DebugPanel,
     /// The temp file holding the body of the last HTTP request sent (Rerun reads it again).
-    pub(crate) http_body: Option<std::path::PathBuf>,
+    http_body: Option<std::path::PathBuf>,
     /// The Problems window over `lsp.diagnostics`.
-    pub problems: crate::lsp::panel::ProblemsPanel,
+    pub(crate) problems: crate::lsp::panel::ProblemsPanel,
     /// The Local History window (`history/panel.rs`).
-    pub history_panel: crate::history::panel::LocalHistoryPanel,
+    pub(crate) history_panel: crate::history::panel::LocalHistoryPanel,
     /// The Tasks window over `yman` (`yman/panel.rs`).
-    pub tasks: crate::yman::panel::TasksPanel,
+    pub(crate) tasks: crate::yman::panel::TasksPanel,
     /// The TODO window (`files/todo.rs`).
     pub todo: crate::files::todo::TodoPanel,
     /// The call or type hierarchy shown in the Hierarchy window (`app/hierarchy.rs`).
-    pub hierarchy: Option<crate::lsp::hierarchy::HierarchyTree>,
+    pub(crate) hierarchy: Option<crate::lsp::hierarchy::HierarchyTree>,
     /// The Hierarchy window's view state (`ui/hierarchy.rs`).
-    pub hierarchy_panel: crate::ui::hierarchy::HierarchyPanel,
+    pub(crate) hierarchy_panel: crate::ui::hierarchy::HierarchyPanel,
     /// The Terminal window and its shell.
     pub terminal: crate::terminal::tabs::TerminalTabs,
     /// Language servers and the documents open on them.
     pub(crate) lsp: crate::lsp::LspService,
     /// The Quick Documentation popup at the caret (`app/lsp_nav.rs`).
-    pub hover: Option<crate::ui::hover::HoverPopup>,
+    pub(crate) hover: Option<crate::ui::hover::HoverPopup>,
     /// The code completion popup at the caret (`app/completion.rs`).
-    pub completion: Option<crate::ui::completion::CompletionPopup>,
+    pub(crate) completion: Option<crate::ui::completion::CompletionPopup>,
     /// Live templates: built-in and user snippets (`config::snippets`).
-    pub snippets: crate::config::snippets::SnippetSet,
+    snippets: crate::config::snippets::SnippetSet,
     /// The Parameter Info popup at the caret (`app/signature.rs`).
-    pub signature: Option<crate::ui::signature::SignaturePopup>,
+    pub(crate) signature: Option<crate::ui::signature::SignaturePopup>,
     /// The dirty buffers the panic hook writes (`recovery.rs`), refreshed
     /// by the run loop.
-    pub(crate) recorder: crate::recovery::Recorder,
+    recorder: crate::recovery::Recorder,
     /// When the next snapshot of unsaved edits is due (`[local_history]
     /// snapshot_unsaved_secs`); `None` when off.
-    pub(crate) unsaved_due: Option<Instant>,
+    unsaved_due: Option<Instant>,
     /// When the next hourly prune of the Local History store is due.
-    pub(crate) prune_due: Option<Instant>,
+    prune_due: Option<Instant>,
     /// Local History diff builds: one at a time (`app/history.rs`).
-    pub(crate) local_diff: crate::util::coalesce::Coalesce,
+    local_diff: crate::util::coalesce::Coalesce,
     /// The diff request held back while a build runs; the newest wins.
-    pub(crate) local_diff_next: Option<(crate::git::DiffKey, u64)>,
+    local_diff_next: Option<(crate::git::DiffKey, u64)>,
     /// The path, tab `version` and time of the open-tab diff last built:
     /// the tick asks again when the tab moved on.
-    pub(crate) local_diff_follow: Option<(PathBuf, u64, Instant)>,
+    local_diff_follow: Option<(PathBuf, u64, Instant)>,
     /// Crash dumps of this root waiting for an answer (`app/recovery.rs`).
     recovery_offer: Option<recovery::RecoveryOffer>,
     /// The config watcher and what the config files held when last
     /// reloaded (`app/config_reload.rs`).
-    pub(crate) config_reload: config_reload::ConfigReload,
+    config_reload: config_reload::ConfigReload,
     started: Instant,
 }
 
