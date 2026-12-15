@@ -220,7 +220,7 @@ mod tests {
 
     use crate::actions::{Action, GitAction};
     use crate::app::App;
-    use crate::app::tests::{feed_status, handle_next, init_repo, test_app, with_history};
+    use crate::app::tests::{feed_status, handle_next, init_repo, settle_startup_status, test_app, with_history};
     use crate::event::{AppMsg, Level};
     use crate::git::cli::testing::git;
     use crate::git::model::{InProgress, InProgressKind};
@@ -400,6 +400,7 @@ mod tests {
     #[tokio::test]
     async fn rebase_conflict_stage_and_continue() {
         let (mut app, dir) = test_app("rebase-continue");
+        settle_startup_status(&mut app).await;
         with_history(&mut app);
         let main = diverged(&app);
         let root = app.workspace.root.clone();
@@ -448,6 +449,7 @@ mod tests {
     #[tokio::test]
     async fn rebase_stage_and_continue_from_a_subdirectory_project() {
         let (mut app, dir) = test_app("rebase-subdir");
+        settle_startup_status(&mut app).await;
         init_repo(&app, &[("top.txt", "t\n")]);
         let top = app.workspace.root.clone();
         let main = crate::git::repo::status(&top).unwrap().branch.unwrap();
@@ -565,6 +567,7 @@ mod tests {
     #[tokio::test]
     async fn rebase_abort_restores_the_branch() {
         let (mut app, dir) = test_app("rebase-abort");
+        settle_startup_status(&mut app).await;
         with_history(&mut app);
         let main = diverged(&app);
         let root = app.workspace.root.clone();
@@ -594,6 +597,7 @@ mod tests {
     #[tokio::test]
     async fn cherry_pick_conflict_skip_and_commit_refused() {
         let (mut app, dir) = test_app("cherry-skip");
+        settle_startup_status(&mut app).await;
         diverged(&app);
         let root = app.workspace.root.clone();
         let dev = git(&root, &["rev-parse", "dev"]);
@@ -618,6 +622,7 @@ mod tests {
     #[tokio::test]
     async fn merge_has_no_skip() {
         let (mut app, dir) = test_app("merge-no-skip");
+        settle_startup_status(&mut app).await;
         diverged(&app);
         app.git_request(GitRequest::Merge("dev".into()));
         handle_next(&mut app, op_done).await;
@@ -643,6 +648,7 @@ mod tests {
     #[tokio::test]
     async fn reset_soft_from_the_log_menu_keeps_changes_staged() {
         let (mut app, dir) = test_app("reset-soft");
+        settle_startup_status(&mut app).await;
         let first = two_commits(&app);
         let root = app.workspace.root.clone();
         feed_status(&mut app, 1);
@@ -757,6 +763,7 @@ mod tests {
     #[tokio::test]
     async fn stash_include_untracked_round_trip() {
         let (mut app, dir) = test_app("stash-untracked");
+        settle_startup_status(&mut app).await;
         init_repo(&app, &[("a.txt", "a\n")]);
         let root = app.workspace.root.clone();
         std::fs::write(root.join("a.txt"), "changed\n").unwrap();
@@ -873,6 +880,7 @@ mod tests {
     #[tokio::test]
     async fn interactive_rebase_conflict_takes_the_rebase_path() {
         let (mut app, dir) = test_app("irb-conflict");
+        settle_startup_status(&mut app).await;
         init_repo(&app, &[("a.txt", "a\n")]);
         let root = app.workspace.root.clone();
         let mut shas = Vec::new();
@@ -945,6 +953,7 @@ mod tests {
     #[tokio::test]
     async fn new_branch_answer_creates_the_branch() {
         let (mut app, dir) = test_app("new-branch-answer");
+        settle_startup_status(&mut app).await;
         init_repo(&app, &[("a.txt", "a\n")]);
         let root = app.workspace.root.clone();
         feed_status(&mut app, 1);
@@ -1097,6 +1106,7 @@ mod tests {
     async fn interactive_rebase_continue_keeps_the_cleanup() {
         use crate::git::rebase::TodoAction::*;
         let (mut app, dir) = test_app("irb-continue");
+        settle_startup_status(&mut app).await;
         init_repo(&app, &[("a.txt", "a\n")]);
         let root = app.workspace.root.clone();
         git(&root, &["config", "commit.cleanup", "verbatim"]);
@@ -1134,6 +1144,7 @@ mod tests {
     #[tokio::test]
     async fn refresh_reloads_a_shown_log() {
         let (mut app, dir) = test_app("log-refresh");
+        settle_startup_status(&mut app).await;
         init_repo(&app, &[("a.txt", "a\n")]);
         let root = app.workspace.root.clone();
         feed_status(&mut app, 1);
