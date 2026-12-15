@@ -49,7 +49,7 @@ fn no_terminal_on_stdout_fails_and_leaves_the_tty_cooked() {
 }
 
 /// Run jetl on a PTY under `sh`, send `key` until the alternate screen is left, return all output
-/// (jetl's, then `stty -a` of the terminal it gave back).
+/// (jetl's, then its exit status as `jetl-status=N`, then `stty -a` of the terminal it gave back).
 fn run_session(dir: &Path, key: &[u8]) -> String {
     for d in ["root", "home/config/jetl", "home/cache", "home/state"] {
         std::fs::create_dir_all(dir.join(d)).unwrap();
@@ -57,7 +57,7 @@ fn run_session(dir: &Path, key: &[u8]) -> String {
     std::fs::write(dir.join("home/config/jetl/config.toml"), "[lsp]\nenabled = false\n").unwrap();
     let pair = native_pty_system().openpty(PtySize { rows: 24, cols: 80, pixel_width: 0, pixel_height: 0 }).unwrap();
     let mut cmd = CommandBuilder::new("sh");
-    cmd.args(["-c", "\"$0\" \"$1\"; stty -a", env!("CARGO_BIN_EXE_jetl")]);
+    cmd.args(["-c", "\"$0\" \"$1\"; echo \"jetl-status=$?\"; stty -a", env!("CARGO_BIN_EXE_jetl")]);
     cmd.arg(dir.join("root"));
     cmd.env("XDG_CONFIG_HOME", dir.join("home/config"));
     cmd.env("XDG_CACHE_HOME", dir.join("home/cache"));
@@ -85,9 +85,15 @@ fn run_session(dir: &Path, key: &[u8]) -> String {
     let contains = |hay: &[u8], needle: &[u8]| hay.windows(needle.len()).any(|w| w == needle);
     let deadline = Instant::now() + Duration::from_secs(30);
     let mut out = Vec::new();
+    let mut last_key: Option<Instant> = None;
     loop {
         if Instant::now() >= deadline {
+            // The shell is the PTY session leader: kill its whole process group, then reap it.
+            if let Some(pid) = child.process_id() {
+                let _ = std::process::Command::new("kill").args(["-KILL", "--", &format!("-{pid}")]).status();
+            }
             let _ = child.kill();
+            let _ = child.wait();
             panic!("jetl did not exit: {:?}", String::from_utf8_lossy(&out));
         }
         match rx.recv_timeout(Duration::from_millis(500)) {
@@ -95,7 +101,9 @@ fn run_session(dir: &Path, key: &[u8]) -> String {
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
-        if contains(&out, b"\x1b[?1049h") && !contains(&out, b"\x1b[?1049l") {
+        let due = last_key.is_none_or(|t| t.elapsed() >= Duration::from_millis(500));
+        if due && contains(&out, b"\x1b[?1049h") && !contains(&out, b"\x1b[?1049l") {
+            last_key = Some(Instant::now());
             let _ = writer.write_all(key);
             let _ = writer.flush();
         }
@@ -111,9 +119,10 @@ fn assert_restored(text: &str) {
     let enter = text.rfind("\x1b[?1049h");
     assert!(enter.is_some(), "alternate screen never entered: {text:?}");
     assert!(text.rfind("\x1b[?1049l") > enter, "alternate screen not left: {text:?}");
+    // `tui::restore` writes `Show` right after `LeaveAlternateScreen`.
     let shown = text.rfind("\x1b[?25h");
     assert!(shown.is_some(), "cursor never shown: {text:?}");
-    assert!(shown > text.rfind("\x1b[?25l"), "cursor left hidden: {text:?}");
+    assert!(shown > text.rfind("\x1b[?1049l"), "cursor not shown after the alternate screen was left: {text:?}");
 }
 
 /// Ctrl+Q ends a real session and gives the terminal back. Catches: `LeaveAlternateScreen` or
@@ -124,6 +133,7 @@ fn quit_leaves_the_tty_cooked_and_the_main_screen_back() {
     let _ = std::fs::remove_dir_all(&dir);
     let text = run_session(&dir, b"\x11");
     let _ = std::fs::remove_dir_all(&dir);
+    assert!(text.contains("jetl-status=0"), "jetl did not exit 0: {text:?}");
     assert_restored(&text);
 }
 
