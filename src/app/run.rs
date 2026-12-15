@@ -313,7 +313,7 @@ impl App {
         }
         if is_newest(seq, self.run.tasks_requested)
             && let Some((x, y)) = self.run.menu_pending.take()
-            && !crate::ui::tool_strip::overlay_open(self)
+            && !self.overlay_open()
         {
             self.run_config_menu(x, y);
         }
@@ -841,6 +841,19 @@ mod tests {
         app.open_palette(PaletteKind::Files);
         handle_next(&mut app, |m| matches!(m, AppMsg::RunTasks { .. })).await;
         assert!(app.menu.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn config_menu_pending_waits_under_the_switcher() {
+        // Catches the Switcher left out of the overlay check.
+        let (mut app, dir) = test_app("run-config-menu-switcher");
+        two_configs(&mut app);
+        app.perform(Action::Run(RunAction::ConfigMenu { x: 5, y: 0 }));
+        crate::app::overlay::tests::open(&mut app, crate::app::overlay::Overlay::Switcher);
+        handle_next(&mut app, |m| matches!(m, AppMsg::RunTasks { .. })).await;
+        assert!(app.menu.is_none());
+        assert!(app.switcher.is_some());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

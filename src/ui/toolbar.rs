@@ -457,7 +457,7 @@ pub fn render(app: &mut App, frame: &mut Frame, area: Rect) {
 /// an overlay is open, and once the button is gone from the row.
 pub fn render_tooltip(app: &App, frame: &mut Frame, area: Rect) {
     let Some(hover) = app.toolbar_hover else { return };
-    if crate::ui::tool_strip::overlay_open(app) || !app.layout.toolbar_hits.contains(&hover) {
+    if app.overlay_open() || !app.layout.toolbar_hits.contains(&hover) {
         return;
     }
     let (button, rect) = hover;

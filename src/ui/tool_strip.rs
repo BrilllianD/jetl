@@ -17,7 +17,6 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::actions::{Action, AppAction};
 use crate::app::App;
-use crate::app::overlay::Overlay;
 use crate::config::Icons;
 use crate::ui::focus::{Dock, Side, ToolWindowId};
 use crate::ui::layout::{LayoutState, StripButton, StripDrop};
@@ -259,18 +258,11 @@ fn centred(buf: &mut Buffer, rect: Rect, text: &str, style: Style) {
     buf.set_style(Rect::new(x, rect.y, end - x, 1), under);
 }
 
-/// An overlay other than the Switcher is open, so a hover tooltip stays hidden
-/// and a pending run configuration menu waits. The Switcher is left out as
-/// before this port (yman 615 decision); `App::overlay_open` includes it.
-pub(crate) fn overlay_open(app: &App) -> bool {
-    Overlay::ALL.into_iter().any(|o| o != Overlay::Switcher && app.overlay_is_open(o))
-}
-
 /// The hovered button's name and shortcut on one line right of it. Hidden
 /// while an overlay is open, and once the button is gone from the strip.
 pub fn render_tooltip(app: &App, frame: &mut Frame, area: Rect) {
     let Some(hover) = app.strip_hover else { return };
-    if overlay_open(app) || !app.layout.strip_hits.contains(&hover) {
+    if app.overlay_open() || !app.layout.strip_hits.contains(&hover) {
         return;
     }
     let (button, rect) = hover;

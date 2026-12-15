@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- While the Switcher is open, the tool strip and the toolbar show no hover tooltip and a pending run configuration menu does not open, as with every other overlay (yman 661).
+
 ## [0.18.0] - 2026-12-09
 
 ### Added

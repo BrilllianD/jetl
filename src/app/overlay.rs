@@ -4,7 +4,7 @@
 //! arm in `App::overlay_is_open` and in every other exhaustive `match` the
 //! compiler then names, its place in `OVERLAY_DRAW` in `src/ui/mod.rs` (draw
 //! order), and a decision on `mouse_target` in `src/app/mouse.rs`,
-//! `takes_caret`, `swallows_paste` and `tool_strip::overlay_open`.
+//! `takes_caret` and `swallows_paste`.
 
 use super::App;
 
@@ -209,17 +209,6 @@ pub(crate) mod tests {
         app.handle_key(ev());
         assert!(app.dialog.as_ref().unwrap().paths.as_ref().unwrap().hint.is_some(), "the dialog saw a bare modifier");
         close_all(&mut app);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[tokio::test]
-    async fn the_tool_strip_set_leaves_out_the_switcher() {
-        let (mut app, dir) = test_app("overlay-strip");
-        for o in Overlay::ALL {
-            open(&mut app, o);
-            assert_eq!(crate::ui::tool_strip::overlay_open(&app), o != Overlay::Switcher, "{o:?}");
-            close_all(&mut app);
-        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
