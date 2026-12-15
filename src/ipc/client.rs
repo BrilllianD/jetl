@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, anyhow};
 
-use super::{Ask, Hello, PROTOCOL, build_id, read_frame, socket_path, write_frame};
+use super::{Ask, Hello, PROTOCOL, build_id_of, read_frame, socket_path, write_frame};
 use crate::query::cli::Reply;
 
 /// Read and write timeout until the daemon's `Hello` is read; the write timeout stays after.
@@ -32,7 +32,8 @@ pub(crate) fn not_there(e: &io::Error) -> bool {
 
 /// Asks the daemon of `root` (socket under `runtime_dir`), starting one when none runs.
 pub fn ask(runtime_dir: &Path, root: &Path, lines: &[String]) -> anyhow::Result<Reply> {
-    ask_with(runtime_dir, root, lines, &build_id(), &mut || spawn_daemon(runtime_dir, root))
+    let exe = super::exe_path();
+    ask_locked(runtime_dir, root, lines, &build_id_of(&exe), &exe, &mut || spawn_daemon(runtime_dir, root, &exe), LOCK_WAIT)
 }
 
 /// One connect and `session`: `Ok(None)` when no daemon is there. `release` runs once the
@@ -58,6 +59,7 @@ fn wait_for(deadline: Duration, mut done: impl FnMut() -> bool) -> bool {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn ask_with(
     runtime_dir: &Path,
     root: &Path,
@@ -65,7 +67,7 @@ pub(crate) fn ask_with(
     build: &str,
     spawn: &mut dyn FnMut() -> io::Result<()>,
 ) -> anyhow::Result<Reply> {
-    ask_locked(runtime_dir, root, lines, build, spawn, LOCK_WAIT)
+    ask_locked(runtime_dir, root, lines, build, &super::exe_path(), spawn, LOCK_WAIT)
 }
 
 /// The spawn lock covers deciding, spawning and the wait until the socket accepts; the `Ask`
@@ -75,10 +77,11 @@ fn ask_locked(
     root: &Path,
     lines: &[String],
     build: &str,
+    exe: &Path,
     spawn: &mut dyn FnMut() -> io::Result<()>,
     lock_wait: Duration,
 ) -> anyhow::Result<Reply> {
-    let sock = socket_path(runtime_dir, root, &crate::ipc::exe_path());
+    let sock = socket_path(runtime_dir, root, exe);
     let first = probe(&sock, build, lines, || {})?;
     if let Some(Session::Reply(r)) = first {
         return Ok(r);
@@ -112,11 +115,11 @@ fn ask_locked(
     }
 }
 
-/// Starts `exe_path() --serve root` detached, in its own session, and reaps it.
-fn spawn_daemon(runtime_dir: &Path, root: &Path) -> io::Result<()> {
+/// Starts `exe --serve root` detached, in its own session, and reaps it.
+fn spawn_daemon(runtime_dir: &Path, root: &Path, exe: &Path) -> io::Result<()> {
     use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
-    let mut cmd = Command::new(super::exe_path());
+    let mut cmd = Command::new(exe);
     cmd.arg("--serve")
         .arg(root)
         .current_dir(root)
@@ -350,7 +353,7 @@ mod tests {
                 fake_daemon(&sock1, hold_rx.take(), asked1.clone());
                 Ok(())
             };
-            ask_locked(&rt1, &root1, &lines(&["grep a"]), "b", &mut spawn, Duration::from_millis(300))
+            ask_locked(&rt1, &root1, &lines(&["grep a"]), "b", &crate::ipc::exe_path(), &mut spawn, Duration::from_millis(300))
         });
         asked_rx.recv_timeout(Duration::from_secs(5)).expect("first client reached the daemon");
         // The first daemon's socket is gone; the second client must spawn its own, under the lock.
@@ -360,11 +363,29 @@ mod tests {
             fake_daemon(&sock2, None, asked_tx.clone());
             Ok(())
         };
-        let second = ask_locked(&rt, &root, &lines(&["grep a"]), "b", &mut spawn2, Duration::from_millis(300));
+        let second = ask_locked(&rt, &root, &lines(&["grep a"]), "b", &crate::ipc::exe_path(), &mut spawn2, Duration::from_millis(300));
         hold_tx.send(()).unwrap();
         let first = first.join().unwrap();
         assert_eq!(second.expect("second client got the lock while the first reply was pending").out, "x");
         assert_eq!(first.unwrap().out, "x");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Catches: `ask_locked` hashing `exe_path()` instead of the given `exe` (it then waits
+    /// `CONNECT_WAIT` and fails with `daemon did not come up`).
+    #[test]
+    fn ask_locked_uses_the_given_exe() {
+        let root = tmp("client-exe");
+        let rt = root.join("rt");
+        let exe = Path::new("/nonexistent/jetl-657");
+        let sock = socket_path(&rt, &root, exe);
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let mut spawn = move || {
+            fake_daemon(&sock, None, tx.clone());
+            Ok(())
+        };
+        let got = ask_locked(&rt, &root, &lines(&["grep a"]), "b", exe, &mut spawn, Duration::from_millis(300));
+        assert_eq!(got.expect("daemon on the given exe's socket").out, "x");
         let _ = std::fs::remove_dir_all(&root);
     }
 

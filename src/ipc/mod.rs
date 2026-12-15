@@ -34,9 +34,13 @@ pub struct Ask {
 
 /// Version plus the mtime of the running binary, so a reinstalled binary replaces a daemon.
 pub fn build_id() -> String {
-    let nanos = std::env::current_exe()
+    build_id_of(&exe_path())
+}
+
+/// Version plus the mtime of `exe`; mtime `0` when `exe` cannot be stat'ed.
+pub fn build_id_of(exe: &Path) -> String {
+    let nanos = std::fs::metadata(exe)
         .ok()
-        .and_then(|p| std::fs::metadata(p).ok())
         .and_then(|m| m.modified().ok())
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map_or(0, |d| d.as_nanos());
@@ -53,11 +57,21 @@ fn runtime_dir_from(var: Option<OsString>) -> Option<PathBuf> {
 }
 
 /// The canonical path of the running binary; the raw `current_exe` when it cannot be
-/// canonicalized, an empty path when even that fails. Compute it once per process side: a rebuilt
-/// binary makes a running daemon's `/proc/self/exe` read `... (deleted)`.
+/// canonicalized, an empty path when even that fails. A rebuilt binary makes `/proc/self/exe`
+/// read `... (deleted)`; that suffix is dropped. Still compute it once per query or process side.
 pub fn exe_path() -> PathBuf {
-    let exe = std::env::current_exe().unwrap_or_default();
-    std::fs::canonicalize(&exe).unwrap_or(exe)
+    resolve_exe(std::env::current_exe().unwrap_or_default())
+}
+
+fn resolve_exe(raw: PathBuf) -> PathBuf {
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+    let mut raw = raw;
+    if !raw.exists()
+        && let Some(s) = raw.as_os_str().as_bytes().strip_suffix(b" (deleted)")
+    {
+        raw = PathBuf::from(OsString::from_vec(s.to_vec()));
+    }
+    std::fs::canonicalize(&raw).unwrap_or(raw)
 }
 
 /// The socket of the daemon for `root` (canonical) run by the binary `exe`: the name hashes the
@@ -112,6 +126,34 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("jetl-ipc-{what}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         dir
+    }
+
+    /// Catches: stripping the suffix without the `exists` guard (renames the real `odd (deleted)`),
+    /// and returning the unstripped path when canonicalize fails (`gone`).
+    #[test]
+    fn resolve_exe_drops_deleted_suffix() {
+        let dir = tmp("exe");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("jetl"), b"x").unwrap();
+        std::fs::write(dir.join("odd (deleted)"), b"x").unwrap();
+        assert_eq!(resolve_exe(dir.join("jetl (deleted)")), std::fs::canonicalize(dir.join("jetl")).unwrap());
+        let odd = dir.join("odd (deleted)");
+        assert_eq!(resolve_exe(odd.clone()), std::fs::canonicalize(&odd).unwrap());
+        assert_eq!(resolve_exe(dir.join("gone (deleted)")), dir.join("gone"));
+        assert_eq!(resolve_exe(PathBuf::new()), PathBuf::new());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Catches: a build id that stats the raw `(deleted)` path (mtime 0 for a stale client).
+    #[test]
+    fn build_id_of_reads_the_given_binary() {
+        let dir = tmp("buildid");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("jetl"), b"x").unwrap();
+        assert!(!build_id_of(&dir.join("jetl")).ends_with(" 0"));
+        assert!(build_id_of(&dir.join("jetl (deleted)")).ends_with(" 0"));
+        assert_eq!(build_id_of(&resolve_exe(dir.join("jetl (deleted)"))), build_id_of(&dir.join("jetl")));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
