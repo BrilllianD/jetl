@@ -3246,6 +3246,76 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&outside);
         let _ = std::fs::remove_dir_all(&dir);
     }
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn outside_link_target_writes_reach_the_tab_in_place_and_across_restarts() {
+        let (mut app, dir) = test_app("outside-link-restart");
+        let outside =
+            std::fs::canonicalize(std::env::temp_dir()).unwrap().join(format!("jetl-test-outside-link-restart-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&outside);
+        std::fs::create_dir_all(&outside).unwrap();
+        let g = app.workspace.generation;
+        let open = |app: &mut App, n: u8| {
+            let target = outside.join(format!("t{n}.txt"));
+            let link = app.workspace.root.join(format!("l{n}.txt"));
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+            app.handle_msg(AppMsg::FileLoaded {
+                generation: g,
+                path: link.clone(),
+                mtime: crate::editor::buffer::file_mtime(&link),
+                result: Ok(b"A\n".to_vec()),
+                focus: true,
+                view: None,
+            });
+            link
+        };
+        let (t1, t2, t3) = (outside.join("t1.txt"), outside.join("t2.txt"), outside.join("t3.txt"));
+        for t in [&t1, &t2, &t3] {
+            std::fs::write(t, "A\n").unwrap();
+        }
+        app.config.files.watch = true;
+        let l1 = open(&mut app, 1);
+        app.watch_link_targets();
+        assert_eq!(app.link_watch.targets(), std::slice::from_ref(&t1));
+        let stamp = crate::editor::buffer::file_mtime(&t1).unwrap() + Duration::from_secs(5);
+
+        // Phase 1: a clean in-place write reloads the tab.
+        std::fs::write(&t1, "B\n").unwrap();
+        set_mtime(&t1, stamp);
+        handle_next(&mut app, |m| matches!(m, AppMsg::FsChanged { .. })).await;
+        handle_next(&mut app, |m| matches!(m, AppMsg::DiskText { .. })).await;
+        let i1 = app.editor.index_of(&l1).unwrap();
+        assert_eq!(app.editor.buffers[i1].text(), "B\n");
+        assert!(!app.editor.buffers[i1].dirty());
+        assert!(app.dialog.is_none());
+
+        // Phase 2: a write to a dirty tab's target just before a restart asks at once.
+        // Mutation caught: the re-check after the restart is removed.
+        type_text(&mut app, "mine ");
+        std::fs::write(&t1, "C\n").unwrap();
+        set_mtime(&t1, stamp + Duration::from_secs(5));
+        open(&mut app, 2);
+        app.watch_link_targets();
+        let d = app.dialog.take().expect("a write before the restart asks");
+        assert_eq!(d.id, DialogId::OverwriteExternal(app.editor.buffers[i1].id));
+        assert!(app.editor.buffers[i1].text().starts_with("mine "));
+        assert!(app.editor.buffers[i1].dirty());
+
+        // Phase 3: a write to a clean tab's target just before a restart reloads it.
+        let l2 = app.workspace.root.join("l2.txt");
+        std::fs::write(&t2, "B\n").unwrap();
+        set_mtime(&t2, crate::editor::buffer::file_mtime(&t2).unwrap() + Duration::from_secs(5));
+        open(&mut app, 3);
+        app.watch_link_targets();
+        handle_next(&mut app, |m| matches!(m, AppMsg::DiskText { path, .. } if *path == l2)).await;
+        let i2 = app.editor.index_of(&l2).unwrap();
+        assert_eq!(app.editor.buffers[i2].text(), "B\n");
+        assert!(!app.editor.buffers[i2].dirty());
+        assert!(app.dialog.is_none());
+        assert_eq!(app.link_watch.targets(), [t1, t2, t3]);
+        let _ = std::fs::remove_dir_all(&outside);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[cfg(unix)]
     #[tokio::test]
