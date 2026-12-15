@@ -289,6 +289,7 @@ impl ProjectPanel {
         }
         self.unreadable.extend(std::mem::take(&mut listing.unreadable));
         self.merge_listing(listing, &targets);
+        self.prune_unreadable();
         if let Some((_, p)) = self.pending_select.take_if(|(min, _)| seq >= *min) {
             self.select_path(&p);
         }
@@ -636,19 +637,30 @@ impl ProjectPanel {
     }
 
     /// Mark `path` expanded or collapsed. Nothing is read: returns true when
-    /// a directory was expanded before its listing was read, and the caller
-    /// asks for a refresh.
+    /// a directory was expanded (cached children show until the refresh the
+    /// caller asks for re-reads it).
     fn set_expanded(&mut self, path: &Path, expanded: bool) -> bool {
         let mut unread = false;
         if let Some(n) = self.node_mut(path) {
             if !n.is_dir {
                 return false;
             }
+            let was = n.expanded;
             n.expanded = expanded;
-            unread = expanded && n.children.is_none();
+            unread = expanded && (!was || n.children.is_none());
+        }
+        if !expanded {
+            self.prune_unreadable();
         }
         self.reflatten();
         unread
+    }
+
+    /// Keep read errors only for the root and the expanded directories.
+    fn prune_unreadable(&mut self) {
+        let keep: HashSet<PathBuf> = self.expanded_dirs().into_iter().collect();
+        let root = self.root.clone();
+        self.unreadable.retain(|p, _| *p == root || keep.contains(p));
     }
 
     pub fn selected_row(&self) -> Option<&Row> {
@@ -1142,6 +1154,42 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn reexpanded_unreadable_folder_drops_old_children() {
+        // Mutations caught: `set_expanded` returning `expanded && children.is_none()` (base code,
+        // no refresh on re-expand, old children stay); `prune_unreadable` called before
+        // `merge_listing` in `merge_refresh` (a deleted expanded directory keeps its entry).
+        use std::os::unix::fs::PermissionsExt;
+        let root = tmp_tree("relock");
+        let a = root.join("a");
+        let mut p = ProjectPanel::new(root.clone(), false, false);
+        p.expand_paths(std::slice::from_ref(&a));
+        p.refresh();
+        assert_eq!(names(&p), ["a", "  deep", "  one.txt", "b", "c", "z.txt"]);
+        assert!(!p.set_expanded(&a, false));
+        std::fs::set_permissions(&a, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::read_dir(&a).is_ok() {
+            std::fs::set_permissions(&a, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let _ = std::fs::remove_dir_all(&root);
+            return;
+        }
+        assert!(p.set_expanded(&a, true));
+        p.refresh();
+        assert_eq!(names(&p), ["a", "b", "c", "z.txt"]);
+        let err = p.unreadable.get(&a).expect("unreadable recorded");
+        assert!(err.contains("Permission denied"), "{err}");
+        p.set_expanded(&a, false);
+        assert!(!p.unreadable.contains_key(&a));
+        std::fs::set_permissions(&a, std::fs::Permissions::from_mode(0o755)).unwrap();
+        p.expand_paths(&[root.join("b")]);
+        p.refresh();
+        std::fs::remove_dir_all(root.join("b")).unwrap();
+        p.refresh();
+        assert!(p.unreadable.is_empty(), "{:?}", p.unreadable);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn unreadable_root_says_so() {
         // Mutations caught: the root-error draw block deleted (base code), and the block
         // checking `unreadable.is_empty()` instead of the root key.
@@ -1349,7 +1397,8 @@ mod tests {
         p.refresh();
         assert_eq!(names(&p), ["a", "  deep", "  one.txt", "b", "c", "z.txt"]);
         assert!(!p.set_expanded(&a, false));
-        assert!(!p.set_expanded(&a, true), "children are cached");
+        assert!(p.set_expanded(&a, true), "cached children show and a refresh re-reads them");
+        assert_eq!(names(&p), ["a", "  deep", "  one.txt", "b", "c", "z.txt"]);
         assert!(p.set_expanded(&b, true));
         let req = p.begin_refresh().unwrap();
         let l = req.run();

@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Find in files no longer reports a structural pattern as not parsing in one language when it parsed in another; with no matches it shows the general hint instead (yman 626).
 - The Project tree shows why it is empty when the project folder itself cannot be read (yman 628).
+- Re-opening a folder in the Project tree reads it again, so a folder that became unreadable shows the error instead of its old entries (yman 629).
 
 ## [0.18.0] - 2026-12-09
 
