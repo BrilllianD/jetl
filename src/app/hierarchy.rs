@@ -94,10 +94,10 @@ impl App {
     }
 
     /// The answer of the roots job (`UsagesFor::CallRoots`, request `seq`): opens the index call tree, unless a
-    /// tree newer than the request is shown.
+    /// tree newer than the request was built, shown or not.
     pub(super) fn call_roots_show(&mut self, seq: u64, roots: Vec<(graph::Def, Option<String>)>) {
-        if self.hierarchy.as_ref().is_some_and(|t| t.id > seq) {
-            return tracing::debug!("dropping call roots: a newer hierarchy is shown");
+        if seq < self.lsp.tree_seq || self.hierarchy.as_ref().is_some_and(|t| t.id > seq) {
+            return tracing::debug!("dropping call roots: a newer hierarchy was built");
         }
         let items = self.def_items(roots);
         let id = self.hierarchy_next_id();
@@ -234,6 +234,7 @@ impl App {
     /// A new tree id from the LSP seq counter; answers for an older tree are dropped.
     fn hierarchy_next_id(&mut self) -> u64 {
         self.lsp.last_seq += 1;
+        self.lsp.tree_seq = self.lsp.last_seq;
         self.lsp.last_seq
     }
 

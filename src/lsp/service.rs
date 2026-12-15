@@ -76,6 +76,9 @@ pub struct LspService {
     /// The seq of the newest definition or usages request: the one whose
     /// locations may still open the palette.
     pub(crate) nav_seq: u64,
+    /// The id of the newest Hierarchy tree (`hierarchy_next_id`); kept when the
+    /// tree goes away, so an older call roots answer never opens one.
+    pub(crate) tree_seq: u64,
     /// The seq of the newest Quick Definition request: the one whose popup
     /// may still show. Apart from `nav_seq`, so it leaves a definition alone.
     pub(crate) quick_seq: u64,
