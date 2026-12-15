@@ -4572,7 +4572,9 @@ pub(crate) mod tests {
 
     /// Feed the app a fresh status of its root, as the service would.
     /// A test that later calls `handle_next` first calls `settle_startup_status`, or the startup answer lands after
-    /// the fed one and replaces it (yman 676).
+    /// the fed one and replaces it (yman 676). Unless a `has_repo`-gated `perform` runs before the first
+    /// `feed_status`: the settle leaves `has_repo == Some(false)`, so that action is refused
+    /// (`checkout_revision_takes_the_branch_in_a_real_repo`).
     pub(crate) fn feed_status(app: &mut App, seq: u64) {
         let result = crate::git::repo::status(&app.workspace.root);
         app.handle_msg(AppMsg::Git(GitMsg::Status { generation: app.git.generation, seq, result }));
