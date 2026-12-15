@@ -2770,6 +2770,79 @@ mod tests {
         assert!(!ed.take_parse_pending(), "a hidden buffer sets nothing");
     }
 
+    // Key check of the budgeted parse (yman 656): a 10k-change transaction and an edit while pending, drawn through
+    // `render`, settle to what a one-shot parse of the same text gives, in every reader.
+    #[cfg(feature = "lang-rust")]
+    #[test]
+    fn budgeted_render_settles_to_the_one_shot_result() {
+        use crate::editor::buffer::LineEnding;
+        use crate::editor::undo::{Change, TxKind};
+        let theme = Theme::default();
+        let setup = |text: &str| {
+            let mut ed = editor_with("a.rs", text);
+            ed.breadcrumbs = true;
+            ed.sticky_scroll = true;
+            ed
+        };
+        let draw = |ed: &mut Editor| {
+            let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 40)).unwrap();
+            term.draw(|f| ed.render(f, Rect::new(0, 0, 100, 1), Rect::new(0, 1, 100, 39), true, &theme)).unwrap();
+        };
+        let pending = |ed: &Editor| ed.buffers[0].syntax.as_ref().unwrap().parse_pending();
+        let mut ed = setup(&super::buffer::timing_text().0);
+        draw(&mut ed);
+        assert!(!ed.take_parse_pending(), "the first parse runs to the end");
+        ed.buffers[0].syntax.as_mut().unwrap().set_frame_budget(std::time::Duration::ZERO);
+        let version = ed.buffers[0].version();
+        let before_folds = ed.buffers[0].fold_candidates(0..40);
+        ed.buffers[0].convert_line_endings(LineEnding::CrLf);
+        draw(&mut ed);
+        assert!(ed.take_parse_pending(), "the render left the parse pending and flagged the loop");
+        assert!(pending(&ed), "the render made only a bounded step");
+        ed.buffers[0].apply(vec![Change::replace(0, "", "fn g() {\n}\n{")], Selection::point(0), TxKind::Other);
+        draw(&mut ed);
+        assert!(pending(&ed), "precondition: the edit cut the parse");
+        assert!(ed.take_parse_pending());
+        assert_ne!(ed.buffers[0].version(), version);
+        let mut draws = 0;
+        loop {
+            draw(&mut ed);
+            draws += 1;
+            assert!(draws < 100_000, "the parse never settled");
+            if !ed.take_parse_pending() {
+                break;
+            }
+            // A reader of the compared window caches from the old tree while pending; completion must drop it.
+            let rope = ed.buffers[0].rope().clone();
+            let s = ed.buffers[0].syntax.as_mut().unwrap();
+            s.highlights(&rope, 0, 40);
+            s.bracket_depths(&rope, 0, 40);
+        }
+        assert!(!pending(&ed));
+        let text = ed.buffers[0].text();
+        let mut fresh = setup(&text);
+        draw(&mut fresh);
+        assert!(!fresh.take_parse_pending());
+        assert_eq!(fresh.buffers[0].text(), text, "precondition: the fresh buffer holds the same text");
+        let symbols = |ed: &mut Editor| {
+            let b = &mut ed.buffers[0];
+            let rope = b.rope().clone();
+            let v = b.version();
+            b.scopes.symbols(b.syntax.as_mut(), &rope, v).iter().map(|s| (s.name.to_string(), s.line)).collect::<Vec<_>>()
+        };
+        let expected_symbols = symbols(&mut fresh);
+        let expected_folds = fresh.buffers[0].fold_candidates(0..40);
+        assert!(expected_symbols.iter().any(|(n, _)| n == "g"), "precondition: the edit added g");
+        assert_ne!(expected_folds, before_folds, "precondition: fn g adds a fold");
+        assert_eq!(symbols(&mut ed), expected_symbols);
+        assert_eq!(ed.buffers[0].fold_candidates(0..40), expected_folds);
+        let (re, rf) = (ed.buffers[0].rope().clone(), fresh.buffers[0].rope().clone());
+        let (a, b) = (ed.buffers[0].syntax.as_mut().unwrap(), fresh.buffers[0].syntax.as_mut().unwrap());
+        assert_eq!(a.highlights(&re, 0, 40).spans, b.highlights(&rf, 0, 40).spans);
+        assert_eq!(a.bracket_depths(&re, 0, 40), b.bracket_depths(&rf, 0, 40));
+        assert_eq!(a.tree().unwrap().root_node().to_sexp(), b.tree().unwrap().root_node().to_sexp());
+    }
+
     #[test]
     fn insert_toggles_overwrite_for_every_buffer() {
         let mut ed = editor_with("a.txt", "abc\n");
