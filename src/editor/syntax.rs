@@ -5,7 +5,7 @@
 use std::ops::{ControlFlow, Range};
 use std::path::Path;
 use std::sync::{LazyLock, OnceLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use ratatui::style::Style;
 use ropey::Rope;
@@ -1311,9 +1311,14 @@ pub struct Syntax {
     edited: Option<Range<usize>>,
     /// Byte length of the rope a `reparse_within` was cut short on; the parser holds that unfinished parse.
     pending: Option<usize>,
+    /// Parse time `frame_parse` may spend per call.
+    frame_budget: Duration,
     #[cfg(test)]
     inner_parses: usize,
 }
+
+/// Parse time one drawn group may spend per frame; the rest resumes on the next loop turn.
+pub const FRAME_PARSE_BUDGET: Duration = Duration::from_millis(4);
 
 impl std::fmt::Debug for Syntax {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -1345,6 +1350,7 @@ impl Syntax {
             inner_styles: inner_styles_for(def, theme),
             edited: None,
             pending: None,
+            frame_budget: if cfg!(test) { Duration::from_secs(60) } else { FRAME_PARSE_BUDGET },
             #[cfg(test)]
             inner_parses: 0,
         })
@@ -1478,6 +1484,22 @@ impl Syntax {
         self.pending.is_some()
     }
 
+    /// One frame's parse. The first parse of a syntax (no tree yet) runs to
+    /// the end, as there is no old tree to show. Later parses stop after the
+    /// frame budget; `parse_pending()` then tells the caller to come back.
+    pub fn frame_parse(&mut self, rope: &Rope) {
+        if self.tree.is_none() {
+            self.reparse(rope);
+        } else {
+            self.reparse_within(rope, Instant::now() + self.frame_budget);
+        }
+    }
+
+    #[cfg(test)]
+    pub fn set_frame_budget(&mut self, d: Duration) {
+        self.frame_budget = d;
+    }
+
     /// A completed host parse: markdown front-matter re-parse, store the
     /// tree, clear `dirty`, bring the injections up to date.
     fn finish_host(&mut self, rope: &Rope, mut tree: Tree, old: Option<Tree>) {
@@ -1493,6 +1515,7 @@ impl Syntax {
         }
         self.tree = Some(tree);
         self.dirty = false;
+        self.invalidate();
         self.update_injections(rope, old.as_ref());
     }
 
@@ -1617,7 +1640,10 @@ impl Syntax {
         {
             return h.clone();
         }
-        self.reparse(rope);
+        // While a parse is pending the frame shows the old tree, already moved by `note_change`.
+        if !self.parse_pending() {
+            self.reparse(rope);
+        }
         let Some(tree) = &self.tree else { return Highlights::default() };
         let Range { start: start_byte, end: end_byte } = window_bytes(rope, first_line, rows);
         let Some(query) = self.def.highlight_query() else { return Highlights::default() };
@@ -1648,7 +1674,10 @@ impl Syntax {
         {
             return d.clone();
         }
-        self.reparse(rope);
+        // While a parse is pending the frame shows the old tree, already moved by `note_change`.
+        if !self.parse_pending() {
+            self.reparse(rope);
+        }
         let Some(tree) = &self.tree else { return Vec::new() };
         let bytes = window_bytes(rope, first_line, rows);
         let mut out = Vec::new();
@@ -2813,7 +2842,7 @@ mod tests {
     }
 
     /// Insert `text` at byte `at` of `rope` and tell `syn`.
-    #[cfg(feature = "lang-md")]
+    #[cfg(any(feature = "lang-md", feature = "lang-rust"))]
     fn insert_at(syn: &mut Syntax, rope: &mut Rope, at: usize, text: &str) {
         let c = rope.byte_to_char(at);
         rope.insert(c, text);
@@ -3155,5 +3184,45 @@ mod tests {
         assert_eq!(sexp(&syn), baseline("a.md", &src));
         // The rejected block is not front matter (the plan's `starts_with` check has the opposite polarity).
         assert!(!sexp(&syn).contains("metadata"), "{}", sexp(&syn));
+    }
+
+    // Catches: a reader that parses while pending (step: bracket_depths); finish_host not invalidating the caches.
+    #[cfg(feature = "lang-rust")]
+    #[test]
+    fn readers_use_the_old_tree_while_pending() {
+        let mut rope = Rope::from_str(&big_rust(2000));
+        let mut syn = Syntax::for_path(Path::new("a.rs"), &Theme::default()).unwrap();
+        syn.reparse(&rope);
+        insert_at(&mut syn, &mut rope, 0, "{");
+        assert!(!syn.reparse_within(&rope, Instant::now()), "precondition: one call cuts the parse");
+        syn.highlights(&rope, 0, 20);
+        assert!(syn.parse_pending());
+        syn.bracket_depths(&rope, 0, 20);
+        assert!(syn.parse_pending());
+        syn.set_frame_budget(Duration::ZERO);
+        let mut calls = 0;
+        while syn.parse_pending() {
+            syn.frame_parse(&rope);
+            calls += 1;
+            assert!(calls < 100_000, "frame_parse never completes");
+        }
+        let mut fresh = Syntax::for_path(Path::new("a.rs"), &Theme::default()).unwrap();
+        fresh.reparse(&rope);
+        assert_eq!(syn.highlights(&rope, 0, 20).spans, fresh.highlights(&rope, 0, 20).spans);
+        assert_eq!(syn.bracket_depths(&rope, 0, 20), fresh.bracket_depths(&rope, 0, 20));
+    }
+
+    // Catches: frame_parse cutting the first parse short.
+    #[cfg(feature = "lang-rust")]
+    #[test]
+    fn frame_parse_runs_the_first_parse_to_the_end() {
+        let src = big_rust(2000);
+        let rope = Rope::from_str(&src);
+        let mut syn = Syntax::for_path(Path::new("a.rs"), &Theme::default()).unwrap();
+        syn.set_frame_budget(Duration::ZERO);
+        syn.frame_parse(&rope);
+        assert!(!syn.parse_pending());
+        assert!(syn.tree().is_some());
+        assert_eq!(sexp(&syn), baseline("a.rs", &src));
     }
 }
