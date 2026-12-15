@@ -4102,6 +4102,7 @@ g()
         let rust = super::super::syntax::language_for_name("rust").unwrap();
         let theme = crate::config::theme::Theme::default();
         let (mut applies, mut reparses, mut undos) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut firsts, mut longests, mut counts) = (Vec::new(), Vec::new(), Vec::new());
         for _ in 0..5 {
             let mut buf = Buffer::from_text(1, None, &text, false);
             buf.set_language(Some(rust), super::super::syntax::Syntax::new(rust, &theme));
@@ -4126,13 +4127,35 @@ g()
             assert_eq!(buf.text(), text);
             let after: Vec<_> = buf.semantic.in_range(0..usize::MAX).map(|(r, _)| r).collect();
             assert_eq!(after, original);
+            // The syntax share of a frame after the same edit: budgeted parse, then the readers.
+            buf.convert_line_endings(LineEnding::CrLf);
+            let rope_now = buf.rope().clone();
+            let syntax = buf.syntax.as_mut().unwrap();
+            syntax.set_frame_budget(super::super::syntax::FRAME_PARSE_BUDGET);
+            let mut frames = Vec::new();
+            loop {
+                let t = Instant::now();
+                syntax.frame_parse(&rope_now);
+                syntax.highlights(&rope_now, 0, 50);
+                syntax.bracket_depths(&rope_now, 0, 50);
+                frames.push(t.elapsed().as_secs_f64() * 1000.0);
+                if !syntax.parse_pending() {
+                    break;
+                }
+            }
+            firsts.push(frames[0]);
+            longests.push(frames.iter().cloned().fold(0.0, f64::max));
+            counts.push(frames.len() as f64);
         }
         let median = |v: &mut Vec<f64>| {
             v.sort_by(|a, b| a.partial_cmp(b).unwrap());
             v[v.len() / 2]
         };
         let (a, r, u) = (median(&mut applies), median(&mut reparses), median(&mut undos));
-        eprintln!("line endings, 10k lines, 40000 tokens: apply {a:.2} ms, reparse {r:.2} ms, undo {u:.2} ms (median of 5)");
+        let (f, l, n) = (median(&mut firsts), median(&mut longests), median(&mut counts));
+        eprintln!(
+            "line endings, 10k lines, 40000 tokens: apply {a:.2} ms, reparse {r:.2} ms, undo {u:.2} ms (median of 5); frame first {f:.2} ms, longest {l:.2} ms, frames {n}"
+        );
     }
 
     #[test]

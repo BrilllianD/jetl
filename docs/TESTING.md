@@ -105,7 +105,9 @@ and the merge on the loop, not the walk that runs off it.
 | SCIP Find Usages (scip_usages, main thread; the rows are built off the loop) | 2 000 occurrences, 500 files x 2 000 lines | 39.25 | 0.03 | `cargo test --release --lib scip_usages_timing -- --ignored --nocapture` |
 | Call hierarchy def lines (def_lines, callers job; since yman 584 `def_lines` runs only in jobs: callers, callees, roots) | 2 000 occurrences, 500 files x 2 000 lines | 71.84 | 31.20 | `cargo test --release --lib scip_callers_timing -- --ignored --nocapture` |
 | Convert Line Endings (`Buffer::convert_line_endings`) | 10k-line .rs file, 40 000 semantic tokens, LF to CRLF | apply 408.78 / undo 339.80 | apply 16.47 / undo 14.18 | `cargo test --release --lib line_endings_10k_timing -- --ignored --nocapture` |
+| First frame after it, budgeted parse (yman 656), longest of 8 frames (syntax share: `frame_parse`, `highlights`, `bracket_depths`) | same, LF to CRLF again | 34.26 (reparse 22.70 + apply 11.56) | 5.15 | `cargo test --release --lib line_endings_10k_timing -- --ignored --nocapture` |
 | Replace All (`Editor::replace_all`) | 10k-line .rs file, 40 000 semantic tokens, "arg" to "argument", 10 000 matches | apply 1121.84 / undo 1140.61 | apply 17.56 / undo 15.67 | `cargo test --release --lib replace_all_10k_timing -- --ignored --nocapture` |
+| First frame after it, budgeted parse (yman 656), longest of 8 frames (the whole editor frame in a 120x50 `TestBackend`, breadcrumbs and sticky scroll on) | same, "arg" to "argument" again | 40.76 (reparse 26.09 + apply 14.67) | 32.36 | `cargo test --release --lib replace_all_10k_timing -- --ignored --nocapture` |
 
 ## Snapshot tests
 

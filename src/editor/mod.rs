@@ -3390,6 +3390,7 @@ mod tests {
         let (text, tokens) = super::buffer::timing_text();
         let original: Vec<_> = tokens.iter().map(|(r, _)| r.clone()).collect();
         let (mut applies, mut reparses, mut undos) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut firsts, mut longests, mut counts) = (Vec::new(), Vec::new(), Vec::new());
         for _ in 0..5 {
             let mut ed = editor_with("a.rs", &text);
             {
@@ -3427,18 +3428,40 @@ mod tests {
                 assert_eq!(b.text(), text);
                 let after: Vec<_> = b.semantic.in_range(0..usize::MAX).map(|(r, _)| r).collect();
                 assert_eq!(after, original);
+                // The whole editor frame after the same edit: budgeted parse, then every reader the draw runs.
+                ed.handle_action(&EditorAction::ReplaceAll, cx);
             });
             assert!(notes.contains(&"Replaced 10000 occurrences".to_string()), "{notes:?}");
             applies.push(times.0);
             reparses.push(times.1);
             undos.push(times.2);
+            ed.active_buffer_mut().unwrap().syntax.as_mut().unwrap().set_frame_budget(super::syntax::FRAME_PARSE_BUDGET);
+            ed.breadcrumbs = true;
+            ed.sticky_scroll = true;
+            let theme = Theme::default();
+            let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 50)).unwrap();
+            let mut frames = Vec::new();
+            loop {
+                let t = Instant::now();
+                term.draw(|f| ed.render(f, Rect::new(0, 0, 120, 1), Rect::new(0, 1, 120, 49), true, &theme)).unwrap();
+                frames.push(t.elapsed().as_secs_f64() * 1000.0);
+                if !ed.take_parse_pending() {
+                    break;
+                }
+            }
+            firsts.push(frames[0]);
+            longests.push(frames.iter().cloned().fold(0.0, f64::max));
+            counts.push(frames.len() as f64);
         }
         let median = |v: &mut Vec<f64>| {
             v.sort_by(|a, b| a.partial_cmp(b).unwrap());
             v[v.len() / 2]
         };
         let (a, r, u) = (median(&mut applies), median(&mut reparses), median(&mut undos));
-        eprintln!("replace all, 10k matches, 40000 tokens: apply {a:.2} ms, reparse {r:.2} ms, undo {u:.2} ms (median of 5)");
+        let (f, l, n) = (median(&mut firsts), median(&mut longests), median(&mut counts));
+        eprintln!(
+            "replace all, 10k matches, 40000 tokens: apply {a:.2} ms, reparse {r:.2} ms, undo {u:.2} ms (median of 5); frame first {f:.2} ms, longest {l:.2} ms, frames {n}"
+        );
     }
 
     #[test]
