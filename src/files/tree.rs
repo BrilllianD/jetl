@@ -834,6 +834,13 @@ impl ProjectPanel {
         self.inner = inner;
         self.list.set_viewport(inner.height as usize);
         let screen = frame.buffer_mut();
+        if self.rows.is_empty()
+            && inner.height > 0
+            && let Some(e) = self.unreadable.get(&self.root)
+        {
+            let text = format!("(cannot read: {e})");
+            screen.set_stringn(inner.x, inner.y, &text, inner.width as usize, Style::default().fg(theme.fg).add_modifier(Modifier::DIM));
+        }
         for (vi, i) in self.list.visible().enumerate() {
             let r = &self.rows[i];
             let y = inner.y + vi as u16;
@@ -1130,6 +1137,43 @@ mod tests {
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
         p.refresh();
         assert!(p.unreadable.is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unreadable_root_says_so() {
+        // Mutations caught: the root-error draw block deleted (base code), and the block
+        // checking `unreadable.is_empty()` instead of the root key.
+        use std::os::unix::fs::PermissionsExt;
+        let root = tmp_tree("locked-root");
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::read_dir(&root).is_ok() {
+            std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let _ = std::fs::remove_dir_all(&root);
+            return;
+        }
+        let mut p = ProjectPanel::new(root.clone(), false, false);
+        assert!(p.rows.is_empty());
+        assert!(p.unreadable.contains_key(&root));
+        let theme = Theme::default();
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 10)).unwrap();
+        let mut row = |p: &mut ProjectPanel| -> String {
+            let buf = term.draw(|f| p.render(f, Rect::new(0, 0, 60, 10), true, &theme, None)).unwrap().buffer.clone();
+            (1..59).map(|x| buf[(x, 1)].symbol()).collect()
+        };
+        let line = row(&mut p);
+        assert!(line.contains("(cannot read: "), "{line}");
+        assert!(line.contains("Permission denied"), "{line}");
+        p.filter = "q".into();
+        p.reflatten();
+        let line = row(&mut p);
+        assert!(line.contains("(cannot read: "), "{line}");
+        let err = p.unreadable.remove(&root).unwrap();
+        p.unreadable.insert(root.join("nested"), err);
+        let line = row(&mut p);
+        assert!(!line.contains("cannot read"), "{line}");
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).unwrap();
         let _ = std::fs::remove_dir_all(&root);
     }
 
