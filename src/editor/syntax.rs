@@ -2,13 +2,16 @@
 //! parser and tree; edits are fed incrementally and the visible byte range
 //! is queried on render.
 
-use std::ops::Range;
+use std::ops::{ControlFlow, Range};
 use std::path::Path;
 use std::sync::{LazyLock, OnceLock};
+use std::time::Instant;
 
 use ratatui::style::Style;
 use ropey::Rope;
-use tree_sitter::{InputEdit, Language, Node, Parser, Point, Query, QueryCursor, StreamingIterator, TextProvider, Tree};
+use tree_sitter::{
+    InputEdit, Language, Node, ParseOptions, ParseState, Parser, Point, Query, QueryCursor, StreamingIterator, TextProvider, Tree,
+};
 
 use crate::config::theme::Theme;
 
@@ -1306,6 +1309,8 @@ pub struct Syntax {
     inner_styles: Vec<Vec<Option<Style>>>,
     /// Bytes edited since the last reparse, in the current text.
     edited: Option<Range<usize>>,
+    /// Byte length of the rope a `reparse_within` was cut short on; the parser holds that unfinished parse.
+    pending: Option<usize>,
     #[cfg(test)]
     inner_parses: usize,
 }
@@ -1316,6 +1321,7 @@ impl std::fmt::Debug for Syntax {
             .field("language", &self.def.name)
             .field("parsed", &self.tree.is_some())
             .field("injections", &self.injections.len())
+            .field("pending", &self.pending.is_some())
             .finish()
     }
 }
@@ -1338,6 +1344,7 @@ impl Syntax {
             injections: Vec::new(),
             inner_styles: inner_styles_for(def, theme),
             edited: None,
+            pending: None,
             #[cfg(test)]
             inner_parses: 0,
         })
@@ -1359,6 +1366,9 @@ impl Syntax {
 
     /// Record an edit already applied to `rope` (positions are chars).
     pub fn note_change(&mut self, rope: &Rope, at: usize, _old_len: usize, new_len: usize, old: &str, new: &str) {
+        if self.pending.take().is_some() {
+            self.parser.reset();
+        }
         self.dirty = true;
         self.cache = None;
         self.bracket_cache = None;
@@ -1409,23 +1419,81 @@ impl Syntax {
         if !self.dirty && self.tree.is_some() {
             return;
         }
+        if self.pending.take().is_some() {
+            self.parser.reset();
+        }
         let old = if self.def.injections.is_some() { self.tree.clone() } else { None };
-        let mut tree = self.parser.parse_with_options(&mut |byte, _| read_chunk(rope, byte), self.tree.as_ref(), None);
+        if let Some(tree) = self.parser.parse_with_options(&mut |byte, _| read_chunk(rope, byte), self.tree.as_ref(), None) {
+            self.finish_host(rope, tree, old);
+        }
+    }
+
+    /// Host parse with a deadline. Returns `true` when the host tree, the
+    /// front-matter pass and the injections are current for `rope`: nothing
+    /// was dirty, or the parse completed in this call. Returns `false` when
+    /// the parse was cut short at `deadline` (`parse_pending()` is then true;
+    /// `tree`, `dirty` and `edited` stay as they were, and the next call
+    /// resumes) or failed without a cut (`parse_pending()` false, `dirty`
+    /// stays true, as in `reparse`). A deadline already passed is valid: each
+    /// call still makes progress.
+    pub fn reparse_within(&mut self, rope: &Rope, deadline: Instant) -> bool {
+        if !self.dirty && self.tree.is_some() {
+            return true;
+        }
+        if self.pending.is_some_and(|n| n != rope.len_bytes()) {
+            self.pending = None;
+            self.parser.reset();
+        }
+        let old = if self.def.injections.is_some() { self.tree.clone() } else { None };
+        let mut cut = false;
+        let mut cb = |_: &ParseState| {
+            if Instant::now() >= deadline {
+                cut = true;
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        };
+        let parsed = self.parser.parse_with_options(
+            &mut |byte, _| read_chunk(rope, byte),
+            self.tree.as_ref(),
+            Some(ParseOptions::new().progress_callback(&mut cb)),
+        );
+        match parsed {
+            Some(tree) => {
+                self.pending = None;
+                self.finish_host(rope, tree, old);
+                true
+            }
+            None => {
+                self.pending = cut.then(|| rope.len_bytes());
+                false
+            }
+        }
+    }
+
+    /// True from a cut-short `reparse_within` until that parse completes or
+    /// the parser is reset. Implies `dirty`.
+    pub fn parse_pending(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    /// A completed host parse: markdown front-matter re-parse, store the
+    /// tree, clear `dirty`, bring the injections up to date.
+    fn finish_host(&mut self, rope: &Rope, mut tree: Tree, old: Option<Tree>) {
         if self.def.name == "markdown"
-            && let Some(range) = tree.as_ref().and_then(|t| rejected_front_matter(t, rope))
+            && let Some(range) = rejected_front_matter(&tree, rope)
             && self.parser.set_included_ranges(&[range]).is_ok()
         {
-            let again = self.parser.parse_with_options(&mut |byte, _| read_chunk(rope, byte), tree.as_ref(), None);
+            let again = self.parser.parse_with_options(&mut |byte, _| read_chunk(rope, byte), Some(&tree), None);
             let _ = self.parser.set_included_ranges(&[]);
-            if again.is_some() {
+            if let Some(again) = again {
                 tree = again;
             }
         }
-        if tree.is_some() {
-            self.tree = tree;
-            self.dirty = false;
-            self.update_injections(rope, old.as_ref());
-        }
+        self.tree = Some(tree);
+        self.dirty = false;
+        self.update_injections(rope, old.as_ref());
     }
 
     /// Bring the injections up to date with the new host tree: only the
@@ -2976,5 +3044,116 @@ mod tests {
         let mut found = vec![(0..10, 0, 'a'), (0..10, 1, 'b'), (2..5, 0, 'c'), (10..12, 0, 'd'), (11..20, 0, 'e'), (20..30, 0, 'f')];
         keep_disjoint(&mut found);
         assert_eq!(found.iter().map(|f| f.2).collect::<String>(), "adf");
+    }
+
+    #[cfg(feature = "lang-rust")]
+    fn big_rust(n: usize) -> String {
+        (0..n).map(|k| format!("fn f{k}() {{ let x = {k}; }}\n")).collect()
+    }
+
+    #[cfg(any(feature = "lang-rust", feature = "lang-md"))]
+    fn sexp(syn: &Syntax) -> String {
+        syn.tree().unwrap().root_node().to_sexp()
+    }
+
+    /// `sexp` of a fresh syntax for `file` after one full `reparse` of `src`.
+    #[cfg(any(feature = "lang-rust", feature = "lang-md"))]
+    fn baseline(file: &str, src: &str) -> String {
+        let mut syn = Syntax::for_path(Path::new(file), &Theme::default()).unwrap();
+        syn.reparse(&Rope::from_str(src));
+        sexp(&syn)
+    }
+
+    /// Zero-budget `reparse_within` calls until one completes.
+    #[cfg(any(feature = "lang-rust", feature = "lang-md"))]
+    fn finish_zero_budget(syn: &mut Syntax, rope: &Rope) {
+        let mut calls = 0;
+        while !syn.reparse_within(rope, Instant::now()) {
+            calls += 1;
+            assert!(calls < 100_000, "zero-budget parse never completes");
+        }
+        assert!(!syn.parse_pending());
+    }
+
+    // Catches: reparse_within resetting the parser on every entry (never completes).
+    #[cfg(feature = "lang-rust")]
+    #[test]
+    fn zero_budget_parse_completes_over_calls() {
+        let src = big_rust(2000);
+        let rope = Rope::from_str(&src);
+        let mut syn = Syntax::for_path(Path::new("a.rs"), &Theme::default()).unwrap();
+        assert!(!syn.reparse_within(&rope, Instant::now()), "precondition: one call cuts the parse");
+        assert!(syn.parse_pending());
+        finish_zero_budget(&mut syn, &rope);
+        assert_eq!(sexp(&syn), baseline("a.rs", &src));
+    }
+
+    // Catches: note_change not resetting a pending parse (the resume keeps the old prefix).
+    #[cfg(feature = "lang-rust")]
+    #[test]
+    fn edit_while_pending_resets_the_parse() {
+        let mut rope = Rope::from_str(&big_rust(2000));
+        let mut syn = Syntax::for_path(Path::new("a.rs"), &Theme::default()).unwrap();
+        assert!(!syn.reparse_within(&rope, Instant::now()));
+        assert!(syn.parse_pending());
+        rope.insert(0, "/*");
+        syn.note_change(&rope, 0, 0, 2, "", "/*");
+        assert!(!syn.parse_pending());
+        finish_zero_budget(&mut syn, &rope);
+        assert_eq!(sexp(&syn), baseline("a.rs", &rope.to_string()));
+    }
+
+    // Catches: reparse resuming a pending parse; reparse_within lacking the length guard.
+    #[cfg(feature = "lang-rust")]
+    #[test]
+    fn full_reparse_and_other_rope_reset_a_pending_parse() {
+        let a = Rope::from_str(&big_rust(2000));
+        let b_src = format!("/* B */ {}", big_rust(1999));
+        let b = Rope::from_str(&b_src);
+        let want = baseline("a.rs", &b_src);
+
+        let mut syn = Syntax::for_path(Path::new("a.rs"), &Theme::default()).unwrap();
+        assert!(!syn.reparse_within(&a, Instant::now()));
+        syn.reparse(&b);
+        assert!(!syn.parse_pending());
+        assert_eq!(sexp(&syn), want);
+
+        let mut syn = Syntax::for_path(Path::new("a.rs"), &Theme::default()).unwrap();
+        assert!(!syn.reparse_within(&a, Instant::now()));
+        assert!(syn.reparse_within(&b, Instant::now() + std::time::Duration::from_secs(60)));
+        assert_eq!(sexp(&syn), want);
+    }
+
+    // Catches: injections (or dirty = false) running on a cut-short parse.
+    #[cfg(all(feature = "lang-md", feature = "lang-rust"))]
+    #[test]
+    fn injections_wait_for_the_host_parse() {
+        let (mut syn, mut rope) = md_syntax("# T\n\n```rust\nfn a() {}\n```\n");
+        assert_eq!(syn.inner_parses(), 1);
+        let at = rope.line_to_byte(3);
+        let text: String = (0..400).map(|k| format!("fn b{k}() {{}}\n")).collect();
+        insert_at(&mut syn, &mut rope, at, &text);
+        assert!(!syn.reparse_within(&rope, Instant::now()), "precondition: one call cuts the parse");
+        assert_eq!(syn.inner_parses(), 1);
+        finish_zero_budget(&mut syn, &rope);
+        assert_eq!(syn.inner_parses(), 2);
+        assert_eq!(syn.injection_langs(), ["rust"]);
+        let got = syn.highlights(&rope, 0, rope.len_lines()).spans;
+        let (mut one_shot, rope2) = md_syntax(&rope.to_string());
+        assert_eq!(got, one_shot.highlights(&rope2, 0, rope2.len_lines()).spans);
+    }
+
+    // Catches: reparse_within setting the tree directly, skipping the front-matter pass.
+    #[cfg(feature = "lang-md")]
+    #[test]
+    fn budgeted_parse_keeps_the_front_matter_pass() {
+        let src = format!("---\nintro\n```\nx\n```\n---\n\n# H\n{}", (0..1000).map(|k| format!("para {k}\n\n")).collect::<String>());
+        let rope = Rope::from_str(&src);
+        let mut syn = Syntax::for_path(Path::new("a.md"), &Theme::default()).unwrap();
+        assert!(!syn.reparse_within(&rope, Instant::now()), "precondition: one call cuts the parse");
+        finish_zero_budget(&mut syn, &rope);
+        assert_eq!(sexp(&syn), baseline("a.md", &src));
+        // The rejected block is not front matter (the plan's `starts_with` check has the opposite polarity).
+        assert!(!sexp(&syn).contains("metadata"), "{}", sexp(&syn));
     }
 }
