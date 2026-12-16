@@ -178,11 +178,18 @@ impl App {
                     Some(crate::ui::menu::MenuResult::Run(a)) => {
                         self.menu = None;
                         self.perform(a);
+                        return;
                     }
-                    Some(crate::ui::menu::MenuResult::Cancel) => self.menu = None,
-                    None => {}
+                    Some(crate::ui::menu::MenuResult::Cancel) => {
+                        self.menu = None;
+                        // One right press on another item opens its menu: the press goes on
+                        // below in this call (no recursion, so the click is counted once).
+                        if m.kind != MouseEventKind::Down(MouseButton::Right) || mouse_target(|o| self.overlay_is_open(o)).is_some() {
+                            return;
+                        }
+                    }
+                    None => return,
                 }
-                return;
             }
             None => {}
         }
@@ -472,6 +479,49 @@ mod tests {
         app.drag = Some(Drag::Panel(PanelId::Editor, Rect::default()));
         app.handle_mouse(MouseEvent { kind: MouseEventKind::Down(MouseButton::Left), column: 1, row: 1, modifiers: KeyModifiers::NONE });
         assert!(matches!(app.drag, Some(Drag::Panel(..))), "the click went on past the dialog");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn right_press_setup(name: &str) -> (App, std::path::PathBuf) {
+        let (mut app, dir) = test_app(name);
+        app.drag = Some(Drag::Panel(PanelId::Editor, Rect::default()));
+        (app, dir)
+    }
+
+    fn press(app: &mut App, button: MouseButton) {
+        app.handle_mouse(MouseEvent { kind: MouseEventKind::Down(button), column: 1, row: 1, modifiers: KeyModifiers::NONE });
+    }
+
+    #[tokio::test]
+    async fn a_right_press_outside_a_menu_goes_on_below_it() {
+        let (mut app, dir) = right_press_setup("mouse-menu-right");
+        app.menu = Some(crate::ui::menu::ContextMenu::new(Vec::new(), 0, 0));
+        press(&mut app, MouseButton::Right);
+        assert!(app.menu.is_none());
+        assert!(app.drag.is_none(), "the press did not go on past the menu");
+        assert_eq!(app.last_click.map(|c| c.count), Some(1));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_left_press_outside_a_menu_only_closes_it() {
+        let (mut app, dir) = right_press_setup("mouse-menu-left");
+        app.menu = Some(crate::ui::menu::ContextMenu::new(Vec::new(), 0, 0));
+        press(&mut app, MouseButton::Left);
+        assert!(app.menu.is_none());
+        assert!(matches!(app.drag, Some(Drag::Panel(..))));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_right_press_outside_a_menu_stops_at_the_palette_below() {
+        let (mut app, dir) = right_press_setup("mouse-menu-palette");
+        open_pair(&mut app, Overlay::Menu, Overlay::Palette);
+        press(&mut app, MouseButton::Right);
+        assert!(app.menu.is_none());
+        assert!(app.overlay_is_open(Overlay::Palette));
+        assert!(matches!(app.drag, Some(Drag::Panel(..))));
+        close_all(&mut app);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
