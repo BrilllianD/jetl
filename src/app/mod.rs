@@ -4403,6 +4403,64 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[tokio::test]
+    async fn one_right_press_on_another_tree_row_moves_the_menu() {
+        use crossterm::event::{KeyModifiers, MouseEvent, MouseEventKind};
+        let (mut app, dir) = test_app("tree-menu-move");
+        let root = app.workspace.root.clone();
+        std::fs::write(root.join("a.txt"), "").unwrap();
+        std::fs::write(root.join("b.txt"), "").unwrap();
+        app.project.refresh();
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
+        let frame = term.draw(|f| crate::ui::render(&mut app, f)).unwrap();
+        let find = |name: &str| {
+            (0..30u16)
+                .flat_map(|y| (0..90u16).map(move |x| (x, y)))
+                .find(|&(x, y)| name.chars().enumerate().all(|(i, c)| frame.buffer[(x + i as u16, y)].symbol() == c.to_string()))
+                .unwrap_or_else(|| panic!("{name} row drawn"))
+        };
+        let (xa, ya) = find("a.txt");
+        let (xb, yb) = find("b.txt");
+        assert!(ya < yb);
+        let press = |app: &mut App, kind, x, y| app.handle_mouse(MouseEvent { kind, column: x, row: y, modifiers: KeyModifiers::NONE });
+        let selected = |app: &App| app.project.selected_row().map(|r| r.name.clone());
+
+        press(&mut app, MouseEventKind::Down(MouseButton::Right), xb, yb);
+        press(&mut app, MouseEventKind::Up(MouseButton::Right), xb, yb);
+        term.draw(|f| crate::ui::render(&mut app, f)).unwrap();
+        let menu = app.menu.as_ref().expect("menu for b open");
+        assert_eq!(selected(&app).as_deref(), Some("b.txt"));
+        assert!(!menu.contains(xa, ya));
+        let old = menu.rect();
+
+        press(&mut app, MouseEventKind::Down(MouseButton::Right), xa, ya);
+        press(&mut app, MouseEventKind::Up(MouseButton::Right), xa, ya);
+        term.draw(|f| crate::ui::render(&mut app, f)).unwrap();
+        let menu = app.menu.as_ref().expect("menu for a open after one press");
+        assert_eq!(selected(&app).as_deref(), Some("a.txt"));
+        assert_ne!(menu.rect(), old);
+
+        let r = menu.rect();
+        press(&mut app, MouseEventKind::Down(MouseButton::Right), r.x + 1, r.y + 1);
+        let menu = app.menu.as_ref().expect("press inside keeps the menu");
+        assert_eq!(menu.rect(), r);
+        assert_eq!(selected(&app).as_deref(), Some("a.txt"));
+
+        // The menu of a covers row b: close it by key, then open the menu of b.
+        app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(app.menu.is_none());
+        press(&mut app, MouseEventKind::Down(MouseButton::Right), xb, yb);
+        press(&mut app, MouseEventKind::Up(MouseButton::Right), xb, yb);
+        term.draw(|f| crate::ui::render(&mut app, f)).unwrap();
+        assert!(app.menu.is_some());
+        assert_eq!(selected(&app).as_deref(), Some("b.txt"));
+        press(&mut app, MouseEventKind::Down(MouseButton::Left), xa, ya);
+        press(&mut app, MouseEventKind::Up(MouseButton::Left), xa, ya);
+        assert!(app.menu.is_none());
+        assert_eq!(selected(&app).as_deref(), Some("b.txt"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     fn symbol(name: &str, line: usize) -> crate::symbols::Symbol {
         crate::symbols::Symbol { name: name.into(), kind: "function", line, col: 3, start_line: line, end_line: line, depth: 0 }
     }
