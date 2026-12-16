@@ -5,6 +5,7 @@
 use std::ops::Range;
 
 use ratatui::style::Style;
+use serde::{Deserialize, Serialize};
 
 use super::Editor;
 use super::buffer::{Buffer, BufferId};
@@ -42,6 +43,37 @@ impl MarkdownPreview {
     }
 }
 
+/// How a Markdown tab shows: its source, source and preview side by side,
+/// or the preview alone.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MarkdownMode {
+    #[default]
+    Source,
+    Split,
+    Preview,
+}
+
+/// The pane of a faced tab that keys go to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    Source,
+    Preview,
+}
+
+/// The preview a Markdown tab carries: a buffer with no view of its own,
+/// shown in the tab's place (Preview) or beside it (Split).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MdFace {
+    pub preview: BufferId,
+    /// Split or Preview, never Source.
+    pub mode: MarkdownMode,
+    /// Where keys go; in Preview mode always `Side::Preview`.
+    pub side: Side,
+    /// (source top line, preview top line) after the last scroll sync.
+    pub synced: Option<(usize, usize)>,
+}
+
 /// Whether `b` is a Markdown file: its language, or else its extension.
 pub fn is_markdown(b: &Buffer) -> bool {
     b.language().is_some_and(|d| d.name == "markdown")
@@ -58,6 +90,15 @@ impl Editor {
     /// Open the preview tab of buffer `source` showing `rendered`; returns
     /// its index.
     pub fn open_markdown_preview(&mut self, source: BufferId, rendered: Rendered, theme: &Theme) -> usize {
+        let id = self.new_markdown_preview(source, rendered, theme);
+        let at = self.index_of_id(id).expect("the preview was just pushed");
+        self.activate_index(at);
+        at
+    }
+
+    /// Push the preview buffer of `source` showing `rendered`, with no view
+    /// and no activation; returns its id.
+    pub fn new_markdown_preview(&mut self, source: BufferId, rendered: Rendered, theme: &Theme) -> BufferId {
         let (name, version) = match self.index_of_id(source).map(|i| &self.buffers[i]) {
             Some(b) => (b.path.as_deref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()), b.version()),
             None => (None, 0),
@@ -71,9 +112,34 @@ impl Editor {
         buf.view.wrap.on = true;
         buf.preview = Some(MarkdownPreview { source, version, spans: preview_spans(rendered.spans, theme), marks: rendered.marks });
         self.buffers.push(buf);
-        let at = self.buffers.len() - 1;
-        self.activate_index(at);
-        at
+        id
+    }
+
+    /// Give tab `slot` of group `g` the face `preview` in `mode`. A tab that
+    /// has a face keeps its preview and takes the new mode.
+    #[allow(dead_code, reason = "Slice 14 adds the mode switch")]
+    pub fn face_markdown(&mut self, g: super::groups::GroupId, slot: usize, preview: BufferId, mode: MarkdownMode) {
+        debug_assert!(mode != MarkdownMode::Source, "a face is Split or Preview");
+        if mode == MarkdownMode::Source {
+            return;
+        }
+        let side = if mode == MarkdownMode::Split { Side::Source } else { Side::Preview };
+        let Some(v) = self.group_mut(g).and_then(|gr| gr.views.get_mut(slot)) else { return };
+        match &mut v.md {
+            Some(f) => {
+                f.mode = mode;
+                f.side = side;
+                f.synced = None;
+            }
+            None => v.md = Some(MdFace { preview, mode, side, synced: None }),
+        }
+    }
+
+    /// Remove the face of tab `slot` of group `g`; the caller closes the
+    /// returned preview.
+    #[allow(dead_code, reason = "Slice 14 adds the mode switch")]
+    pub fn unface(&mut self, g: super::groups::GroupId, slot: usize) -> Option<BufferId> {
+        self.group_mut(g)?.views.get_mut(slot)?.md.take().map(|f| f.preview)
     }
 
     /// The preview tab of buffer `source`, if one is open.

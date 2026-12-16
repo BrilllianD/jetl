@@ -6,6 +6,7 @@ use ratatui::layout::Rect;
 
 use super::buffer::BufferId;
 use super::find::FindHit;
+use super::preview::{MdFace, Side};
 use super::selection::{Selection, line_col_to_pos};
 use super::split::{Axis, MIN_GROUP_H, MIN_GROUP_W, SplitNode};
 use super::view_state::{Parked, ViewState};
@@ -31,6 +32,9 @@ pub struct View {
     /// Pinned tabs come first in their group's tab bar and survive close
     /// others, close all but pinned and the tab limit.
     pub pinned: bool,
+    /// The Markdown face of this tab: its preview buffer, which has no view
+    /// of its own, and the mode and side shown. `None`: Source mode.
+    pub md: Option<MdFace>,
 }
 
 /// One pane of the editor: a tab bar over a text view.
@@ -91,8 +95,19 @@ impl TabGroup {
         self.views.iter().position(|v| v.id == id)
     }
 
-    /// The buffer of the shown tab.
+    /// The buffer keys go to: the preview of a faced tab on its preview
+    /// side, else the shown tab's own buffer.
     pub fn active_id(&self) -> Option<BufferId> {
+        let v = self.views.get(self.active?)?;
+        match &v.md {
+            Some(f) if f.side == Side::Preview => Some(f.preview),
+            _ => Some(v.id),
+        }
+    }
+
+    /// The buffer of the shown tab itself (its identity), whatever side a
+    /// Markdown face has focus on.
+    pub fn tab_id(&self) -> Option<BufferId> {
         self.views.get(self.active?).map(|v| v.id)
     }
 
@@ -215,6 +230,18 @@ impl Editor {
         self.focused_group().active_id().and_then(|id| self.index_of_id(id))
     }
 
+    /// Index in `buffers` of the focused group's shown tab itself, not the
+    /// preview a Markdown face shows in its place.
+    #[allow(dead_code, reason = "Task 2 and Slice 14 call it")]
+    pub fn tab_index(&self) -> Option<usize> {
+        self.focused_group().tab_id().and_then(|id| self.index_of_id(id))
+    }
+
+    /// The group and slot whose tab has `preview` as its Markdown face.
+    pub fn face_of(&self, preview: BufferId) -> Option<(GroupId, usize)> {
+        self.groups.iter().find_map(|g| Some((g.id, g.views.iter().position(|v| v.md.as_ref().is_some_and(|f| f.preview == preview))?)))
+    }
+
     /// The focused group's text cells as last drawn.
     pub fn text_area(&self) -> Rect {
         self.focused_group().text_area
@@ -316,6 +343,15 @@ impl Editor {
             }
             return;
         }
+        // A faced preview has no view: its tab shows, on the preview side.
+        if let Some((g, slot)) = self.face_of(id) {
+            self.focus_group(g);
+            self.show(slot);
+            if let Some(f) = self.group_mut(g).and_then(|gr| gr.views.get_mut(slot)).and_then(|v| v.md.as_mut()) {
+                f.side = Side::Preview;
+            }
+            return;
+        }
         let g = self.focused;
         let slot = match self.focused_group().slot_of(id) {
             Some(s) => s,
@@ -346,7 +382,7 @@ impl Editor {
         };
         let Some(group) = self.group_mut(g) else { return 0 };
         let at = group.active.map_or(group.views.len(), |a| a + 1).min(group.views.len()).max(group.pinned_count());
-        group.views.insert(at, View { id, parked, pinned: false });
+        group.views.insert(at, View { id, parked, pinned: false, md: None });
         if let Some(a) = group.active.filter(|a| *a >= at) {
             group.active = Some(a + 1);
         }
@@ -482,7 +518,7 @@ impl Editor {
     /// Refused when the group is too small to halve.
     pub(super) fn split(&mut self, axis: Axis, cx: &mut Ctx) {
         let group = self.focused_group();
-        let Some(id) = group.active_id() else {
+        let Some(id) = group.tab_id() else {
             cx.notify(Level::Info, "Nothing to split: no tab open");
             return;
         };
@@ -517,7 +553,7 @@ impl Editor {
     pub(super) fn unsplit(&mut self, g: GroupId) {
         let Some(target) = self.tree.sibling(g) else { return };
         let Some(gi) = self.group_index(g) else { return };
-        let shown = self.groups[gi].active_id();
+        let shown = self.groups[gi].tab_id();
         let views = std::mem::take(&mut self.groups[gi].views);
         self.tree.remove(g);
         self.groups.remove(gi);
@@ -596,7 +632,7 @@ impl Editor {
     /// while it is open.
     pub fn session_active(&self) -> Option<usize> {
         let (groups, _, focused) = self.session_layout();
-        groups.iter().find(|g| g.id == focused).and_then(TabGroup::active_id).and_then(|id| self.index_of_id(id))
+        groups.iter().find(|g| g.id == focused).and_then(TabGroup::tab_id).and_then(|id| self.index_of_id(id))
     }
 
     /// Lay the tabs out in a session's groups (`buffers` maps its files to
@@ -660,7 +696,7 @@ impl Editor {
             let wrap = super::wrap::Wrap::new(sv.wrap.unwrap_or_else(|| self.soft_wrap_for(b.path.as_deref())));
             let state = ViewState { sels: sel.into(), scroll_line, scroll_col: sv.scroll_col, folds, wrap, ..Default::default() };
             let parked = Some(Parked::park(state, b.rope(), &b.edit_log, b.version()));
-            g.views.push(View { id: b.id, parked, pinned: sv.pinned });
+            g.views.push(View { id: b.id, parked, pinned: sv.pinned, md: None });
         }
         if g.active.is_none() && !g.views.is_empty() {
             g.active = Some(0);
@@ -672,7 +708,7 @@ impl Editor {
 
     /// Merge every group into one, keeping the focused tab shown.
     pub(super) fn unsplit_all(&mut self) {
-        let shown = self.focused_group().active_id();
+        let shown = self.focused_group().tab_id();
         while self.groups.len() > 1 {
             self.unsplit(self.focused);
         }
@@ -1032,7 +1068,7 @@ impl Editor {
     pub fn enforce_tab_limit(&mut self) -> usize {
         let mut closed = 0;
         while self.max_tabs > 0 && self.buffers.len() > self.max_tabs {
-            let shown: Vec<BufferId> = self.groups.iter().filter_map(TabGroup::active_id).collect();
+            let shown: Vec<BufferId> = self.groups.iter().filter_map(TabGroup::tab_id).collect();
             let pinned = |id: BufferId| self.groups.iter().any(|g| g.views.iter().any(|v| v.id == id && v.pinned));
             let victim = self.mru.iter().rev().filter_map(|id| self.index_of_id(*id)).find(|&i| {
                 let b = &self.buffers[i];
@@ -1082,7 +1118,21 @@ impl Editor {
         assert!(self.groups.len() == 1 || self.groups.iter().all(|g| !g.views.is_empty()), "no empty group beside others");
         let saved = self.merge.as_ref().map_or(&[][..], |m| &m.saved.groups[..]);
         let all = || self.groups.iter().chain(saved);
+        let faces: Vec<(BufferId, &MdFace)> = all().flat_map(|g| g.views.iter()).filter_map(|v| Some((v.id, v.md.as_ref()?))).collect();
+        for &(tab, f) in &faces {
+            let pi = self.index_of_id(f.preview).expect("a face's preview is open");
+            assert_eq!(self.buffers[pi].preview.as_ref().map(|p| p.source), Some(tab), "a preview renders its tab");
+            assert_ne!(f.mode, super::preview::MarkdownMode::Source, "a face is Split or Preview");
+            assert!(f.mode != super::preview::MarkdownMode::Preview || f.side == Side::Preview, "Preview mode keeps keys on the preview");
+            assert!(all().all(|g| g.slot_of(f.preview).is_none()), "a faced preview has no view");
+            assert_eq!(faces.iter().filter(|(_, o)| o.preview == f.preview).count(), 1, "a preview is the face of one tab");
+        }
         for b in &self.buffers {
+            let faced = faces.iter().any(|(_, f)| f.preview == b.id);
+            if faced {
+                assert!(b.view.sels.is_normalized(), "{}: carets sorted and apart", b.name);
+                continue;
+            }
             assert!(all().any(|g| g.slot_of(b.id).is_some()), "{} has a tab", b.name);
             let live = all().filter(|g| g.slot_of(b.id).is_some_and(|s| g.views[s].parked.is_none())).count();
             assert_eq!(live, 1, "{} has one live view", b.name);
@@ -1154,6 +1204,77 @@ mod tests {
 
     fn row(screen: &ratatui::buffer::Buffer, y: u16) -> String {
         (0..screen.area.width).map(|x| screen[(x, y)].symbol().to_string()).collect()
+    }
+
+    /// Face the shown tab with a fresh preview in `mode`; returns (source, preview).
+    fn face(ed: &mut Editor, mode: super::super::preview::MarkdownMode) -> (BufferId, BufferId) {
+        let theme = Theme::default();
+        let source = ed.focused_group().tab_id().unwrap();
+        let text = ed.buffers[ed.index_of_id(source).unwrap()].text();
+        let preview = ed.new_markdown_preview(source, crate::ui::markdown::render(&text, &theme), &theme);
+        let (g, slot) = (ed.focused, ed.focused_group().active.unwrap());
+        ed.face_markdown(g, slot, preview, mode);
+        ed.check_invariants();
+        (source, preview)
+    }
+
+    #[test]
+    fn a_faced_tab_sends_keys_to_its_side() {
+        use super::super::preview::MarkdownMode as M;
+        let mut ed = Editor::new(&Config::default());
+        open(&mut ed, "a.md", "# T\n\ntext\n");
+        let (source, preview) = face(&mut ed, M::Preview);
+        assert_eq!(ed.active_buffer().unwrap().id, preview);
+        assert_eq!(ed.tab_index(), ed.index_of_id(source));
+        assert_eq!(ed.tab_order(), vec![ed.index_of_id(source).unwrap()]);
+        assert_eq!(ed.buffers.len(), 2);
+        let (g, slot) = (ed.focused, ed.focused_group().active.unwrap());
+        ed.face_markdown(g, slot, preview, M::Split);
+        ed.check_invariants();
+        assert_eq!(ed.active_buffer().unwrap().id, source);
+        assert_eq!(ed.focused_group().views[slot].md.as_ref().unwrap().preview, preview);
+        act(&mut ed, EditorAction::InsertText("x".into()));
+        assert!(ed.buffers[ed.index_of_id(source).unwrap()].text().contains('x'));
+        assert_eq!(ed.unface(g, slot), Some(preview));
+        assert!(ed.focused_group().views[slot].md.is_none());
+        let at = ed.index_of_id(preview).unwrap();
+        ed.force_close(at);
+        ed.check_invariants();
+        assert_eq!(ed.buffers.len(), 1);
+    }
+
+    #[test]
+    fn a_preview_id_shows_its_faced_tab() {
+        use super::super::preview::{MarkdownMode as M, Side};
+        for mode in [M::Preview, M::Split] {
+            let mut ed = Editor::new(&Config::default());
+            open(&mut ed, "a.md", "# T\n");
+            let (_, preview) = face(&mut ed, mode);
+            open(&mut ed, "b.txt", "b\n");
+            assert_ne!(ed.active_buffer().unwrap().id, preview);
+            let at = ed.index_of_id(preview).unwrap();
+            ed.activate_index(at);
+            ed.check_invariants();
+            assert_eq!(ed.active_buffer().unwrap().id, preview);
+            assert_eq!(ed.focused_group().views.len(), 2);
+            let slot = ed.focused_group().active.unwrap();
+            assert_eq!(ed.focused_group().views[slot].md.as_ref().unwrap().side, Side::Preview);
+        }
+    }
+
+    #[test]
+    fn split_of_a_faced_tab_forks_the_source() {
+        use super::super::preview::MarkdownMode as M;
+        let mut ed = Editor::new(&Config::default());
+        open(&mut ed, "a.md", "# T\n");
+        let (source, _) = face(&mut ed, M::Preview);
+        let old = ed.focused;
+        act(&mut ed, EditorAction::SplitRight);
+        let g = ed.focused_group();
+        assert_eq!((g.tab_id(), g.active_id()), (Some(source), Some(source)));
+        assert!(g.views[g.active.unwrap()].md.is_none());
+        assert!(ed.group(old).unwrap().views[0].md.is_some());
+        assert_eq!(ed.buffers.len(), 2);
     }
 
     #[test]

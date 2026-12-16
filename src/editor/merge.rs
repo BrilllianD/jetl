@@ -549,11 +549,11 @@ impl Editor {
         let Some(m) = &mut self.merge else { return };
         m.two_pane = two_pane;
         let [ours, result, theirs] = m.ids;
-        let focused = self.groups.iter().find(|g| g.id == self.focused).and_then(TabGroup::active_id).unwrap_or(result);
+        let focused = self.groups.iter().find(|g| g.id == self.focused).and_then(TabGroup::tab_id).unwrap_or(result);
         let mut make = |ids: &[BufferId], shown: BufferId| {
             let mut g = TabGroup::new(self.next_group);
             self.next_group += 1;
-            g.views = ids.iter().map(|&id| View { id, parked: None, pinned: false }).collect();
+            g.views = ids.iter().map(|&id| View { id, parked: None, pinned: false, md: None }).collect();
             g.active = Some(ids.iter().position(|x| *x == shown).unwrap_or(0));
             g.touch(shown);
             g
@@ -1008,13 +1008,13 @@ impl Editor {
     /// scrolled since the last frame, else the focused one.
     pub(super) fn merge_master(&self) -> Option<BufferId> {
         let m = self.merge.as_ref()?;
-        let shown: Vec<BufferId> = self.groups.iter().filter_map(TabGroup::active_id).collect();
+        let shown: Vec<BufferId> = self.groups.iter().filter_map(TabGroup::tab_id).collect();
         let top = |id: BufferId| self.index_of_id(id).map(|i| self.buffers[i].view.top());
         let moved = Pane::ALL
             .iter()
             .map(|p| m.id(*p))
             .find(|id| shown.contains(id) && top(*id).is_some_and(|t| t != m.last_tops[m.pane_of(*id).map_or(0, |p| p as usize)]));
-        moved.or_else(|| self.focused_group().active_id().filter(|id| m.ids.contains(id))).or(Some(m.ids[1]))
+        moved.or_else(|| self.focused_group().tab_id().filter(|id| m.ids.contains(id))).or(Some(m.ids[1]))
     }
 
     /// Scroll every other pane to the row matching `master`'s top: the same
@@ -1061,7 +1061,7 @@ impl Editor {
             for y in bar.rect.y..bar.rect.bottom() {
                 let bg = [false, true].into_iter().find_map(|right| {
                     let g = beside(right)?;
-                    let b = self.buffers.iter().find(|b| Some(b.id) == g.active_id())?;
+                    let b = self.buffers.iter().find(|b| Some(b.id) == g.tab_id())?;
                     let t = g.text_area;
                     if y < t.y || y >= t.bottom() {
                         return None;
