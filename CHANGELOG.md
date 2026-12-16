@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- With breadcrumbs or sticky scroll on, a large edit (Replace All in a big file) no longer reads the file's scopes twice; the first frame after it is shorter (yman 678).
+
 ## [0.19.0] - 2026-12-16
 
 ### Added

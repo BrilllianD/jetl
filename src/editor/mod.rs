@@ -2914,6 +2914,92 @@ mod tests {
         }
     }
 
+    // Key check of the scope cache (yman 678): a Replace All drawn through `render` with breadcrumbs and sticky on
+    // keeps the last settled symbols and walks no tree while the parse is pending, then walks once and matches a
+    // fresh editor.
+    #[cfg(feature = "lang-rust")]
+    #[test]
+    fn scopes_after_a_pending_replace_all_match_a_fresh_parse() {
+        let theme = Theme::default();
+        let text: String =
+            (0..1000).map(|k| format!("impl S{k} {{\n    fn f{k}() {{\n{}    }}\n}}\n", "        x();\n".repeat(10))).collect();
+        let setup = |text: &str| {
+            let c = Config::parse("[editor]\nsticky_scroll = true\nscrolloff = 0\n").unwrap();
+            let mut ed = Editor::new(&c);
+            ed.breadcrumbs = true;
+            ed.open_text(PathBuf::from("/tmp/scopes.rs"), text, false, &theme);
+            ed
+        };
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 40)).unwrap();
+        let mut draw = |ed: &mut Editor| {
+            term.draw(|f| ed.render(f, Rect::new(0, 0, 100, 1), Rect::new(0, 1, 100, 39), true, &theme)).unwrap().buffer.clone()
+        };
+        let place = |ed: &mut Editor| {
+            let b = ed.active_buffer_mut().unwrap();
+            let p = b.rope().line_to_char(14 * 500 + 9) + 8;
+            b.view.set_sel(Selection::point(p));
+            b.view.set_top(Row::line(14 * 500 + 3));
+        };
+        let symbols = |ed: &mut Editor| {
+            let b = &mut ed.buffers[0];
+            let rope = b.rope().clone();
+            let v = b.version();
+            b.scopes
+                .symbols(b.syntax.as_mut(), &rope, v)
+                .iter()
+                .map(|s| (s.name.to_string(), s.start_line, s.end_line, s.line, s.col))
+                .collect::<Vec<_>>()
+        };
+        let mut ed = setup(&text);
+        place(&mut ed);
+        draw(&mut ed);
+        assert_eq!(ed.focused_group().sticky.rows.len(), 2, "precondition: impl and fn are pinned");
+        let before = symbols(&mut ed);
+        let n0 = ed.buffers[0].scopes.extracts;
+        ed.buffers[0].syntax.as_mut().unwrap().set_frame_budget(std::time::Duration::ZERO);
+        with_cx(|cx| {
+            ed.handle_action(&EditorAction::Replace, cx);
+            let s = ed.active_buffer_mut().unwrap().view.search.as_mut().unwrap();
+            s.query.set_text("fn f");
+            s.replace.set_text("fn renamed_f");
+            ed.handle_action(&EditorAction::ReplaceAll, cx);
+        });
+        ed.active_buffer_mut().unwrap().view.search = None;
+        place(&mut ed);
+        draw(&mut ed);
+        assert!(ed.buffers[0].syntax.as_ref().unwrap().parse_pending(), "precondition: the edit cut the parse");
+        let mut pending_draws = 0;
+        while ed.take_parse_pending() {
+            pending_draws += 1;
+            assert!(pending_draws < 100_000, "the parse never settled");
+            assert_eq!(symbols(&mut ed), before, "while pending the last settled symbols stay");
+            assert_eq!(ed.buffers[0].scopes.extracts, n0, "no tree walk while pending");
+            draw(&mut ed);
+        }
+        assert!(pending_draws >= 1);
+        place(&mut ed);
+        let settled = draw(&mut ed);
+        assert_eq!(ed.buffers[0].scopes.extracts, n0 + 1, "one walk per edit");
+        let after = symbols(&mut ed);
+        assert_ne!(after, before, "precondition: the names changed");
+        let mut fresh = setup(&ed.buffers[0].text());
+        place(&mut fresh);
+        let expected = draw(&mut fresh);
+        assert_eq!(after, symbols(&mut fresh));
+        let rows: Vec<Rect> = ed.focused_group().sticky.rows.iter().map(|(r, _)| *r).collect();
+        assert_eq!(rows.len(), 2);
+        let x0 = ed.text_area().x;
+        let cells = |s: &ratatui::buffer::Buffer, r: Rect| -> Vec<(String, ratatui::style::Style)> {
+            (x0..r.right()).map(|x| (s[(x, r.y)].symbol().to_string(), s[(x, r.y)].style())).collect()
+        };
+        let crumbs = ed.focused_group().crumbs_area;
+        for r in rows.iter().copied().chain(std::iter::once(crumbs)) {
+            assert_eq!(cells(&settled, r), cells(&expected, r), "row {}", r.y);
+        }
+        let pinned: String = cells(&settled, rows[1]).into_iter().map(|(s, _)| s).collect();
+        assert!(pinned.contains("renamed_f500"), "{pinned}");
+    }
+
     #[test]
     fn insert_toggles_overwrite_for_every_buffer() {
         let mut ed = editor_with("a.txt", "abc\n");
