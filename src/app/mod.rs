@@ -4064,6 +4064,11 @@ pub(crate) mod tests {
         })
         .await
         .expect("the startup status within BUS_WAIT");
+        assert!(
+            matches!(&kept, AppMsg::Git(GitMsg::Status { result: Err(_), .. })),
+            "the startup status must say 'not a repo': this test assumes TMPDIR ({}) is outside any git checkout",
+            std::env::temp_dir().display()
+        );
         init_repo(&app, &[("a.txt", "a\n")]);
         feed_status(&mut app, 1);
         assert_eq!(app.git.has_repo(), Some(true));

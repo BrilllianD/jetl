@@ -3193,6 +3193,7 @@ mod tests {
         let mut rope = Rope::from_str(&big_rust(2000));
         let mut syn = Syntax::for_path(Path::new("a.rs"), &Theme::default()).unwrap();
         syn.reparse(&rope);
+        let old = syn.bracket_depths(&rope, 0, 20);
         insert_at(&mut syn, &mut rope, 0, "{");
         assert!(!syn.reparse_within(&rope, Instant::now()), "precondition: one call cuts the parse");
         syn.highlights(&rope, 0, 20);
@@ -3208,6 +3209,7 @@ mod tests {
         }
         let mut fresh = Syntax::for_path(Path::new("a.rs"), &Theme::default()).unwrap();
         fresh.reparse(&rope);
+        assert_ne!(fresh.bracket_depths(&rope, 0, 20), old, "precondition: the edit changes the bracket depths");
         assert_eq!(syn.highlights(&rope, 0, 20).spans, fresh.highlights(&rope, 0, 20).spans);
         assert_eq!(syn.bracket_depths(&rope, 0, 20), fresh.bracket_depths(&rope, 0, 20));
     }

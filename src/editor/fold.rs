@@ -910,7 +910,11 @@ pub(crate) mod tests {
         let pending = marks(&mut b);
         assert!(b.syntax.as_ref().unwrap().parse_pending());
         assert_ne!(pending, expected, "the old tree gives the old marks");
-        while !b.syntax.as_mut().unwrap().reparse_within(&rope, Instant::now()) {}
+        let mut n = 0;
+        while !b.syntax.as_mut().unwrap().reparse_within(&rope, Instant::now()) {
+            n += 1;
+            assert!(n < 100_000, "the parse never completes");
+        }
         assert_eq!(marks(&mut b), expected);
     }
 

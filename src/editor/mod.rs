@@ -4833,9 +4833,9 @@ mod tests {
         let (seq, reads) = ed.clean_reload_requests();
         assert!(ed.queue_clean_reloads(seq, read_clean(reads)));
         let mut captured = 0;
-        let n = ed.apply_queued_clean_reloads(Instant::now() + Duration::from_millis(20), |_| {
+        let n = ed.apply_queued_clean_reloads(Instant::now() + Duration::from_millis(500), |_| {
             captured += 1;
-            std::thread::sleep(Duration::from_millis(60));
+            std::thread::sleep(Duration::from_millis(600));
         });
         assert_eq!(n, 1, "the slow capture used the budget");
         assert_eq!(captured, 1);

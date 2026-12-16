@@ -513,7 +513,11 @@ mod tests {
         assert!(syn.parse_pending());
         assert_eq!(cache.extracts, walks, "no walk while pending");
         assert_eq!(pending, before, "while pending the last settled symbols stay");
-        while !syn.reparse_within(&rope, Instant::now()) {}
+        let mut n = 0;
+        while !syn.reparse_within(&rope, Instant::now()) {
+            n += 1;
+            assert!(n < 100_000, "the parse never completes");
+        }
         assert_eq!(names(cache.symbols(Some(&mut syn), &rope, 2)), expected);
         assert_eq!(cache.extracts, walks + 1, "one walk once settled");
     }
