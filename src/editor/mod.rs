@@ -2972,8 +2972,9 @@ mod tests {
         while ed.take_parse_pending() {
             pending_draws += 1;
             assert!(pending_draws < 100_000, "the parse never settled");
-            assert_eq!(symbols(&mut ed), before, "while pending the last settled symbols stay");
+            let got = symbols(&mut ed);
             assert_eq!(ed.buffers[0].scopes.extracts, n0, "no tree walk while pending");
+            assert_eq!(got, before, "while pending the last settled symbols stay");
             draw(&mut ed);
         }
         assert!(pending_draws >= 1);
