@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-12-16
+
 ### Added
 
 - Pushing a `v*` tag to the GitHub mirror builds the Linux x86_64 release tarball and publishes it with its `.sha256` on the GitHub releases page, with the version's changelog section as release notes (yman 113).
@@ -1097,7 +1099,8 @@ First release.
   for Phase 11).
 - No 3-pane conflict resolver; conflicted files show as `U` and are resolved in the editor.
 
-[Unreleased]: https://bitbucket.org/BrilllianD/jetl-ide/branches/compare/HEAD..v0.18.0
+[Unreleased]: https://bitbucket.org/BrilllianD/jetl-ide/branches/compare/HEAD..v0.19.0
+[0.19.0]: https://bitbucket.org/BrilllianD/jetl-ide/src/v0.19.0/
 [0.18.0]: https://bitbucket.org/BrilllianD/jetl-ide/src/v0.18.0/
 [0.17.0]: https://bitbucket.org/BrilllianD/jetl-ide/src/v0.17.0/
 [0.16.0]: https://bitbucket.org/BrilllianD/jetl-ide/src/v0.16.0/
