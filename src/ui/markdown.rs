@@ -5,6 +5,7 @@
 //! text; nothing is reflowed. [`crate::ui::hover::markdown`] is the separate,
 //! popup-oriented cleaner and is not used here.
 
+use std::collections::HashMap;
 use std::ops::Range;
 
 use ratatui::style::{Modifier, Style};
@@ -20,9 +21,49 @@ pub struct Rendered {
     pub text: String,
     /// Sorted, non-overlapping char ranges of `text`, none empty, none over a `\n`.
     pub spans: Vec<(Range<usize>, Style)>,
+    /// The line map, links and anchors of this render.
+    pub marks: Marks,
+}
+
+/// What a preview needs to relate rendered text to the source.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Marks {
+    /// Source line (0-based) of each rendered line; len = rendered line count; strictly increasing.
+    pub lines: Vec<usize>,
+    /// Char ranges of link text in `Rendered::text` with the raw target (inside `( )`, trimmed,
+    /// a `"title"` dropped). Sorted, non-overlapping, none over a `\n`. Images (`![..](..)`) are not links.
+    pub links: Vec<(Range<usize>, String)>,
+    /// Heading slug and its rendered line, in document order.
+    pub anchors: Vec<(String, usize)>,
+}
+
+#[allow(dead_code)] // read by the split view, sync and link clicks (Slices 14, 16, 17)
+impl Marks {
+    /// The first rendered line whose source line is at least `source_line`, else the last; 0 when empty.
+    pub fn preview_line(&self, source_line: usize) -> usize {
+        let p = self.lines.partition_point(|&l| l < source_line);
+        p.min(self.lines.len().saturating_sub(1))
+    }
+
+    /// The source line of rendered line `preview_line` (clamped to the last); 0 when empty.
+    pub fn source_line(&self, preview_line: usize) -> usize {
+        self.lines.get(preview_line.min(self.lines.len().saturating_sub(1))).copied().unwrap_or(0)
+    }
+
+    /// The target of the link whose text covers char `ch`.
+    pub fn link_at(&self, ch: usize) -> Option<&str> {
+        let p = self.links.partition_point(|(r, _)| r.end <= ch);
+        self.links.get(p).filter(|(r, _)| r.start <= ch).map(|(_, t)| t.as_str())
+    }
+
+    /// The rendered line of the first heading with this slug.
+    pub fn anchor_line(&self, slug: &str) -> Option<usize> {
+        self.anchors.iter().find(|(s, _)| s == slug).map(|(_, l)| *l)
+    }
 }
 
 type Segs = Vec<(String, Style)>;
+type Links = Vec<(Range<usize>, String)>;
 
 /// Builds the text line by line and records a span per styled segment.
 #[derive(Default)]
@@ -31,6 +72,12 @@ struct Out {
     chars: usize,
     spans: Vec<(Range<usize>, Style)>,
     first: bool,
+    /// Source line of the lines emitted next.
+    src: usize,
+    lines: Vec<usize>,
+    links: Links,
+    anchors: Vec<(String, usize)>,
+    slugs: HashMap<String, usize>,
 }
 
 impl Out {
@@ -39,11 +86,18 @@ impl Out {
     }
 
     fn line(&mut self, segs: &[(String, Style)]) {
+        self.line_links(segs, Links::new());
+    }
+
+    fn line_links(&mut self, segs: &[(String, Style)], links: Links) {
         if !self.first {
             self.text.push('\n');
             self.chars += 1;
         }
         self.first = false;
+        let line_start = self.chars;
+        self.lines.push(self.src);
+        self.links.extend(links.into_iter().map(|(r, t)| (r.start + line_start..r.end + line_start, t)));
         for (s, style) in segs {
             let n = s.chars().count();
             if n == 0 {
@@ -63,7 +117,16 @@ impl Out {
     }
 
     fn finish(self) -> Rendered {
-        Rendered { text: self.text, spans: self.spans }
+        Rendered { text: self.text, spans: self.spans, marks: Marks { lines: self.lines, links: self.links, anchors: self.anchors } }
+    }
+
+    /// The anchor slug for heading text, numbered when already taken.
+    fn slug(&mut self, heading: &str) -> String {
+        let base = slug(heading);
+        let n = self.slugs.entry(base.clone()).or_insert(0);
+        let slug = if *n == 0 { base } else { format!("{base}-{n}") };
+        *n += 1;
+        slug
     }
 }
 
@@ -74,6 +137,7 @@ pub fn render(source: &str, theme: &Theme) -> Rendered {
     let mut stack: Vec<usize> = Vec::new();
     let mut i = 0;
     while i < src.len() {
+        out.src = i;
         let line = src[i];
         let t = line.trim_start();
         let te = t.trim_end();
@@ -86,33 +150,39 @@ pub fn render(source: &str, theme: &Theme) -> Rendered {
             let marker = &t[..3];
             let lang = fence_language(&t[3..], None);
             let mut block = Vec::new();
+            let open = i;
             i += 1;
             while i < src.len() && !src[i].trim_start().starts_with(marker) {
                 block.push(src[i].trim_end());
                 i += 1;
             }
-            fence(&mut out, &block, lang, theme);
+            fence(&mut out, &block, open + 1, lang, theme);
         } else if is_rule(te) {
             out.line(&[("─".repeat(40), theme.dim)]);
         } else if let Some(text) = heading(te) {
             let style = theme.capture_style("text.title").unwrap_or_else(|| Style::default().fg(theme.fg).add_modifier(Modifier::BOLD));
-            out.line(&inline(text, style, theme));
+            let (segs, links) = inline(text, style, theme);
+            let plain: String = segs.iter().map(|(s, _)| s.as_str()).collect();
+            let slug = out.slug(&plain);
+            out.anchors.push((slug, out.lines.len()));
+            out.line_links(&segs, links);
         } else if is_table_start(&src, i) {
             let mut end = i + 2;
             while end < src.len() && src[end].contains('|') && !src[end].trim().is_empty() {
                 end += 1;
             }
-            table(&mut out, &src[i..end], theme);
+            table(&mut out, &src[i..end], i, theme);
             i = end - 1;
         } else if t.starts_with('>') {
             let mut rest = t;
             let mut segs: Segs = Vec::new();
+            let mut links = Links::new();
             while let Some(r) = rest.strip_prefix('>') {
                 segs.push(("│ ".to_string(), theme.dim));
                 rest = r.strip_prefix(' ').unwrap_or(r).trim_start();
             }
-            segs.extend(inline(rest.trim_end(), theme.dim, theme));
-            out.line(&segs);
+            append(&mut segs, &mut links, inline(rest.trim_end(), theme.dim, theme));
+            out.line_links(&segs, links);
         } else if let Some((marker, rest)) = item {
             while stack.last().is_some_and(|&top| top > indent) {
                 stack.pop();
@@ -128,10 +198,12 @@ pub fn render(source: &str, theme: &Theme) -> Rendered {
                 (Marker::Number(n), Some(b)) => segs.push((format!("{n} {b} "), Style::default())),
                 (Marker::Number(n), None) => segs.push((format!("{n} "), Style::default())),
             }
-            segs.extend(inline(rest.trim_end(), Style::default(), theme));
-            out.line(&segs);
+            let mut links = Links::new();
+            append(&mut segs, &mut links, inline(rest.trim_end(), Style::default(), theme));
+            out.line_links(&segs, links);
         } else {
-            out.line(&inline(line.trim_end(), Style::default(), theme));
+            let (segs, links) = inline(line.trim_end(), Style::default(), theme);
+            out.line_links(&segs, links);
         }
         i += 1;
     }
@@ -199,13 +271,14 @@ fn task_box(rest: &str) -> (Option<char>, &str) {
 }
 
 /// A fenced block: code lines indented by two cells, highlighted by `lang`.
-fn fence(out: &mut Out, block: &[&str], lang: Option<&'static crate::editor::syntax::LanguageDef>, theme: &Theme) {
+fn fence(out: &mut Out, block: &[&str], first: usize, lang: Option<&'static crate::editor::syntax::LanguageDef>, theme: &Theme) {
     if block.is_empty() {
         return;
     }
     let code = code_lines(&block.join("\n"), lang, theme);
     // `code_lines` drops a trailing empty line; every block line still gets one.
     for n in 0..block.len() {
+        out.src = first + n;
         let Some(dl) = code.get(n).filter(|dl| !dl.text.is_empty()) else {
             out.line(&[]);
             continue;
@@ -271,7 +344,7 @@ enum Align {
 }
 
 /// A table block (`rows[0]` header, `rows[1]` delimiter row): aligned columns.
-fn table(out: &mut Out, rows: &[&str], theme: &Theme) {
+fn table(out: &mut Out, rows: &[&str], first: usize, theme: &Theme) {
     let header = split_row(rows[0]);
     let cols = header.len();
     let aligns: Vec<Align> = split_row(rows[1])
@@ -285,7 +358,7 @@ fn table(out: &mut Out, rows: &[&str], theme: &Theme) {
         .take(cols)
         .collect();
     let bold = Style::default().add_modifier(Modifier::BOLD);
-    let cells: Vec<Vec<Segs>> = std::iter::once((0, bold))
+    let cells: Vec<Vec<(Segs, Links)>> = std::iter::once((0, bold))
         .chain((2..rows.len()).map(|r| (r, Style::default())))
         .map(|(r, base)| {
             let mut row = split_row(rows[r]);
@@ -293,10 +366,11 @@ fn table(out: &mut Out, rows: &[&str], theme: &Theme) {
             row.iter().map(|c| inline(c, base, theme)).collect()
         })
         .collect();
-    let widths: Vec<usize> = (0..cols).map(|c| cells.iter().map(|row| segs_width(&row[c])).max().unwrap_or(0)).collect();
+    let widths: Vec<usize> = (0..cols).map(|c| cells.iter().map(|row| segs_width(&row[c].0)).max().unwrap_or(0)).collect();
     let sep = (" │ ".to_string(), theme.dim);
     for (n, row) in cells.into_iter().enumerate() {
         if n == 1 {
+            out.src = first + 1;
             let mut segs: Segs = Vec::new();
             for (c, w) in widths.iter().enumerate() {
                 if c > 0 {
@@ -306,31 +380,64 @@ fn table(out: &mut Out, rows: &[&str], theme: &Theme) {
             }
             out.line(&segs);
         }
+        out.src = if n == 0 { first } else { first + n + 1 };
         let mut segs: Segs = Vec::new();
+        let mut links = Links::new();
         for (c, cell) in row.into_iter().enumerate() {
             if c > 0 {
                 segs.push(sep.clone());
             }
-            let gap = widths[c] - segs_width(&cell);
+            let gap = widths[c] - segs_width(&cell.0);
             let left = match aligns[c] {
                 Align::Left => 0,
                 Align::Right => gap,
                 Align::Center => gap / 2,
             };
             segs.push((" ".repeat(left), Style::default()));
-            segs.extend(cell);
+            append(&mut segs, &mut links, cell);
             segs.push((" ".repeat(gap - left), Style::default()));
         }
-        out.line(&segs);
+        out.line_links(&segs, links);
     }
 }
 
-/// Inline Markdown as styled segments over `base`.
-fn inline(s: &str, base: Style, theme: &Theme) -> Segs {
+/// Inline Markdown as styled segments over `base`, with the link ranges
+/// (char offsets into the segments' text).
+fn inline(s: &str, base: Style, theme: &Theme) -> (Segs, Links) {
     let chars: Vec<char> = s.chars().collect();
     let mut out = Segs::new();
-    scan(&chars, base, theme, &mut out);
-    out
+    let mut links = Links::new();
+    scan(&chars, base, theme, &mut out, &mut links);
+    (out, links)
+}
+
+/// Appends inline output to a line under construction, links shifted by the chars already there.
+fn append(segs: &mut Segs, links: &mut Links, (s, l): (Segs, Links)) {
+    let shift = segs.iter().map(|(t, _)| t.chars().count()).sum::<usize>();
+    links.extend(l.into_iter().map(|(r, t)| (r.start + shift..r.end + shift, t)));
+    segs.extend(s);
+}
+
+/// The GitHub-style anchor of heading text.
+fn slug(text: &str) -> String {
+    text.to_lowercase()
+        .chars()
+        .filter_map(|c| match c {
+            ' ' => Some('-'),
+            c if c.is_alphanumeric() || c == '-' || c == '_' => Some(c),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A link target: the text inside `( )` trimmed, a trailing `"title"` dropped.
+fn link_target(raw: &[char]) -> String {
+    let t: String = raw.iter().collect();
+    let t = t.trim();
+    match t.find(" \"") {
+        Some(p) if t.ends_with('"') => t[..p].trim().to_string(),
+        _ => t.to_string(),
+    }
 }
 
 fn push(out: &mut Segs, c: char, style: Style) {
@@ -397,7 +504,7 @@ fn find_closer(chars: &[char], from: usize, c: char, len: usize) -> Option<usize
     None
 }
 
-fn scan(chars: &[char], base: Style, theme: &Theme, out: &mut Segs) {
+fn scan(chars: &[char], base: Style, theme: &Theme, out: &mut Segs, links: &mut Links) {
     let literal = theme.capture_style("text.literal").unwrap_or_default();
     let reference = theme.capture_style("text.reference").unwrap_or_else(|| Style::default().add_modifier(Modifier::UNDERLINED));
     let mut i = 0;
@@ -431,7 +538,15 @@ fn scan(chars: &[char], base: Style, theme: &Theme, out: &mut Segs) {
             }
             '[' if link_span(chars, i).is_some() => {
                 let (close, end) = link_span(chars, i).unwrap_or_default();
-                scan(&chars[i + 1..close], base.patch(reference), theme, out);
+                let a = out.iter().map(|(t, _)| t.chars().count()).sum::<usize>();
+                let kept = links.len();
+                scan(&chars[i + 1..close], base.patch(reference), theme, out, links);
+                let b = out.iter().map(|(t, _)| t.chars().count()).sum::<usize>();
+                // The outer link wins over a link nested in its text.
+                links.truncate(kept);
+                if a < b {
+                    links.push((a..b, link_target(&chars[close + 2..end])));
+                }
                 i = end + 1;
             }
             '*' | '_' => {
@@ -441,7 +556,7 @@ fn scan(chars: &[char], base: Style, theme: &Theme, out: &mut Segs) {
                 match opens.then(|| find_closer(chars, i + len, c, len)).flatten() {
                     Some(j) => {
                         let modifier = if len == 2 { Modifier::BOLD } else { Modifier::ITALIC };
-                        scan(&chars[i + len..j], base.add_modifier(modifier), theme, out);
+                        scan(&chars[i + len..j], base.add_modifier(modifier), theme, out, links);
                         i = j + len;
                     }
                     None => {
@@ -645,5 +760,38 @@ mod tests {
         let l = lines(&r);
         assert_eq!(l[1], "я    │ b");
         assert_eq!(l[3], "中文 │ ж");
+    }
+
+    #[test]
+    fn marks_methods() {
+        let m = Marks {
+            lines: vec![0, 2, 5],
+            links: vec![(1..3, "a".into()), (3..4, "b".into()), (8..9, "c".into())],
+            anchors: vec![("x".into(), 1), ("x-1".into(), 2), ("x".into(), 0)],
+        };
+        assert_eq!([0, 1, 2, 3, 5, 6].map(|l| m.preview_line(l)), [0, 1, 1, 2, 2, 2]);
+        assert_eq!(m.preview_line(usize::MAX), 2);
+        assert_eq!([0, 1, 2, 9].map(|r| m.source_line(r)), [0, 2, 5, 5]);
+        assert_eq!([0, 1, 2, 3, 4, 7, 8, 9].map(|c| m.link_at(c)), [None, Some("a"), Some("a"), Some("b"), None, None, Some("c"), None]);
+        assert_eq!((m.anchor_line("x"), m.anchor_line("x-1"), m.anchor_line("y")), (Some(1), Some(2), None));
+        let e = Marks::default();
+        assert_eq!((e.preview_line(3), e.source_line(3), e.link_at(0), e.anchor_line("x")), (0, 0, None, None));
+    }
+
+    #[test]
+    fn marks_follow_the_source() {
+        let src =
+            "# A\n[x](u \"t\") and [y]( ./b.md )\n```\nfn a() {}\n```\n| h | k |\n|---|---|\n| 1 | [z](#a) |\n- item\n  - nested\n# A";
+        let r = render(src, &theme());
+        assert_eq!(r.marks.lines, [0, 1, 3, 5, 6, 7, 8, 9, 10]);
+        assert_eq!(r.marks.lines.len(), r.text.lines().count());
+        assert_eq!(r.marks.anchors, [("a".to_string(), 0), ("a-1".to_string(), 8)]);
+        assert_eq!(r.marks.links, [(at(&r, "x"), "u".to_string()), (at(&r, "y"), "./b.md".to_string()), (at(&r, "z"), "#a".to_string())]);
+        let img = render("![alt](p.png) and [q](u)", &theme());
+        assert_eq!(img.marks.links, [(at(&img, "q"), "u".to_string())]);
+        assert!(render("![alt](p.png)", &theme()).marks.links.is_empty());
+        assert!(render("[](u)", &theme()).marks.links.is_empty());
+        let s = render("# Hello, World! _x_ \u{41f}\u{440}\u{438}\u{432}\u{435}\u{442}", &theme());
+        assert_eq!(s.marks.anchors[0].0, "hello-world-x-\u{43f}\u{440}\u{438}\u{432}\u{435}\u{442}");
     }
 }

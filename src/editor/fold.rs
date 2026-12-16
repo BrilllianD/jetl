@@ -1407,7 +1407,11 @@ class A:
         fn preview_tabs_do_not_fold_on_a_marker_click() {
             let mut ed = editor(TEXT);
             let source = ed.active_buffer().unwrap().id;
-            let rendered = crate::ui::markdown::Rendered { text: "Head\n  body one\n  body two\nTail".into(), spans: Vec::new() };
+            let rendered = crate::ui::markdown::Rendered {
+                text: "Head\n  body one\n  body two\nTail".into(),
+                spans: Vec::new(),
+                ..Default::default()
+            };
             ed.open_markdown_preview(source, rendered, &Theme::default());
             assert!(ed.active_buffer().unwrap().preview.is_some());
             assert!(ed.active_buffer_mut().unwrap().fold_at_header(0).is_some(), "the text has a foldable block");

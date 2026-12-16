@@ -431,7 +431,7 @@ mod tests {
                 1 => drop(ed.open_patch("p", Vec::new(), "x\n")),
                 _ => {
                     let source = ed.active_buffer().unwrap().id;
-                    ed.open_markdown_preview(source, Rendered { text: "a\nb".into(), spans: Vec::new() }, &theme);
+                    ed.open_markdown_preview(source, Rendered { text: "a\nb".into(), spans: Vec::new(), ..Default::default() }, &theme);
                 }
             }
             let hint = refusal(false, ed.active_buffer().unwrap()).expect("refuses");
@@ -626,7 +626,7 @@ mod tests {
                 1 => drop(ed.open_patch("p", Vec::new(), "x\n")),
                 _ => {
                     let source = ed.active_buffer().unwrap().id;
-                    ed.open_markdown_preview(source, Rendered { text: "a\nb".into(), spans: Vec::new() }, &theme);
+                    ed.open_markdown_preview(source, Rendered { text: "a\nb".into(), spans: Vec::new(), ..Default::default() }, &theme);
                 }
             }
             let hint = refusal(false, ed.active_buffer().unwrap()).expect("refuses");
