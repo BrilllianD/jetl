@@ -2799,7 +2799,6 @@ mod tests {
         draw(&mut ed);
         assert!(ed.take_parse_pending(), "the render left the parse pending and flagged the loop");
         assert!(pending(&ed), "the render made only a bounded step");
-        let before_folds = ed.buffers[0].fold_candidates(0..40);
         ed.buffers[0].apply(vec![Change::replace(0, "", "fn g() {\n}\n{")], Selection::point(0), TxKind::Other);
         draw(&mut ed);
         assert!(pending(&ed), "precondition: the edit cut the parse");
@@ -2824,6 +2823,7 @@ mod tests {
             s.bracket_depths(&rope, 0, 40);
         }
         assert!(!pending(&ed));
+        assert!(draws > 1, "settling must cross at least one pending frame at FRAME_PARSE_BUDGET");
         let text = ed.buffers[0].text();
         let mut fresh = setup(&text);
         draw(&mut fresh);
@@ -2838,7 +2838,8 @@ mod tests {
         let expected_symbols = symbols(&mut fresh);
         let expected_folds = fresh.buffers[0].fold_candidates(0..40);
         assert!(expected_symbols.iter().any(|(n, _)| n == "g"), "precondition: the edit added g");
-        assert_ne!(expected_folds, before_folds, "precondition: fn g adds a fold");
+        let fresh_rope = fresh.buffers[0].rope().clone();
+        assert!(expected_folds.iter().any(|f| matches!(f.lines(&fresh_rope), Some((0, _)))), "precondition: fn g adds a fold at line 0");
         assert_eq!(symbols(&mut ed), expected_symbols);
         assert_eq!(ed.buffers[0].fold_candidates(0..40), expected_folds);
         let (re, rf) = (ed.buffers[0].rope().clone(), fresh.buffers[0].rope().clone());
@@ -2846,6 +2847,71 @@ mod tests {
         assert_eq!(a.highlights(&re, 0, 40).spans, b.highlights(&rf, 0, 40).spans);
         assert_eq!(a.bracket_depths(&re, 0, 40), b.bracket_depths(&rf, 0, 40));
         assert_eq!(a.tree().unwrap().root_node().to_sexp(), b.tree().unwrap().root_node().to_sexp());
+    }
+
+    // Sticky colours read from a pending parse's old tree are not kept (yman 679): once the parse settles the pinned
+    // rows carry the colours of a fresh render of the same text.
+    #[cfg(feature = "lang-rust")]
+    #[test]
+    fn sticky_colours_after_a_pending_parse_match_a_fresh_render() {
+        use crate::editor::undo::{Change, TxKind};
+        let theme = Theme::default();
+        let text: String =
+            (0..1000).map(|k| format!("impl S{k} {{\n    fn f{k}() {{\n{}    }}\n}}\n", "        x();\n".repeat(10))).collect();
+        let setup = |text: &str| {
+            let c = Config::parse("[editor]\nsticky_scroll = true\nscrolloff = 0\n").unwrap();
+            let mut ed = Editor::new(&c);
+            ed.open_text(PathBuf::from("/tmp/sticky.rs"), text, false, &theme);
+            ed
+        };
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 40)).unwrap();
+        let mut draw = |ed: &mut Editor| {
+            term.draw(|f| ed.render(f, Rect::new(0, 0, 100, 1), Rect::new(0, 1, 100, 39), true, &theme)).unwrap().buffer.clone()
+        };
+        let place = |ed: &mut Editor| {
+            let b = ed.active_buffer_mut().unwrap();
+            let p = b.rope().line_to_char(14 * 500 + 9) + 8;
+            b.view.set_sel(Selection::point(p));
+            b.view.set_top(Row::line(14 * 500 + 3));
+        };
+        let mut ed = setup(&text);
+        place(&mut ed);
+        draw(&mut ed);
+        assert_eq!(ed.focused_group().sticky.rows.len(), 2, "precondition: impl and fn are pinned");
+        ed.buffers[0].syntax.as_mut().unwrap().set_frame_budget(std::time::Duration::ZERO);
+        let at = ed.buffers[0].rope().line_to_char(14 * 500 + 1) + "    fn f500(".len();
+        ed.buffers[0].apply(vec![Change::replace(at, "", "x: u8")], Selection::point(at), TxKind::Other);
+        place(&mut ed);
+        let pending_screen = draw(&mut ed);
+        assert!(ed.buffers[0].syntax.as_ref().unwrap().parse_pending(), "precondition: the edit cut the parse");
+        assert_eq!(ed.focused_group().sticky.rows.len(), 2);
+        let mut n = 0;
+        while ed.take_parse_pending() {
+            n += 1;
+            assert!(n < 100_000, "the parse never settled");
+            draw(&mut ed);
+        }
+        place(&mut ed);
+        let settled = draw(&mut ed);
+        assert!(!ed.buffers[0].syntax.as_ref().unwrap().parse_pending());
+        let mut fresh = setup(&ed.buffers[0].text());
+        place(&mut fresh);
+        let expected = draw(&mut fresh);
+        let rows: Vec<Rect> = ed.focused_group().sticky.rows.iter().map(|(r, _)| *r).collect();
+        assert_eq!(rows.len(), 2);
+        let x0 = ed.text_area().x;
+        let cells = |s: &ratatui::buffer::Buffer, r: Rect| -> Vec<(String, ratatui::style::Style)> {
+            (x0..r.right()).map(|x| (s[(x, r.y)].symbol().to_string(), s[(x, r.y)].style())).collect()
+        };
+        let fn_row = rows[1];
+        assert_ne!(
+            cells(&pending_screen, fn_row),
+            cells(&expected, fn_row),
+            "precondition: the old tree colours the edited header differently"
+        );
+        for r in rows {
+            assert_eq!(cells(&settled, r), cells(&expected, r), "pinned row {}", r.y);
+        }
     }
 
     #[test]
