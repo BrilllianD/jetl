@@ -105,15 +105,13 @@ const NOTIFICATIONS_MAX: usize = 200;
 /// The palette's cached file list of the current root.
 #[derive(Debug, Default)]
 pub struct FileIndex {
-    /// Workspace generation the files belong to.
-    pub generation: u64,
     /// Request order of the walk that produced `files`; older walks that
     /// finish later are dropped (`util::seq::Applied`).
-    pub seq: crate::util::seq::Applied,
+    seq: crate::util::seq::Applied,
     /// Walks requested so far.
-    pub requested: u64,
-    pub files: std::sync::Arc<Vec<String>>,
-    pub loading: bool,
+    requested: u64,
+    files: std::sync::Arc<Vec<String>>,
+    loading: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -149,7 +147,7 @@ pub struct App {
     pub(crate) config: Config,
     pub(crate) paths: Paths,
     pub(crate) theme: Theme,
-    pub layout: LayoutState,
+    pub(crate) layout: LayoutState,
     pub(crate) focus: Focus,
     keymap: Keymap,
     pub(crate) dispatcher: Dispatcher,
@@ -179,13 +177,13 @@ pub struct App {
     notification_shown: bool,
     /// Thread names whose worker panic already raised a toast this run.
     worker_panics_seen: std::collections::HashSet<String>,
-    pub toasts: crate::ui::toasts::Toasts,
+    pub(crate) toasts: crate::ui::toasts::Toasts,
     pub(crate) dialog: Option<Dialog>,
     /// Command palette overlay; captures input like a dialog.
     pub(crate) palette: Option<Palette>,
     /// Switcher popup (Ctrl+Tab); takes input like the palette, below the
     /// dialogs and menus.
-    pub switcher: Option<crate::ui::switcher::Switcher>,
+    pub(crate) switcher: Option<crate::ui::switcher::Switcher>,
     /// App-wide palette filter seq, see `FilterBus`.
     palette_seq: std::sync::Arc<std::sync::atomic::AtomicU64>,
     /// Seqs of compares (`compare_ticket`).
@@ -199,16 +197,16 @@ pub struct App {
     pub(crate) menu: Option<crate::ui::menu::ContextMenu>,
     /// Main menu bar overlay (F10); takes input like a dialog, below
     /// dialogs and above the context menu.
-    pub menu_bar: Option<crate::ui::menu_bar::MenuBar>,
+    pub(crate) menu_bar: Option<crate::ui::menu_bar::MenuBar>,
     /// The Settings window, over the menus and under dialogs.
-    pub settings: Option<crate::ui::settings::SettingsWindow>,
-    pub run_configs: Option<crate::ui::run_configs::RunConfigsWindow>,
+    pub(crate) settings: Option<crate::ui::settings::SettingsWindow>,
+    pub(crate) run_configs: Option<crate::ui::run_configs::RunConfigsWindow>,
     /// Tool strip button under the pointer, with its rect; it shows a
     /// tooltip.
     pub(crate) strip_hover: Option<(crate::ui::layout::StripButton, Rect)>,
     /// Toolbar button under the pointer, with its rect; it shows a tooltip.
     pub(crate) toolbar_hover: Option<(crate::ui::layout::ToolbarButton, Rect)>,
-    pub file_index: FileIndex,
+    file_index: FileIndex,
     /// Recent project roots for the palette, cached from the last load.
     recent_projects: Vec<PathBuf>,
     /// Last requested recent projects load or forget, the seq of the latest

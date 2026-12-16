@@ -173,6 +173,7 @@ impl SettingsWindow {
     }
 
     /// The last report shown, if any.
+    #[cfg(test)]
     pub fn dependencies(&self) -> Option<&Report> {
         self.deps.as_ref()
     }

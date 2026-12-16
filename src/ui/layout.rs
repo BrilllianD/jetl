@@ -437,6 +437,7 @@ impl LayoutState {
     }
 
     /// Put `tw` on the first pane of `side`; see [`LayoutState::move_to_dock`].
+    #[cfg(test)]
     pub fn move_to(&mut self, tw: ToolWindowId, side: Side) {
         self.move_to_dock(tw, Dock { side, split: false });
     }

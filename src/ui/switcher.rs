@@ -93,6 +93,7 @@ impl Switcher {
         }
     }
 
+    #[cfg(test)]
     pub fn column(&self) -> Column {
         self.column
     }

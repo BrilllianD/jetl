@@ -50,6 +50,7 @@ impl Applied {
     }
 
     /// Last accepted seq (0 before any).
+    #[cfg(test)]
     pub fn get(self) -> u64 {
         self.0
     }

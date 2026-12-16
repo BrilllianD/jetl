@@ -568,9 +568,8 @@ config edit until the daemon exits (idle, signal, or a new build).
   `pub(super)`. A field of `App` is private, which every file under `app/`
   sees. It is `pub(crate)` only when code outside `app/` reads or writes it:
   an `impl App` block in `workspace.rs`, `worktree/flow.rs` or `scratch.rs`,
-  or the `ui/` render functions. `bus_tx` is `pub` because `main.rs` reads
-  it. A few other fields stay `pub` for now: `App` is exported, and narrowing
-  them would leave the pub methods of their types unused in the lib build.
+  or the `ui/` render functions. Only `bus_tx` is `pub`, because `main.rs`
+  reads it.
 - A new service (the state and background work of one feature) lives in its
   feature module as one struct, not in `app/`. The struct owns its state, its
   generation copy and seqs and its bus sender, starts work through methods, and

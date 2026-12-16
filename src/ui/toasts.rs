@@ -48,10 +48,12 @@ pub fn ttl(level: Level) -> Duration {
 }
 
 impl Toasts {
+    #[cfg(test)]
     pub fn items(&self) -> &[Toast] {
         &self.items
     }
 
+    #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.items.is_empty()
     }

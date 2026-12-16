@@ -223,13 +223,6 @@ impl RunConfigsWindow {
         self.button = old.button;
     }
 
-    /// Select the entry named `name`, if there is one.
-    pub fn select_name(&mut self, name: &str) {
-        if let Some(i) = self.entries.iter().position(|e| e.task.name == name) {
-            self.list.select(i);
-        }
-    }
-
     pub fn base(&self) -> &str {
         &self.base
     }

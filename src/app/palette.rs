@@ -129,13 +129,8 @@ impl App {
             return;
         }
         let requested = self.file_index.requested;
-        self.file_index = FileIndex {
-            generation,
-            seq: applied,
-            requested,
-            files: std::sync::Arc::new(files),
-            loading: !crate::util::seq::is_newest(seq, requested),
-        };
+        self.file_index =
+            FileIndex { seq: applied, requested, files: std::sync::Arc::new(files), loading: !crate::util::seq::is_newest(seq, requested) };
         if let Some(p) = self.palette.as_mut().filter(|p| p.wants(Source::Files)) {
             p.set_files(self.file_index.files.clone(), false);
         }

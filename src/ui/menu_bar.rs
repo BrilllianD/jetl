@@ -385,6 +385,7 @@ impl MenuBar {
         Self { menus, open: 0, dropdown, icon, bar: Rect::default(), titles: Vec::new() }
     }
 
+    #[cfg(test)]
     pub fn open_title(&self) -> &str {
         &self.menus[self.open].title
     }
