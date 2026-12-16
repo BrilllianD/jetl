@@ -5,7 +5,7 @@
 //! text; nothing is reflowed. [`crate::ui::hover::markdown`] is the separate,
 //! popup-oriented cleaner and is not used here.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use ratatui::style::{Modifier, Style};
@@ -78,6 +78,7 @@ struct Out {
     links: Links,
     anchors: Vec<(String, usize)>,
     slugs: HashMap<String, usize>,
+    taken: HashSet<String>,
 }
 
 impl Out {
@@ -124,9 +125,13 @@ impl Out {
     fn slug(&mut self, heading: &str) -> String {
         let base = slug(heading);
         let n = self.slugs.entry(base.clone()).or_insert(0);
-        let slug = if *n == 0 { base } else { format!("{base}-{n}") };
-        *n += 1;
-        slug
+        loop {
+            let slug = if *n == 0 { base.clone() } else { format!("{base}-{n}") };
+            *n += 1;
+            if self.taken.insert(slug.clone()) {
+                return slug;
+            }
+        }
     }
 }
 
@@ -413,8 +418,10 @@ fn inline(s: &str, base: Style, theme: &Theme) -> (Segs, Links) {
 
 /// Appends inline output to a line under construction, links shifted by the chars already there.
 fn append(segs: &mut Segs, links: &mut Links, (s, l): (Segs, Links)) {
-    let shift = segs.iter().map(|(t, _)| t.chars().count()).sum::<usize>();
-    links.extend(l.into_iter().map(|(r, t)| (r.start + shift..r.end + shift, t)));
+    if !l.is_empty() {
+        let shift = segs.iter().map(|(t, _)| t.chars().count()).sum::<usize>();
+        links.extend(l.into_iter().map(|(r, t)| (r.start + shift..r.end + shift, t)));
+    }
     segs.extend(s);
 }
 
@@ -793,6 +800,26 @@ mod tests {
         assert!(render("[](u)", &theme()).marks.links.is_empty());
         let s = render("# Hello, World! _x_ \u{41f}\u{440}\u{438}\u{432}\u{435}\u{442}", &theme());
         assert_eq!(s.marks.anchors[0].0, "hello-world-x-\u{43f}\u{440}\u{438}\u{432}\u{435}\u{442}");
+    }
+
+    #[test]
+    fn duplicate_slugs_stay_distinct() {
+        let r = render("# A\n# A\n# A-1\n# A", &theme());
+        let names: Vec<&str> = r.marks.anchors.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, ["a", "a-1", "a-1-1", "a-2"]);
+        for (i, n) in names.iter().enumerate() {
+            assert_eq!(r.marks.anchor_line(n), Some(r.marks.anchors[i].1), "{n}");
+        }
+        assert_eq!(r.marks.anchors.iter().map(|(_, l)| *l).collect::<Vec<_>>(), [0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn table_link_shift_counts_left_padding() {
+        let r = render("| h | k |\n|---|--:|\n| long | [z](#a) |\n| x | yyyyyy |", &theme());
+        let row = r.text.lines().nth(2).unwrap();
+        assert_eq!(row, "long │      z");
+        let base: usize = r.text.lines().take(2).map(|l| l.chars().count() + 1).sum();
+        assert_eq!(r.marks.links, [(base + 12..base + 13, "#a".to_string())]);
     }
 
     #[test]
