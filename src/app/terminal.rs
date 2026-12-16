@@ -31,9 +31,15 @@ impl App {
         }
         let mut argv = self.config.terminal.argv();
         let mut clear_env = false;
-        // Tests never run the user's shell or its startup files.
+        // Tests never run the user's shell or its startup files. `JETL_TEST_SHELL`
+        // (argv split on whitespace) swaps `/bin/sh`, e.g. for a shell without line editing.
         if cfg!(test) {
-            argv = vec!["/bin/sh".into()];
+            argv = std::env::var("JETL_TEST_SHELL")
+                .map(|v| v.split_ascii_whitespace().map(String::from).collect::<Vec<_>>())
+                .unwrap_or_default();
+            if argv.is_empty() {
+                argv = vec!["/bin/sh".into()];
+            }
             clear_env = true;
             env.push(("PATH".into(), "/usr/bin:/bin".into()));
             env.push(("PS1".into(), "$ ".into()));
@@ -193,6 +199,19 @@ mod tests {
         }
     }
 
+    /// Wait for the prompt (`PS1="$ "`) on the last screen row, so keys typed next are echoed
+    /// after it whatever the shell's line editing. Only after the previous command's output was
+    /// awaited: before that, the old prompt row still matches.
+    async fn prompt(app: &mut App) {
+        until(app, "the prompt", |a| a.terminal.active().contents().lines().last().is_some_and(|l| l.trim_end() == "$")).await;
+    }
+
+    /// `prompt`, then `type_text(app, line)`.
+    async fn run(app: &mut App, line: &str) {
+        prompt(app).await;
+        type_text(app, line);
+    }
+
     fn open(app: &mut App) {
         app.perform(Action::App(AppAction::ToggleToolWindow(ToolWindowId::Terminal)));
         assert!(app.focus.is(PanelId::Terminal));
@@ -205,11 +224,11 @@ mod tests {
     async fn shell_runs_in_the_root_shows_its_exit_and_restarts() {
         let (mut app, dir) = test_app("term-shell");
         open(&mut app);
-        type_text(&mut app, "printf 'hel''lo\\n'; pwd\n");
+        run(&mut app, "printf 'hel''lo\\n'; pwd\n").await;
         let root = app.workspace.root.display().to_string();
         until(&mut app, "hello", |a| a.terminal.active().contents().lines().any(|l| l == "hello")).await;
         until(&mut app, "the root", |a| a.terminal.active().contents().lines().any(|l| l == root)).await;
-        type_text(&mut app, "exit 3\n");
+        run(&mut app, "exit 3\n").await;
         until(&mut app, "the exit", |a| !a.terminal.active().running()).await;
         assert_eq!(app.terminal.active().status, Status::Ended("exited 3".into()));
         assert!(app.terminal.active().contents().contains("[process exited 3]"));
@@ -302,7 +321,7 @@ mod tests {
         assert!(!spec.env.iter().any(|(k, _)| k == "COLORTERM"));
         assert_eq!(spec.env_remove, ["COLORTERM"]);
         open(&mut app);
-        type_text(&mut app, "echo \"[${COLORTERM-unset}]\"\n");
+        run(&mut app, "echo \"[${COLORTERM-unset}]\"\n").await;
         until(&mut app, "COLORTERM unset", |a| a.terminal.active().contents().lines().any(|l| l == "[unset]")).await;
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -346,11 +365,11 @@ mod tests {
     async fn resize_reaches_the_shell() {
         let (mut app, dir) = test_app("term-resize");
         open(&mut app);
-        type_text(&mut app, "stty size\n");
+        run(&mut app, "stty size\n").await;
         until(&mut app, "10 60", |a| a.terminal.active().contents().lines().any(|l| l == "10 60")).await;
         app.terminal.active_mut().resize(7, 42);
         assert_eq!(app.terminal.active().size(), (7, 42));
-        type_text(&mut app, "clear; stty size\n");
+        run(&mut app, "clear; stty size\n").await;
         until(&mut app, "7 42", |a| a.terminal.active().contents().lines().any(|l| l == "7 42")).await;
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -359,7 +378,10 @@ mod tests {
     async fn paste_goes_to_the_shell() {
         let (mut app, dir) = test_app("term-paste");
         open(&mut app);
-        app.handle_paste("echo pas''ted\n".into());
+        prompt(&mut app).await;
+        // Readline turns bracketed paste on at its prompt, so the pasted newline would not run the line.
+        app.handle_paste("echo pas''ted".into());
+        press(&mut app, KeyCode::Enter);
         until(&mut app, "pasted", |a| a.terminal.active().contents().lines().any(|l| l == "pasted")).await;
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -370,7 +392,7 @@ mod tests {
         open(&mut app);
         let pid_file = dir.join("job");
         // A background job, in its own process group under job control.
-        type_text(&mut app, &format!("sleep 30 & echo $! > '{}'; echo started\n", pid_file.display()));
+        run(&mut app, &format!("sleep 30 & echo $! > '{}'; echo started\n", pid_file.display())).await;
         until(&mut app, "the job", |a| a.terminal.active().contents().lines().any(|l| l == "started")).await;
         let job: u32 = std::fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
         let shell = app.terminal.active().pid().unwrap();
@@ -389,7 +411,7 @@ mod tests {
         // A new shell starts in the new root; dropping the app kills it.
         app.start_terminal(5, 40);
         let shell = app.terminal.active().pid().unwrap();
-        type_text(&mut app, "pwd\n");
+        run(&mut app, "pwd\n").await;
         let root = app.workspace.root.display().to_string();
         until(&mut app, "the new root", |a| a.terminal.active().contents().lines().any(|l| l == root)).await;
         drop(app);
@@ -411,7 +433,7 @@ mod tests {
     async fn tabs_keep_separate_shells_and_output() {
         let (mut app, dir) = test_app("term-tabs");
         open(&mut app);
-        type_text(&mut app, "X=one; echo set\n");
+        run(&mut app, "X=one; echo set\n").await;
         until(&mut app, "set", |a| a.terminal.active().contents().lines().any(|l| l == "set")).await;
         app.perform(Action::App(AppAction::NewTerminalTab));
         assert_eq!((app.terminal.len(), app.terminal.active), (2, 1));
@@ -419,14 +441,14 @@ mod tests {
         assert_eq!(app.terminal.active().status, Status::Idle);
         app.start_terminal(10, 60);
         assert_ne!(pid_of(&app, 0), pid_of(&app, 1));
-        type_text(&mut app, "echo \"[${X-unset}]\"\n");
+        run(&mut app, "echo \"[${X-unset}]\"\n").await;
         until(&mut app, "[unset]", |a| a.terminal.active().contents().lines().any(|l| l == "[unset]")).await;
         app.handle_key(alt(KeyCode::Left));
         assert_eq!(app.terminal.active, 0);
-        type_text(&mut app, "echo \"[$X]\"\n");
+        run(&mut app, "echo \"[$X]\"\n").await;
         until(&mut app, "[one]", |a| a.terminal.active().contents().lines().any(|l| l == "[one]")).await;
         // Output of an inactive tab is parsed and kept.
-        type_text(&mut app, "sleep 0.3; echo late\n");
+        run(&mut app, "sleep 0.3; echo late\n").await;
         app.handle_key(alt(KeyCode::Right));
         assert_eq!(app.terminal.active, 1);
         until(&mut app, "late in tab 1", |a| a.terminal.tabs[0].panel.contents().lines().any(|l| l == "late")).await;
