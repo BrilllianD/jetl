@@ -46,7 +46,8 @@ mod split;
 mod stash;
 
 use log::{CommitAction, LogFilterPart};
-use split::{GitSplit, GitSplits};
+use split::GitSplit;
+pub use split::GitSplits;
 use stash::StashAction;
 
 /// Stored in sessions (`SessionLayout::git_tab`); add variants, never
@@ -739,12 +740,10 @@ impl GitPanel {
         }
     }
 
-    #[expect(dead_code, reason = "read and restored by the session, run 42 Slice 3")]
     pub fn splits(&self) -> GitSplits {
         self.splits
     }
 
-    #[expect(dead_code, reason = "read and restored by the session, run 42 Slice 3")]
     pub fn set_splits(&mut self, s: GitSplits) {
         self.splits = s;
     }

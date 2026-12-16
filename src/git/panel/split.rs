@@ -51,7 +51,6 @@ impl GitSplits {
         }
     }
 
-    #[cfg_attr(not(test), expect(dead_code, reason = "session skip_serializing_if, run 42 Slice 3"))]
     pub fn is_default(&self) -> bool {
         *self == Self::default()
     }

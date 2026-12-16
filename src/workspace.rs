@@ -328,6 +328,7 @@ impl App {
             bottom: p.bottom,
             bottom_h: p.bottom_h,
             git_tab: self.git_panel.tab,
+            git_splits: self.git_panel.splits(),
             show_hidden,
             show_ignored,
             right: p.right,
@@ -736,6 +737,7 @@ impl App {
             self.apply_placement(&l.placement(), &[(ToolWindowId::Tasks, dock, tasks.shown)]);
             self.tasks.restore(&tasks);
             self.set_git_tab(l.git_tab);
+            self.git_panel.set_splits(l.git_splits);
             tree_changed = self.project.set_visibility(l.show_hidden, l.show_ignored);
         }
         self.run.selected = session.run_config.clone();
@@ -778,7 +780,7 @@ mod tests {
     use super::*;
     use crate::editor::Bookmark;
     use crate::editor::split::Axis;
-    use crate::git::panel::GitTab;
+    use crate::git::panel::{GitSplits, GitTab};
     use crate::session::tests::{file_names, set_of};
     use crate::session::*;
     use std::collections::BTreeMap;
@@ -2022,6 +2024,7 @@ mod tests {
             bottom: Some(ToolWindowId::Git),
             bottom_h: 9,
             git_tab: GitTab::Console,
+            git_splits: GitSplits::default(),
             show_hidden: false,
             show_ignored: false,
             right: None,
@@ -2109,6 +2112,7 @@ mod tests {
             bottom: None,
             bottom_h: 10,
             git_tab: GitTab::Commit,
+            git_splits: GitSplits::default(),
             show_hidden: true,
             show_ignored: false,
             right: None,

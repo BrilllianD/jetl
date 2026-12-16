@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use crate::editor::buffer::BreakpointSpec;
 use crate::editor::split::Axis;
 use crate::event::Level;
-use crate::git::panel::GitTab;
+use crate::git::panel::{GitSplits, GitTab};
 use crate::ui::focus::{Side, ToolWindowId};
 use crate::util::hash::fnv1a64;
 
@@ -406,6 +406,9 @@ pub struct SessionLayout {
     pub bottom: Option<ToolWindowId>,
     pub bottom_h: u16,
     pub git_tab: GitTab,
+    /// Git tool window split widths (none before 0.20).
+    #[serde(default, skip_serializing_if = "GitSplits::is_default")]
+    pub git_splits: GitSplits,
     pub show_hidden: bool,
     pub show_ignored: bool,
     /// Right-side window (none before side choice).
@@ -826,6 +829,7 @@ pub(crate) mod tests {
                 bottom: Some(ToolWindowId::Git),
                 bottom_h: 12,
                 git_tab: GitTab::Log,
+                git_splits: GitSplits::default(),
                 show_hidden: false,
                 show_ignored: true,
                 right: None,
@@ -1214,6 +1218,7 @@ pub(crate) mod tests {
             bottom: Some(Run),
             bottom_h: 9,
             git_tab: GitTab::Console,
+            git_splits: GitSplits::default(),
             show_hidden: true,
             show_ignored: true,
             right: Some(Git),
