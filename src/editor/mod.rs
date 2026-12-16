@@ -2794,16 +2794,20 @@ mod tests {
         assert!(!ed.take_parse_pending(), "the first parse runs to the end");
         ed.buffers[0].syntax.as_mut().unwrap().set_frame_budget(std::time::Duration::ZERO);
         let version = ed.buffers[0].version();
-        let before_folds = ed.buffers[0].fold_candidates(0..40);
         ed.buffers[0].convert_line_endings(LineEnding::CrLf);
         draw(&mut ed);
         assert!(ed.take_parse_pending(), "the render left the parse pending and flagged the loop");
         assert!(pending(&ed), "the render made only a bounded step");
+        let before_folds = ed.buffers[0].fold_candidates(0..40);
         ed.buffers[0].apply(vec![Change::replace(0, "", "fn g() {\n}\n{")], Selection::point(0), TxKind::Other);
         draw(&mut ed);
         assert!(pending(&ed), "precondition: the edit cut the parse");
         assert!(ed.take_parse_pending());
         assert_ne!(ed.buffers[0].version(), version);
+        draw(&mut ed);
+        assert!(pending(&ed), "precondition: the first resumed draw is one more bounded step");
+        // The zero budget made the preconditions; settling runs at the real frame budget.
+        ed.buffers[0].syntax.as_mut().unwrap().set_frame_budget(super::syntax::FRAME_PARSE_BUDGET);
         let mut draws = 0;
         loop {
             draw(&mut ed);

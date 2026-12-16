@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- After an edit that changes thousands of places in a large file (Replace All, Convert Line Endings), the screen updates within the frame budget and syntax colours catch up over the next few frames instead of stalling one frame (yman 656).
+- After an edit that changes thousands of places in a large file (Replace All, Convert Line Endings), the syntax parse is spread over the next few frames, each within the parse budget, instead of one long stall; syntax colours catch up as it finishes (yman 656).
 - While the Switcher is open, the tool strip and the toolbar show no hover tooltip and a pending run configuration menu does not open, as with every other overlay (yman 661).
 
 ### Fixed

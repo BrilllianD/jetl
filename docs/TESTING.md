@@ -109,6 +109,8 @@ and the merge on the loop, not the walk that runs off it.
 | Replace All (`Editor::replace_all`) | 10k-line .rs file, 40 000 semantic tokens, "arg" to "argument", 10 000 matches | apply 1121.84 / undo 1140.61 | apply 17.56 / undo 15.67 | `cargo test --release --lib replace_all_10k_timing -- --ignored --nocapture` |
 | First frame after it, budgeted parse (yman 656), longest of 8 frames (the whole editor frame in a 120x50 `TestBackend`, breadcrumbs and sticky scroll on) | same, "arg" to "argument" again | 40.76 (reparse 26.09 + apply 14.67) | 32.36 | `cargo test --release --lib replace_all_10k_timing -- --ignored --nocapture` |
 
+The two "First frame after it, budgeted parse" rows measure different things per column: Before is the one-shot reparse plus apply, After is the longest of 8 frames with the apply excluded (the syntax share for Convert Line Endings, the whole editor frame with every render reader for Replace All). Read them as two figures, not a like-for-like ratio.
+
 ## Snapshot tests
 
 `src/app/snapshot_tests.rs` draws whole frames, or the editor area alone,
