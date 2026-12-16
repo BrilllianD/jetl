@@ -289,6 +289,7 @@ fn temp_dir_is_removed_when_its_test_panics() {
         assert!(file.exists());
         panic!("test body panics");
     });
-    assert!(result.is_err());
+    let payload = result.expect_err("the test body panics");
+    assert_eq!(payload.downcast_ref::<&str>().copied(), Some("test body panics"), "a different panic ended the body");
     assert!(!path.exists(), "TempDir leaked {} after a panic", path.display());
 }
