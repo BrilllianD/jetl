@@ -956,6 +956,54 @@ mod tests {
         p.rows.iter().map(|r| format!("{}{}", "  ".repeat(r.depth), r.name)).collect()
     }
 
+    #[test]
+    fn reroot_drops_older_walks() {
+        let a = tmp_tree("reroot-a");
+        let b = std::env::temp_dir().join(format!("jetl-test-tree-reroot-b-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&b);
+        std::fs::create_dir_all(&b).unwrap();
+        for f in ["n.txt", "m.txt"] {
+            std::fs::write(b.join(f), "").unwrap();
+        }
+        let b = std::fs::canonicalize(&b).unwrap();
+        let mut p = ProjectPanel::new(a.clone(), false, false);
+        assert_eq!(p.row_names(), ["a", "b", "c", "z.txt"]);
+
+        // Part 1: the old root's rows vanish at once.
+        p.reroot(b.clone());
+        assert!(p.row_names().is_empty());
+        assert_eq!(p.root(), b);
+
+        // Part 2: two quick reroots, the older walk lands last.
+        p.reroot(a.clone());
+        let r1 = p.begin_refresh().unwrap();
+        let l1 = r1.run();
+        p.reroot(b.clone());
+        let r2 = p.begin_refresh().unwrap();
+        let l2 = r2.run();
+        p.finish_refresh(r2.seq, l2);
+        p.finish_refresh(r1.seq, l1);
+        assert_eq!(p.row_names(), ["m.txt", "n.txt"]);
+
+        // Part 3: a late walk of the same path, rerooted again, never overwrites the newer listing.
+        p.reroot(a.clone());
+        let r1 = p.begin_refresh().unwrap();
+        let (l1, l1_again) = (r1.run(), r1.run());
+        p.reroot(b.clone());
+        std::fs::write(a.join("new.txt"), "").unwrap();
+        p.reroot(a.clone());
+        p.finish_refresh(r1.seq, l1);
+        assert!(p.row_names().is_empty(), "stale walk merged: {:?}", p.row_names());
+        let r3 = p.begin_refresh().unwrap();
+        let l3 = r3.run();
+        p.finish_refresh(r3.seq, l3);
+        p.finish_refresh(r1.seq, l1_again);
+        assert!(p.row_names().contains(&"new.txt".to_string()), "{:?}", p.row_names());
+
+        let _ = std::fs::remove_dir_all(&a);
+        let _ = std::fs::remove_dir_all(&b);
+    }
+
     /// A fresh temp dir with 20000 empty files and 200 directories.
     fn tmp_20k(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("jetl-test-tree-{name}-{}", std::process::id()));
