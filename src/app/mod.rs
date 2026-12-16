@@ -4441,7 +4441,11 @@ pub(crate) mod tests {
         assert_ne!(menu.rect(), old);
 
         let r = menu.rect();
+        // The sentinel is reset by a press that reaches the normal path.
+        app.drag = Some(super::Drag::GroupSplitter(0));
         press(&mut app, MouseEventKind::Down(MouseButton::Right), r.x + 1, r.y + 1);
+        assert!(app.drag.is_some(), "press inside the menu did not fall through");
+        app.drag = None;
         let menu = app.menu.as_ref().expect("press inside keeps the menu");
         assert_eq!(menu.rect(), r);
         assert_eq!(selected(&app).as_deref(), Some("a.txt"));
@@ -4454,6 +4458,7 @@ pub(crate) mod tests {
         term.draw(|f| crate::ui::render(&mut app, f)).unwrap();
         assert!(app.menu.is_some());
         assert_eq!(selected(&app).as_deref(), Some("b.txt"));
+        assert!(!app.menu.as_ref().unwrap().contains(xa, ya));
         press(&mut app, MouseEventKind::Down(MouseButton::Left), xa, ya);
         press(&mut app, MouseEventKind::Up(MouseButton::Left), xa, ya);
         assert!(app.menu.is_none());
