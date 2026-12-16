@@ -1187,6 +1187,12 @@ pub(crate) mod tests {
         // As 0.8.0 writes it.
         let old = r#"{"left":"Project","left_w":30,"bottom":"Git","bottom_h":12,"git_tab":"Log","show_hidden":false,"show_ignored":true,"right_w":30,"sides":[["Find","Right"]],"tasks":{"shown":false,"show_closed":false}}"#;
         let l: SessionLayout = serde_json::from_str(old).unwrap();
+        assert_eq!(l.git_splits, GitSplits::default());
+        assert!(!serde_json::to_string(&l).unwrap().contains("git_splits"));
+        let with = SessionLayout { git_splits: GitSplits { log: Some(42), shelf: Some(15), ..Default::default() }, ..l.clone() };
+        let with_json = serde_json::to_string(&with).unwrap();
+        assert!(with_json.contains(r#""git_splits":{"log":42,"shelf":15}"#), "{with_json}");
+        assert_eq!(serde_json::from_str::<SessionLayout>(&with_json).unwrap(), with);
         assert!(l.order.is_empty() && l.unpinned.is_empty() && l.undocked.is_empty());
         let mut state = crate::ui::layout::LayoutState::new(30, 10);
         state.set_order(&l.order);
@@ -1218,7 +1224,7 @@ pub(crate) mod tests {
             bottom: Some(Run),
             bottom_h: 9,
             git_tab: GitTab::Console,
-            git_splits: GitSplits::default(),
+            git_splits: GitSplits { branches: Some(25), log: Some(40), ..Default::default() },
             show_hidden: true,
             show_ignored: true,
             right: Some(Git),
@@ -1241,7 +1247,7 @@ pub(crate) mod tests {
         assert_eq!(serde_json::from_value::<crate::layouts::LayoutPlacement>(value.clone()).unwrap(), p);
         let mut session = serde_json::to_value(&l).unwrap();
         let obj = session.as_object_mut().unwrap();
-        for k in ["git_tab", "show_hidden", "show_ignored", "tasks"] {
+        for k in ["git_tab", "git_splits", "show_hidden", "show_ignored", "tasks"] {
             assert!(obj.remove(k).is_some(), "{k}");
         }
         assert_eq!(value, session, "a placement field was added to one struct only");

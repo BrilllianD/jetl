@@ -2198,6 +2198,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn session_round_trips_git_splits() {
+        let (mut app, dir) = crate::app::tests::test_app("session-git-splits");
+        let s = GitSplits { branches: Some(24), log: Some(50), commit: Some(33), stash: Some(20), shelf: Some(18) };
+        app.git_panel.set_splits(s);
+        let json = serde_json::to_string(&app.session()).unwrap();
+        assert!(json.contains("\"git_splits\""), "{json}");
+        let session: Session = serde_json::from_str(&json).unwrap();
+        let (mut fresh, fresh_dir) = crate::app::tests::test_app("session-git-splits-fresh");
+        let generation = fresh.workspace.generation;
+        fresh.session_loaded(generation, Session { root: fresh.workspace.root.clone(), ..session.clone() }, vec![]);
+        assert_eq!(fresh.git_panel.splits(), s);
+        // A session without stored splits resets the widths instead of keeping the old ones.
+        let mut bare = session;
+        bare.layout.as_mut().unwrap().git_splits = GitSplits::default();
+        let generation = fresh.workspace.generation;
+        fresh.session_loaded(generation, Session { root: fresh.workspace.root.clone(), ..bare }, vec![]);
+        assert_eq!(fresh.git_panel.splits(), GitSplits::default());
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&fresh_dir);
+    }
+
+    #[tokio::test]
     async fn session_round_trips_the_local_history_window_and_drops_the_history_tab() {
         let (mut app, dir) = crate::app::tests::test_app("session-local-history");
         app.toggle_tool_window(ToolWindowId::LocalHistory);
