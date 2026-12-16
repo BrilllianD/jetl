@@ -162,6 +162,7 @@ impl App {
         self.worktrees.reset();
         self.git.load_worktrees();
         self.project.reroot(root.clone());
+        self.refresh_tree();
         // The palette lists the old root; close it and re-index.
         self.close_palette();
         self.refresh_file_index();
@@ -2015,6 +2016,7 @@ mod tests {
         }
         std::fs::write(root.join("a/deep/x.txt"), "").unwrap();
         app.project.reroot(root.clone());
+        app.project.refresh();
         assert!(app.project.row_names().contains(&".hidden".to_string()), "the default config shows hidden files");
         app.focus.set(PanelId::Project);
         app.editor.open_text(root.join("a/deep/x.txt"), "", false, &app.theme);

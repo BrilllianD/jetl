@@ -146,22 +146,30 @@ impl ProjectPanel {
             file_icons: FileIcons::None,
         };
         p.reroot(root);
+        p.load_now();
         p
     }
 
+    /// Start over at `root`: nothing is read here, the tree is empty until a
+    /// refresh lands. The caller asks for one (`App::refresh_tree`); a walk
+    /// requested before this call is dropped by the seq guard.
     pub fn reroot(&mut self, root: PathBuf) {
         self.root = root;
         self.refresh.reset();
         self.pending_select = None;
         self.pending_expand = None;
-        let (nodes, err) = read_children(&self.root, self.show_hidden, self.show_ignored);
-        self.nodes = nodes;
+        self.nodes.clear();
         self.unreadable.clear();
-        if let Some(e) = err {
-            self.unreadable.insert(self.root.clone(), e);
-        }
         self.list = ListState::default();
+        self.applied_seq = self.refresh_seq + 1;
         self.reflatten();
+    }
+
+    /// Read the root on this thread: the startup load, before the first frame.
+    fn load_now(&mut self) {
+        let req = self.begin_refresh().expect("fresh refresh state requests a walk");
+        let listing = req.run();
+        self.finish_refresh(req.seq, listing);
     }
 
     pub fn root(&self) -> &Path {
@@ -972,22 +980,44 @@ mod tests {
         v[v.len() / 2]
     }
 
-    /// Prints the main-thread cost of building the tree over a 20200-entry
-    /// directory. Run in release:
+    /// Prints the cost of building the tree over a 20200-entry directory:
+    /// `sync` (the old reroot, walk and rows on the loop), `walk` alone, and
+    /// the `main thread` cost of a reroot now (the call, the request and the
+    /// merge; the walk runs off the loop). Run in release:
     /// `cargo test --release --lib tree_reroot_20k_timing -- --ignored --nocapture`.
     #[test]
     #[ignore]
     fn tree_reroot_20k_timing() {
         use std::time::Instant;
         let root = tmp_20k("reroot");
-        let mut runs = Vec::new();
+        let ms = |t: Instant| t.elapsed().as_secs_f64() * 1000.0;
+        let (mut sync, mut walk) = (Vec::new(), Vec::new());
         for _ in 0..5 {
             let t = Instant::now();
+            let (nodes, _) = read_children(&root, false, false);
+            walk.push(ms(t));
+            assert_eq!(nodes.len(), 20_200);
+            let t = Instant::now();
             let p = ProjectPanel::new(root.clone(), false, false);
-            runs.push(t.elapsed().as_secs_f64() * 1000.0);
+            sync.push(ms(t));
             assert_eq!(p.row_names().len(), 20_200);
         }
-        eprintln!("reroot 20k: median {:.2} ms", median_ms(runs));
+        eprintln!("reroot 20k: sync median {:.2} ms, walk median {:.2} ms", median_ms(sync), median_ms(walk));
+        let mut p = ProjectPanel::new(root.clone(), false, false);
+        let mut main_thread = Vec::new();
+        for _ in 0..5 {
+            let t = Instant::now();
+            p.reroot(root.clone());
+            let req = p.begin_refresh().unwrap();
+            let mut main = ms(t);
+            let listing = req.run();
+            let t = Instant::now();
+            assert!(p.finish_refresh(req.seq, listing).is_none());
+            main += ms(t);
+            main_thread.push(main);
+            assert_eq!(p.row_names().len(), 20_200);
+        }
+        eprintln!("reroot 20k: main thread median {:.2} ms", median_ms(main_thread));
         let _ = std::fs::remove_dir_all(&root);
     }
 
