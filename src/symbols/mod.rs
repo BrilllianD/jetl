@@ -304,15 +304,20 @@ impl ScopeCache {
             } else {
                 self.symbols = if syn.def.tags_query().is_some() {
                     syn.reparse(rope);
-                    #[cfg(test)]
-                    let t0 = std::time::Instant::now();
-                    let found = syn.tree().map(|t| extract(syn.def, t, rope)).unwrap_or_default();
-                    #[cfg(test)]
-                    {
-                        self.extracts += 1;
-                        self.extract_time += t0.elapsed();
+                    match syn.tree() {
+                        Some(t) => {
+                            #[cfg(test)]
+                            let t0 = std::time::Instant::now();
+                            let found = extract(syn.def, t, rope);
+                            #[cfg(test)]
+                            {
+                                self.extracts += 1;
+                                self.extract_time += t0.elapsed();
+                            }
+                            found
+                        }
+                        None => Vec::new(),
                     }
-                    found
                 } else {
                     Vec::new()
                 };

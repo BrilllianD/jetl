@@ -2885,6 +2885,7 @@ mod tests {
         let pending_screen = draw(&mut ed);
         assert!(ed.buffers[0].syntax.as_ref().unwrap().parse_pending(), "precondition: the edit cut the parse");
         assert_eq!(ed.focused_group().sticky.rows.len(), 2);
+        let pending_fn_row = ed.focused_group().sticky.rows[1].0;
         let mut n = 0;
         while ed.take_parse_pending() {
             n += 1;
@@ -2904,9 +2905,12 @@ mod tests {
             (x0..r.right()).map(|x| (s[(x, r.y)].symbol().to_string(), s[(x, r.y)].style())).collect()
         };
         let fn_row = rows[1];
+        let (pending_cells, expected_cells) = (cells(&pending_screen, pending_fn_row), cells(&expected, fn_row));
+        let text_of = |c: &[(String, ratatui::style::Style)]| c.iter().map(|(s, _)| s.clone()).collect::<String>();
+        assert_eq!(text_of(&pending_cells), text_of(&expected_cells), "precondition: the pending header shows the new text");
         assert_ne!(
-            cells(&pending_screen, fn_row),
-            cells(&expected, fn_row),
+            pending_cells.iter().map(|c| c.1).collect::<Vec<_>>(),
+            expected_cells.iter().map(|c| c.1).collect::<Vec<_>>(),
             "precondition: the old tree colours the edited header differently"
         );
         for r in rows {
@@ -2969,18 +2973,20 @@ mod tests {
         draw(&mut ed);
         assert!(ed.buffers[0].syntax.as_ref().unwrap().parse_pending(), "precondition: the edit cut the parse");
         let mut pending_draws = 0;
+        let mut settled = None;
         while ed.take_parse_pending() {
             pending_draws += 1;
             assert!(pending_draws < 100_000, "the parse never settled");
             let got = symbols(&mut ed);
             assert_eq!(ed.buffers[0].scopes.extracts, n0, "no tree walk while pending");
             assert_eq!(got, before, "while pending the last settled symbols stay");
-            draw(&mut ed);
+            settled = Some(draw(&mut ed));
         }
         assert!(pending_draws >= 1);
-        place(&mut ed);
-        let settled = draw(&mut ed);
-        assert_eq!(ed.buffers[0].scopes.extracts, n0 + 1, "one walk per edit");
+        // The last draw of the loop is the one that cleared the pending flag: it must already show the new scopes.
+        let settled = settled.unwrap();
+        assert!(!ed.buffers[0].syntax.as_ref().unwrap().parse_pending());
+        assert_eq!(ed.buffers[0].scopes.extracts, n0 + 1, "one walk per edit, in the draw that settled the parse");
         let after = symbols(&mut ed);
         assert_ne!(after, before, "precondition: the names changed");
         let mut fresh = setup(&ed.buffers[0].text());
@@ -2997,8 +3003,9 @@ mod tests {
         for r in rows.iter().copied().chain(std::iter::once(crumbs)) {
             assert_eq!(cells(&settled, r), cells(&expected, r), "row {}", r.y);
         }
-        let pinned: String = cells(&settled, rows[1]).into_iter().map(|(s, _)| s).collect();
-        assert!(pinned.contains("renamed_f500"), "{pinned}");
+        let text_of = |r: Rect| cells(&settled, r).into_iter().map(|(s, _)| s).collect::<String>();
+        assert!(text_of(rows[1]).contains("renamed_f500"), "{}", text_of(rows[1]));
+        assert!(text_of(crumbs).contains("renamed_f500"), "{}", text_of(crumbs));
     }
 
     #[test]
@@ -3688,8 +3695,9 @@ mod tests {
             firsts.push(frames[0]);
             longests.push(frames.iter().cloned().fold((0.0, 0.0), |m, x| if x.0 > m.0 { x } else { m }));
             lasts.push(*frames.last().unwrap());
-            let middle = frames.len().saturating_sub(1).max(1);
-            pendings.push(frames[1.min(frames.len() - 1)..middle].iter().map(|f| f.0).fold(0.0, f64::max));
+            if frames.len() > 2 {
+                pendings.push(frames[1..frames.len() - 1].iter().cloned().fold((0.0, 0.0), |m, x| if x.0 > m.0 { x } else { m }));
+            }
             counts.push(frames.len() as f64);
         }
         let median = |v: &mut Vec<f64>| {
@@ -3699,10 +3707,24 @@ mod tests {
         let pair = |v: &Vec<(f64, f64)>| (median(&mut v.iter().map(|p| p.0).collect()), median(&mut v.iter().map(|p| p.1).collect()));
         let (a, r, u) = (median(&mut applies), median(&mut reparses), median(&mut undos));
         let (f, l, c) = (pair(&firsts), pair(&longests), pair(&lasts));
-        let (p, n) = (median(&mut pendings), median(&mut counts));
+        let n = median(&mut counts);
+        let p = if pendings.is_empty() {
+            "none".to_string()
+        } else {
+            let (t, w) = pair(&pendings);
+            format!("{t:.2} ({w:.2}, rest {:.2})", t - w)
+        };
         eprintln!(
-            "replace all, 10k matches, 40000 tokens: apply {a:.2} ms, reparse {r:.2} ms, undo {u:.2} ms (median of 5); frame total (scope walk): first {:.2} ({:.2}), longest {:.2} ({:.2}), completion {:.2} ({:.2}), largest pending {p:.2}, frames {n}",
-            f.0, f.1, l.0, l.1, c.0, c.1
+            "replace all, 10k matches, 40000 tokens: apply {a:.2} ms, reparse {r:.2} ms, undo {u:.2} ms (median of 5); frame total (scope walk, rest): first {:.2} ({:.2}, {:.2}), longest {:.2} ({:.2}, {:.2}), completion {:.2} ({:.2}, {:.2}), largest pending {p}, frames {n}",
+            f.0,
+            f.1,
+            f.0 - f.1,
+            l.0,
+            l.1,
+            l.0 - l.1,
+            c.0,
+            c.1,
+            c.0 - c.1
         );
     }
 
