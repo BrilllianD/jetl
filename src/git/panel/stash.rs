@@ -6,6 +6,7 @@ use ratatui::buffer::Buffer as Screen;
 use ratatui::layout::{Position, Rect};
 use ratatui::style::Style;
 
+use super::split::{GitSplit, pane_cols};
 use super::{Area, Btn, GitPanel, put, render_diff, render_diff_header};
 use crate::config::theme::Theme;
 use crate::ctx::Ctx;
@@ -189,11 +190,12 @@ impl GitPanel {
             x += 1;
         }
         let rest = Rect::new(body.x, body.y + 1, body.width, body.height.saturating_sub(1));
-        let left_w = if rest.width >= 70 { rest.width * 3 / 5 } else { rest.width };
+        let left_w = if rest.width >= 70 { pane_cols(self.splits.stash, rest.width, rest.width * 3 / 5) } else { rest.width };
         self.stash_rect = Rect::new(rest.x, rest.y, left_w, rest.height);
         self.render_stash_list(buf, self.stash_rect, focused && self.area == Area::Stashes, theme);
         if rest.width > left_w + 1 {
             let sep_x = rest.x + left_w;
+            self.seps.push((GitSplit::Stash, Rect::new(sep_x, rest.y, 1, rest.height), rest.x));
             for y in rest.y..rest.bottom() {
                 buf[(sep_x, y)].set_symbol("│").set_style(theme.splitter);
             }
@@ -288,6 +290,7 @@ mod tests {
     use crate::git::GitRequest;
     use crate::git::model::{CommitDetails, CommitFile, StashEntry};
     use crate::git::panel::{Area, GitPanel, GitTab};
+    use ratatui::layout::Rect;
 
     fn with_cx<T>(f: impl FnOnce(&mut Ctx) -> T) -> Vec<Effect> {
         TestCtx::at(Path::new("/tmp/root")).run(f)
@@ -312,6 +315,31 @@ mod tests {
         assert!(p.stash_diff.key.is_some());
         assert_eq!(p.area, Area::StashDiff);
         p
+    }
+
+    #[test]
+    fn tab_splits_use_the_stored_width() {
+        use crate::git::panel::split::{self, GitSplit};
+        /// The 120-column draw leaves the tab body 118 columns (panel border).
+        const BODY_W: u16 = 118;
+        type Case = (GitTab, GitSplit, fn(&GitPanel) -> Rect, fn(u16) -> u16);
+        let cases: [Case; 3] = [
+            (GitTab::Commit, GitSplit::Commit, |p| p.changes_rect, |w| (w * 2 / 5).max(30)),
+            (GitTab::Stash, GitSplit::Stash, |p| p.stash_rect, |w| w * 3 / 5),
+            (GitTab::Shelf, GitSplit::Shelf, |p| p.shelf_rect, |w| w * 3 / 5),
+        ];
+        for (tab, which, pick, formula) in cases {
+            let mut p = GitPanel::new();
+            p.tab = tab;
+            split::draw(&mut p, 120, 20);
+            let left = pick(&p);
+            assert_eq!(left.width, formula(BODY_W), "{tab:?}");
+            p.splits.set(which, Some(25));
+            split::draw(&mut p, 120, 20);
+            let left = pick(&p);
+            assert_eq!(left.width, 25, "{tab:?}");
+            assert!(p.seps.iter().any(|(s, r, _)| *s == which && r.x == left.x + 25), "{tab:?} {:?}", p.seps);
+        }
     }
 
     #[test]

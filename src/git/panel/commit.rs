@@ -7,6 +7,7 @@ use ratatui::buffer::Buffer as Screen;
 use ratatui::layout::{Position, Rect};
 use ratatui::style::{Modifier, Style};
 
+use super::split::{GitSplit, pane_cols};
 use super::{Area, Btn, GitPanel, GitTab, ListRow, put, render_diff, render_diff_header};
 use crate::config::theme::Theme;
 use crate::ctx::Ctx;
@@ -498,10 +499,11 @@ impl GitPanel {
     }
 
     pub(super) fn render_commit_tab(&mut self, frame: &mut Frame, body: Rect, focused: bool, theme: &Theme, git: &GitService) {
-        let left_w = if body.width >= 70 { (body.width * 2 / 5).max(30) } else { body.width };
+        let left_w = if body.width >= 70 { pane_cols(self.splits.commit, body.width, (body.width * 2 / 5).max(30)) } else { body.width };
         let left = Rect::new(body.x, body.y, left_w, body.height);
         if body.width > left_w + 1 {
             let sep_x = body.x + left_w;
+            self.seps.push((GitSplit::Commit, Rect::new(sep_x, body.y, 1, body.height), body.x));
             for y in body.y..body.bottom() {
                 frame.buffer_mut()[(sep_x, y)].set_symbol("│").set_style(theme.splitter);
             }

@@ -7,6 +7,7 @@ use ratatui::buffer::Buffer as Screen;
 use ratatui::layout::{Position, Rect};
 use ratatui::style::Style;
 
+use super::split::{GitSplit, pane_cols};
 use super::{Area, Btn, GitPanel, put};
 use crate::config::theme::Theme;
 use crate::ctx::Ctx;
@@ -128,11 +129,12 @@ impl GitPanel {
             x += 1;
         }
         let rest = Rect::new(body.x, body.y + 1, body.width, body.height.saturating_sub(1));
-        let left_w = if rest.width >= 70 { rest.width * 3 / 5 } else { rest.width };
+        let left_w = if rest.width >= 70 { pane_cols(self.splits.shelf, rest.width, rest.width * 3 / 5) } else { rest.width };
         self.shelf_rect = Rect::new(rest.x, rest.y, left_w, rest.height);
         self.render_shelf_list(buf, self.shelf_rect, focused && self.area == Area::Shelves, theme);
         if rest.width > left_w + 1 {
             let sep_x = rest.x + left_w;
+            self.seps.push((GitSplit::Shelf, Rect::new(sep_x, rest.y, 1, rest.height), rest.x));
             for y in rest.y..rest.bottom() {
                 buf[(sep_x, y)].set_symbol("│").set_style(theme.splitter);
             }
