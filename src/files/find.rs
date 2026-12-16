@@ -145,6 +145,7 @@ impl Search {
                 Query::Structural(_) => crate::files::structural::search_file(entry.path(), &bytes, &mut patterns, MAX_HITS - total),
                 #[cfg(not(feature = "structural"))]
                 // The pattern source is read only by the `structural` build; this arm finds nothing.
+                // Named, not `_`, so the lang-rust-only build counts the `String` payload as read (no `dead_code`).
                 Query::Structural(_source) => Vec::new(),
             };
             total += found.len();
