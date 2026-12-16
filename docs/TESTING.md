@@ -345,27 +345,38 @@ repo root; `V` is the `[package]` version of `Cargo.toml`.
    `grep -c "CDPATH=''" "$d"/r/scripts/*.sh` prints 0 for both, and the rerun
    makes `release-check.sh` exit non-zero and `package-root.sh` fail or print a
    decoy path. Never edit the repo scripts for this.
-8. Tag target check on a scratch origin:
+8. Tag target check on a scratch origin. The whole exercise runs in a
+   subshell, so your working directory stays the repo root, and it stops at a
+   failed setup before anything can touch your own repository:
 
    ```sh
-   R=$PWD; t=$(mktemp -d); git init -q --bare "$t/origin.git"
-   (cd "$t" && git init -q w && cd w && git remote add origin "$t/origin.git" &&
-    git -c user.name=t -c user.email=t@t commit -q --allow-empty -m a &&
-    git -c user.name=t -c user.email=t@t tag -a v1 -m one && git tag v2 &&
-    git push -q origin HEAD:refs/heads/main v1 v2)
+   (
+   set -e; R=$PWD; t=$(mktemp -d); git init -q --bare "$t/origin.git"
+   git init -q "$t/w"; cd "$t/w"
+   git config user.name t; git config user.email t@t
+   git remote add origin "$t/origin.git"
+   git commit -q --allow-empty -m a
+   git tag -a v1 -m one; git tag v2
+   git push -q origin HEAD:refs/heads/main v1 v2
    yq -r '.jobs.release.steps[] | select(.name=="Check tag target") | .run' "$R/.github/workflows/release.yml" > "$t/check.sh"
-   cd "$t/w"; S=$(git rev-parse HEAD)
-   for g in v1 v2 v9; do GITHUB_REF_NAME=$g GITHUB_SHA=$S bash -eo pipefail "$t/check.sh"; echo "$g exit $?"; done
+   S=$(git rev-parse HEAD); set +e
+   chk() { GITHUB_REF_NAME=$2 GITHUB_SHA=$S bash -eo pipefail "$1"; echo "$2 exit $?"; }
+   for g in v1 v2 v9; do chk "$t/check.sh" $g; done
+   sed '/\[\[ -n "\$target" \]\] ||/d' "$t/check.sh" > "$t/check-bad.sh"
+   for g in v1 v2; do chk "$t/check-bad.sh" $g; done
+   set -e
+   git commit -q --allow-empty -m b
+   git tag -f -a v1 -m moved >/dev/null; git push -q -f origin v1
+   set +e; chk "$t/check.sh" v1
+   )
    ```
 
-   Expect `v1 exit 0`, `v2 exit 0`, and for the absent `v9` an
+   Expect, in order: `v1 exit 0`, `v2 exit 0`, and for the absent `v9` an
    `::error::tag v9 on origin points at nothing, ...` line and `v9 exit 1`.
-   Then move the tag on the scratch origin only: a second empty commit,
-   `git tag -f -a v1 -m moved`, `git push -q -f origin v1`; `v1` with the old
-   `S` prints the `::error::` line and exits 1. To see the fallback bite,
-   `sed '/\[\[ -n "\$target" \]\] ||/d' "$t/check.sh" > "$t/check-bad.sh"`: with
-   `check-bad.sh` the lightweight `v2` exits 1 (before the move, `v1` still
-   exits 0). Return to the repo root afterwards (`cd "$R"`).
+   Then, with the planted defect (`check-bad.sh`, the fallback line deleted),
+   `v1 exit 0` and the lightweight `v2 exit 1`. Last, after the tag `v1` is
+   moved on the scratch origin only, the real check with the old `S` prints the
+   `::error::` line and `v1 exit 1`.
 
 ## Manual: the tmux harness
 
