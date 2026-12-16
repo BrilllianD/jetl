@@ -1207,6 +1207,27 @@ mod tests {
         assert_eq!(p.splits.log, Some(500));
     }
 
+    #[test]
+    fn a_press_on_the_separator_resizes_and_does_not_click_the_pane() {
+        use crate::event::Mouse;
+        use crate::git::panel::split::draw;
+        use crossterm::event::{KeyModifiers, MouseButton, MouseEventKind};
+        use ratatui::layout::Rect;
+        let ev = |kind, x, y| Mouse { kind, x, y, clicks: 1, mods: KeyModifiers::NONE };
+        let mut p = panel();
+        draw(&mut p, 120, 20);
+        let (w0, sep, y) = (p.log_rect.width, p.log_rect.right(), p.log_rect.y + 1);
+        p.area = Area::Files;
+        for k in [MouseEventKind::Down(MouseButton::Left), MouseEventKind::Drag(MouseButton::Left), MouseEventKind::Up(MouseButton::Left)] {
+            let x = if matches!(k, MouseEventKind::Down(_)) { sep } else { sep + 5 };
+            with_cx(|cx| p.handle_mouse(&ev(k, x, y), Rect::default(), cx));
+        }
+        draw(&mut p, 120, 20);
+        assert_eq!(p.log_rect.width, w0 + 5);
+        assert_eq!(p.area, Area::Files);
+        assert!(p.resizing.is_none());
+    }
+
     fn labels(effects: &[Effect]) -> Vec<(String, bool)> {
         let Some(Effect::ContextMenu(m)) = effects.first() else { panic!("no menu: {effects:?}") };
         m.items.iter().map(|i| (i.label.clone(), i.enabled)).collect()
