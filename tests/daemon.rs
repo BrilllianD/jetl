@@ -222,8 +222,27 @@ fn two_binaries_keep_their_own_daemons() {
     let _ = std::fs::remove_dir_all(&e.dir);
 }
 
-/// Catches: `ask` (or `exe_path`) using the raw `current_exe`: the socket and the spawn then name
-/// "<path> (deleted)", no daemon comes up and the answer is headless.
+/// Waits until the main thread of `pid` sleeps on a pipe. `--query` loads its settings before it
+/// reads stdin on the main thread, so once that thread sleeps on the stdin pipe the client's
+/// settings are fixed.
+fn wait_blocked_on_stdin(pid: u32) {
+    let end = Instant::now() + Duration::from_secs(5);
+    let mut last = String::new();
+    while Instant::now() < end {
+        last = std::fs::read_to_string(format!("/proc/{pid}/wchan")).unwrap_or_default();
+        if last.contains("pipe") {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    panic!("client {pid} never blocked on stdin, last wchan: {last:?}");
+}
+
+/// Catches `ask` or `exe_path` using the raw `current_exe` (the socket and the spawn then name
+/// "<path> (deleted)", no daemon comes up and the answer is headless) and a client that answers
+/// in-process after the replace. The dotfile marker works because the client fixes its settings
+/// (dotfile shown) before it reads stdin, while the daemon reads the config at the ask (dotfile
+/// hidden): an answer equal to the hidden headless one came from the daemon.
 #[test]
 fn replaced_client_uses_the_new_daemon() {
     use std::io::Write;
@@ -233,14 +252,19 @@ fn replaced_client_uses_the_new_daemon() {
     std::fs::copy(env!("CARGO_BIN_EXE_jetl"), &bin).unwrap();
     std::fs::File::options().write(true).open(&bin).unwrap().set_modified(UNIX_EPOCH + Duration::from_secs(1)).unwrap();
     e.exe = std::fs::canonicalize(&bin).unwrap();
+    let shown = e.query(true).stdout;
     let mut client: Child = retry_busy("spawn client", || {
         e.jetl(&e.exe).args(["--query", "--root"]).arg(&e.root).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()
     });
     // The running client's /proc/self/exe now ends in " (deleted)".
     replace_binary(&bin);
+    wait_blocked_on_stdin(client.id());
+    e.hide_dotfiles();
     client.stdin.take().unwrap().write_all(b"grep alpha\n").unwrap();
     let got = client.wait_with_output().unwrap();
-    assert_eq!(got.stdout, e.query(true).stdout);
+    let hidden = e.query(true).stdout;
+    assert_ne!(hidden, shown, "headless must hide the dotfile");
+    assert_eq!(got.stdout, hidden, "the replaced client was answered by a daemon");
     assert!(e.connects(5), "no daemon of the replaced path came up");
     e.stop();
     let _ = std::fs::remove_dir_all(&e.dir);
