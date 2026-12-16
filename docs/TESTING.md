@@ -30,7 +30,12 @@ local config (as `TempRepo::new` and `init_repo` do); git2 still reads the
 developer's global config, and so do the git children of the `yman` binary
 that the tracker tests run. Terminal window tests run
 `/bin/sh` with a cleared environment (`App::terminal_spec` under
-`cfg(test)`), never your shell or its startup files. The tests wait for the `$ ` prompt before typing, because a shell without line editing (dash, `/bin/sh` on the CI runner) prints output typed ahead of the prompt on the prompt row; `JETL_TEST_SHELL` reproduces that locally: `JETL_TEST_SHELL='/usr/bin/bash --norc --noediting' CARGO_TARGET_DIR=/tmp/run42-s4-target cargo test --lib app::terminal::tests`. Tests that check a
+`cfg(test)`), never your shell or its startup files. The tests wait for the `$ ` prompt before typing, because a shell
+without line editing (dash, `/bin/sh` on the CI runner) runs a command typed
+before the prompt is drawn, and its output then appears on the prompt row;
+`JETL_TEST_SHELL` reproduces that locally:
+`JETL_TEST_SHELL='/usr/bin/bash --norc --noediting' cargo test --lib app::terminal::tests`.
+Tests that check a
 killed child process (Run tasks, the shell, formatters) wait with
 `crate::util::process_gone(pid)` (Linux): it polls `/proc` for up to 10 s
 and counts a zombie or a process being reaped (`X`) as gone; never sleep a

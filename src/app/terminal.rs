@@ -386,6 +386,19 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A pasted newline reaches the shell as Enter: `cat` runs without line editing (bracketed paste is
+    /// off again), so the tty echoes the pasted line and, once the newline arrives, `cat` prints it again.
+    #[tokio::test]
+    async fn a_pasted_newline_reaches_the_shell() {
+        let (mut app, dir) = test_app("term-paste-nl");
+        open(&mut app);
+        run(&mut app, "echo started; cat\n").await;
+        until(&mut app, "cat running", |a| a.terminal.active().contents().lines().any(|l| l == "started")).await;
+        app.handle_paste("pasted\n".into());
+        until(&mut app, "the line twice", |a| a.terminal.active().contents().lines().filter(|l| *l == "pasted").count() == 2).await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[tokio::test]
     async fn quit_root_switch_and_drop_kill_the_session() {
         let (mut app, dir) = test_app("term-kill");
