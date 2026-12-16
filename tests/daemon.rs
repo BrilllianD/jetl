@@ -224,16 +224,20 @@ fn two_binaries_keep_their_own_daemons() {
 
 /// Waits until the main thread of `pid` sleeps on a pipe. `--query` loads its settings before it
 /// reads stdin on the main thread, so once that thread sleeps on the stdin pipe the client's
-/// settings are fixed.
-fn wait_blocked_on_stdin(pid: u32) {
+/// settings are fixed. Returns `false` where `/proc/<pid>/wchan` is unreadable or always `0`.
+fn wait_blocked_on_stdin(pid: u32) -> bool {
     let end = Instant::now() + Duration::from_secs(5);
     let mut last = String::new();
     while Instant::now() < end {
         last = std::fs::read_to_string(format!("/proc/{pid}/wchan")).unwrap_or_default();
         if last.contains("pipe") {
-            return;
+            return true;
         }
         std::thread::sleep(Duration::from_millis(20));
+    }
+    // Restricted kernels hide the wait channel or report `0` for good: nothing to wait on there.
+    if last.is_empty() || last.trim() == "0" {
+        return false;
     }
     panic!("client {pid} never blocked on stdin, last wchan: {last:?}");
 }
@@ -258,14 +262,58 @@ fn replaced_client_uses_the_new_daemon() {
     });
     // The running client's /proc/self/exe now ends in " (deleted)".
     replace_binary(&bin);
-    wait_blocked_on_stdin(client.id());
+    if !wait_blocked_on_stdin(client.id()) {
+        eprintln!("skipped: /proc/{}/wchan is unreadable or reports 0 on this kernel", client.id());
+        drop(client.stdin.take());
+        let _ = client.wait();
+        e.stop();
+        let _ = std::fs::remove_dir_all(&e.dir);
+        return;
+    }
     e.hide_dotfiles();
     client.stdin.take().unwrap().write_all(b"grep alpha\n").unwrap();
     let got = client.wait_with_output().unwrap();
     let hidden = e.query(true).stdout;
     assert_ne!(hidden, shown, "headless must hide the dotfile");
-    assert_eq!(got.stdout, hidden, "the replaced client was answered by a daemon");
+    assert_eq!(got.stdout, hidden, "the replaced client answered in-process, not via the daemon");
     assert!(e.connects(5), "no daemon of the replaced path came up");
     e.stop();
+    let _ = std::fs::remove_dir_all(&e.dir);
+}
+
+/// Catches a daemon that advertises the build of the path on disk instead of the loaded binary: a
+/// daemon whose binary was replaced after its exec must report the id of the one it runs, or a
+/// client of the new build would take the stale daemon for its own. The daemon reads `config.toml`
+/// before it takes its build id; the config here is a FIFO, so the daemon waits there while the
+/// binary is replaced.
+#[test]
+fn daemon_advertises_the_loaded_binary() {
+    let mut e = env("loaded-build");
+    let bin = e.dir.join("bin/jetl");
+    std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+    std::fs::copy(env!("CARGO_BIN_EXE_jetl"), &bin).unwrap();
+    std::fs::File::options().write(true).open(&bin).unwrap().set_modified(UNIX_EPOCH + Duration::from_secs(1)).unwrap();
+    e.exe = std::fs::canonicalize(&bin).unwrap();
+    let old_id = jetl::ipc::build_id_of(&e.exe);
+    let cfg = e.dir.join("home/config/jetl");
+    std::fs::create_dir_all(&cfg).unwrap();
+    let fifo = std::ffi::CString::new(cfg.join("config.toml").to_str().unwrap()).unwrap();
+    // SAFETY: `fifo` is a valid NUL-terminated path.
+    assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0, "mkfifo");
+    let mut daemon: Child = retry_busy("spawn daemon", || {
+        e.jetl(&e.exe).arg("--serve").arg(&e.root).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()
+    });
+    replace_binary(&bin);
+    assert_ne!(jetl::ipc::build_id_of(&e.exe), old_id, "the file on disk must differ");
+    // Opening the FIFO for writing lets the daemon go on: it reads the config, takes its build id.
+    std::fs::write(cfg.join("config.toml"), "[lsp]\nenabled = false\n").unwrap();
+    assert!(e.connects(5), "daemon did not come up");
+    let s = UnixStream::connect(e.sock()).unwrap();
+    let mut reader = BufReader::new(s.try_clone().unwrap());
+    let mut w = s;
+    write_frame(&mut w, &Hello { hello: PROTOCOL, build: "probe".into() }).unwrap();
+    let reply: Hello = read_frame(&mut reader).unwrap().unwrap();
+    assert_eq!(reply.build, old_id, "the daemon advertised the build of the replaced file");
+    let _ = daemon.wait();
     let _ = std::fs::remove_dir_all(&e.dir);
 }
