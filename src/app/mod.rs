@@ -3485,6 +3485,78 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn alternating_link_folders_keep_one_watcher_per_target_and_retry() {
+        use std::os::unix::fs::PermissionsExt;
+        let (mut app, dir) = test_app("link-watch-alt");
+        let outside = std::fs::canonicalize(std::env::temp_dir()).unwrap().join(format!("jetl-test-link-watch-alt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&outside);
+        let (d1, d2, d3) = (outside.join("d1"), outside.join("d2"), outside.join("d3"));
+        for d in [&d1, &d2, &d3] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let g = app.workspace.generation;
+        let open = |app: &mut App, name: &str, target: &std::path::Path| {
+            std::fs::write(target, "A\n").unwrap();
+            let link = app.workspace.root.join(name);
+            std::os::unix::fs::symlink(target, &link).unwrap();
+            app.handle_msg(AppMsg::FileLoaded {
+                generation: g,
+                path: link.clone(),
+                mtime: crate::editor::buffer::file_mtime(&link),
+                result: Ok(b"A\n".to_vec()),
+                focus: true,
+                view: None,
+            });
+            link
+        };
+        let mode = |d: &std::path::Path, m: u32| std::fs::set_permissions(d, std::fs::Permissions::from_mode(m)).unwrap();
+        let (t1, t2, t3) = (d1.join("t.txt"), d2.join("t.txt"), d3.join("t.txt"));
+        app.config.files.watch = true;
+        // S1: W1 covers t1 and t2.
+        let l1 = open(&mut app, "l1.txt", &t1);
+        open(&mut app, "l2.txt", &t2);
+        app.watch_link_targets();
+        assert_eq!(app.link_watch.held(), 1);
+        assert_eq!(app.link_watch.targets(), [t1.clone(), t2.clone()]);
+        // S2: d2 fails on the restart; W2 covers t1 and t3, W1 stays for t2.
+        mode(&d2, 0o300);
+        if std::fs::read_dir(&d2).is_ok() {
+            eprintln!("skipped: needs a non-root user, chmod does not bite as root");
+            mode(&d2, 0o700);
+            let _ = std::fs::remove_dir_all(&outside);
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        }
+        open(&mut app, "l3.txt", &t3);
+        app.watch_link_targets();
+        assert_eq!(app.link_watch.held(), 2);
+        assert_eq!(app.link_watch.targets(), [t1.clone(), t3.clone()]);
+        // S3: d1 fails and d2 works; W2 stays for t1, W1 is dropped (W2 covers t1 and t3), W3 covers t2 and t3.
+        mode(&d1, 0o300);
+        mode(&d2, 0o700);
+        load(&mut app, "p.txt", "p\n");
+        app.watch_link_targets();
+        assert_eq!(app.link_watch.held(), 2);
+        assert_eq!(app.link_watch.targets(), [t2.clone(), t3.clone()]);
+        // A write to t1 still reaches its tab through the kept W2.
+        mode(&d1, 0o700);
+        std::fs::write(&t1, "B\n").unwrap();
+        set_mtime(&t1, crate::editor::buffer::file_mtime(&t1).unwrap() + Duration::from_secs(5));
+        handle_next(&mut app, |m| matches!(m, AppMsg::FsChanged { changes, .. } if changes.paths.contains(&t1))).await;
+        handle_next(&mut app, |m| matches!(m, AppMsg::DiskText { path, .. } if *path == l1)).await;
+        let i1 = app.editor.index_of(&l1).unwrap();
+        assert_eq!(app.editor.buffers[i1].text(), "B\n");
+        // S4: every folder works, the next tab change retries t1 and one watcher covers all.
+        load(&mut app, "q.txt", "q\n");
+        app.watch_link_targets();
+        assert_eq!(app.link_watch.held(), 1);
+        assert_eq!(app.link_watch.targets(), [t1, t2, t3]);
+        let _ = std::fs::remove_dir_all(&outside);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[tokio::test]
     async fn outside_change_never_replaces_an_open_dialog() {
         use crate::files::watch::Changes;
