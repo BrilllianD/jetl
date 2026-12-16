@@ -794,4 +794,40 @@ mod tests {
         let s = render("# Hello, World! _x_ \u{41f}\u{440}\u{438}\u{432}\u{435}\u{442}", &theme());
         assert_eq!(s.marks.anchors[0].0, "hello-world-x-\u{43f}\u{440}\u{438}\u{432}\u{435}\u{442}");
     }
+
+    #[test]
+    fn marks_round_trip_around_fences_and_tables() {
+        let a = "# A\n[x](u \"t\") and [y]( ./b.md )\n```\nfn a() {}\n```\n| h | k |\n|---|---|\n| 1 | [z](#a) |\n- item\n  - nested\n# A";
+        let b = "```\nx\n```\n~~~py\ny\n~~~\n```\nz";
+        for src in [a, b] {
+            let r = render(src, &theme());
+            let m = &r.marks;
+            let rendered: Vec<&str> = r.text.lines().collect();
+            assert_eq!(m.lines.len(), rendered.len());
+            assert!(m.lines.windows(2).all(|w| w[0] < w[1]), "{:?}", m.lines);
+            for (row, &sl) in m.lines.iter().enumerate() {
+                assert_eq!(m.preview_line(sl), row, "source line {sl}");
+                assert_eq!(m.source_line(row), sl);
+            }
+            assert_eq!(m.preview_line(usize::MAX), rendered.len() - 1);
+            assert_eq!(m.source_line(usize::MAX), *m.lines.last().unwrap());
+            for (range, t) in &m.links {
+                let text: String = r.text.chars().skip(range.start).take(range.len()).collect();
+                assert!(!text.is_empty() && !text.contains('\n'), "{t}");
+            }
+        }
+        let r = render(b, &theme());
+        assert_eq!(r.marks.lines, [1, 4, 7]);
+        for (row, l) in r.text.lines().enumerate() {
+            assert_eq!(l.trim(), b.lines().nth(r.marks.lines[row]).unwrap(), "row {row}");
+        }
+        assert_eq!([0, 2, 3, 5, 6].map(|l| r.marks.preview_line(l)), [0, 1, 1, 2, 2]);
+        let r = render(a, &theme());
+        assert_eq!(r.text.lines().nth(r.marks.preview_line(3)).unwrap().trim(), "fn a() {}");
+        assert_eq!(r.marks.preview_line(2), r.marks.preview_line(3));
+        for (range, want) in r.marks.links.iter().zip(["x", "y", "z"]) {
+            let got: String = r.text.chars().skip(range.0.start).take(range.0.len()).collect();
+            assert_eq!(got, want);
+        }
+    }
 }

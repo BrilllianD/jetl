@@ -140,6 +140,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_refresh_carries_the_new_marks() {
+        let theme = crate::config::theme::Theme::default();
+        let (mut app, dir) = test_app("md-marks");
+        let old_src = "# a\ntext\n";
+        let path = load(&mut app, "README.md", old_src);
+        preview(&mut app);
+        let pid = active_id(&app);
+        let i = app.editor.index_of_id(pid).unwrap();
+        assert_eq!(app.editor.buffers[i].preview.as_ref().unwrap().marks, crate::ui::markdown::render(old_src, &theme).marks);
+        app.open_file(path, true);
+        app.editor.active_buffer_mut().unwrap().view.sels = Selections::single(Selection::point(0));
+        app.perform(Action::Editor(EditorAction::InsertText("# b\n".into())));
+        let new_src = app.editor.active_buffer().unwrap().text();
+        app.markdown_preview_tick();
+        let i = app.editor.index_of_id(pid).unwrap();
+        let marks = &app.editor.buffers[i].preview.as_ref().unwrap().marks;
+        assert_eq!(*marks, crate::ui::markdown::render(&new_src, &theme).marks);
+        assert_eq!(marks.anchors, [("b".to_string(), 0), ("a".to_string(), 1)]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
     async fn typing_in_the_preview_changes_nothing() {
         let (mut app, dir) = test_app("md-readonly");
         load(&mut app, "README.md", "# Title\n\ntext\n");
