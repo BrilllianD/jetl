@@ -506,8 +506,8 @@ mod tests {
         let walks = cache.extracts;
         let pending = names(cache.symbols(Some(&mut syn), &rope, 2));
         assert!(syn.parse_pending());
-        assert_eq!(pending, before, "while pending the last settled symbols stay");
         assert_eq!(cache.extracts, walks, "no walk while pending");
+        assert_eq!(pending, before, "while pending the last settled symbols stay");
         while !syn.reparse_within(&rope, Instant::now()) {}
         assert_eq!(names(cache.symbols(Some(&mut syn), &rope, 2)), expected);
         assert_eq!(cache.extracts, walks + 1, "one walk once settled");
