@@ -217,6 +217,7 @@ impl Editor {
 
     /// Apply texts `read_clean` returned for request `seq`, all at once.
     /// Returns the number of reloaded tabs.
+    #[cfg(test)]
     pub fn apply_clean_reloads(&mut self, seq: u64, texts: Vec<CleanText>, sink: &mut Vec<Capture>) -> usize {
         if !self.queue_clean_reloads(seq, texts) {
             return 0;

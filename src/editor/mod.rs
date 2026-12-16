@@ -1990,6 +1990,7 @@ impl Editor {
         self.coverage = c;
     }
 
+    #[cfg(test)]
     pub fn coverage(&self) -> Option<&crate::coverage::Coverage> {
         self.coverage.as_ref()
     }

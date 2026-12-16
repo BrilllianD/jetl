@@ -586,6 +586,7 @@ impl Editor {
     }
 
     /// The split tree.
+    #[cfg(test)]
     pub fn split_tree(&self) -> &SplitNode {
         &self.tree
     }

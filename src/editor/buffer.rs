@@ -512,6 +512,7 @@ impl Buffer {
         }
     }
 
+    #[cfg(test)]
     pub fn len_chars(&self) -> usize {
         self.rope.len_chars()
     }
@@ -922,6 +923,7 @@ impl Buffer {
     }
 
     /// Delete every non-empty selection; false when there is none.
+    #[cfg(test)]
     pub fn delete_selection(&mut self) -> bool {
         if self.view.sels.iter().all(Selection::is_empty) {
             return false;
@@ -930,6 +932,7 @@ impl Buffer {
         true
     }
 
+    #[cfg(test)]
     pub fn backspace(&mut self) {
         self.backspace_pairs(&[]);
     }

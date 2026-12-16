@@ -161,10 +161,6 @@ impl Selections {
     pub fn iter_mut_desired(&mut self) -> impl Iterator<Item = (&mut Selection, &mut Option<usize>)> {
         self.ranges.iter_mut().zip(self.desired.iter_mut())
     }
-    /// The primary caret's desired column.
-    pub fn desired(&self) -> Option<usize> {
-        self.desired[self.primary]
-    }
     /// Caret `i`'s desired column.
     pub fn desired_at(&self, i: usize) -> Option<usize> {
         self.desired.get(i).copied().flatten()

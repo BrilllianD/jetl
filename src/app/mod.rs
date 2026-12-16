@@ -296,7 +296,7 @@ pub struct App {
     pending_revert: std::collections::HashMap<PathBuf, history::PendingRevert>,
     /// A New from Template body waiting for its file to open (app/files.rs).
     pending_template: Option<files::PendingTemplate>,
-    pub editor: Editor,
+    pub(crate) editor: Editor,
     /// Watches the root for outside changes; `None` when off or failed.
     watcher: Option<crate::files::watch::Watcher>,
     /// Watches the targets outside the root of open symlink tabs (app/watch.rs).

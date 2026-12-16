@@ -102,11 +102,6 @@ impl<'a> Rows<'a> {
         self.inlays.on_line(rope, line)
     }
 
-    /// Cells the hints of `line` take.
-    pub fn inlay_width(&self, rope: &Rope, line: usize) -> usize {
-        self.inlays.width_on_line(rope, line)
-    }
-
     /// Whether lines wrap.
     pub fn wraps(&self) -> bool {
         self.wrap.is_some()
@@ -212,6 +207,7 @@ impl<'a> Rows<'a> {
     }
 
     /// The rows `line` takes on screen: its text and its fillers.
+    #[cfg(test)]
     pub fn segs(&self, line: usize) -> u16 {
         let n = self.last_seg(line) - self.first_seg(line) + 1;
         u16::try_from(n).unwrap_or(u16::MAX)

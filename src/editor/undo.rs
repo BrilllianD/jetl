@@ -197,15 +197,18 @@ impl UndoStack {
         self.undo.last_mut()
     }
 
+    #[cfg(test)]
     pub fn can_undo(&self) -> bool {
         !self.undo.is_empty()
     }
+    #[cfg(test)]
     pub fn can_redo(&self) -> bool {
         !self.redo.is_empty()
     }
     pub fn len(&self) -> usize {
         self.undo.len()
     }
+    #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.undo.is_empty()
     }

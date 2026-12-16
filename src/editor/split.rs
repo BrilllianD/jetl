@@ -163,6 +163,7 @@ impl SplitNode {
     }
 
     /// The axis of the split right above leaf `g`.
+    #[cfg(test)]
     pub fn parent_axis(&self, g: GroupId) -> Option<Axis> {
         let SplitNode::Split { axis, a, b, .. } = self else { return None };
         if matches!(**a, SplitNode::Leaf(x) if x == g) || matches!(**b, SplitNode::Leaf(x) if x == g) {

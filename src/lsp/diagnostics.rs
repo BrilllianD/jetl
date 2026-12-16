@@ -365,6 +365,7 @@ impl DiagnosticStore {
         self.version
     }
 
+    #[cfg(test)]
     pub fn total(&self) -> usize {
         self.total
     }
@@ -383,6 +384,7 @@ impl DiagnosticStore {
         Counts::of(self.get(path))
     }
 
+    #[cfg(test)]
     pub fn total_counts(&self) -> Counts {
         let mut c = Counts::default();
         for f in self.files.values() {

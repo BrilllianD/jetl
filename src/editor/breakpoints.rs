@@ -87,6 +87,7 @@ impl Editor {
         self.selected_frame = frame;
     }
 
+    #[cfg(test)]
     pub fn selected_frame(&self) -> Option<&ExecutionPoint> {
         self.selected_frame.as_ref()
     }
@@ -230,11 +231,13 @@ impl Editor {
     }
 
     /// The breakpoint lines of closed files, by path, lines sorted.
+    #[cfg(test)]
     pub fn closed_breakpoints(&self) -> Vec<(PathBuf, Vec<usize>)> {
         self.closed_breakpoints.iter().map(|(p, l)| (p.clone(), l.keys().copied().collect())).collect()
     }
 
     /// Replace the breakpoints of closed files, all plain (see `restore_closed_breakpoint_marks`).
+    #[cfg(test)]
     pub fn restore_closed_breakpoints(&mut self, files: &[(PathBuf, Vec<usize>)]) {
         let marks: Vec<_> =
             files.iter().map(|(p, lines)| (p.clone(), lines.iter().map(|l| (*l, BreakpointSpec::default())).collect())).collect();

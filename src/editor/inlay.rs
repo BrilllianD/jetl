@@ -71,6 +71,7 @@ impl Inlay {
     }
 
     /// Cells the hint takes, paddings included.
+    #[cfg(test)]
     pub fn cells(&self) -> usize {
         self.width + usize::from(self.pad_left) + usize::from(self.pad_right)
     }
@@ -127,10 +128,12 @@ impl InlayHints {
         self.generation
     }
 
+    #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.hints.is_empty()
     }
 
+    #[cfg(test)]
     pub fn all(&self) -> &[Inlay] {
         &self.hints
     }
@@ -149,6 +152,7 @@ impl InlayHints {
     }
 
     /// Cells the hints of `line` take.
+    #[cfg(test)]
     pub fn width_on_line(&self, rope: &Rope, line: usize) -> usize {
         self.on_line(rope, line).iter().map(Inlay::cells).sum()
     }
@@ -263,6 +267,7 @@ impl InlineValues {
         self.lines.get(&line)
     }
 
+    #[cfg(test)]
     pub fn iter(&self) -> impl Iterator<Item = (usize, &Inlay)> {
         self.lines.iter().map(|(l, i)| (*l, i))
     }

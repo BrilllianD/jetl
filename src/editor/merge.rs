@@ -432,6 +432,7 @@ impl Editor {
         self.merge.is_some()
     }
 
+    #[cfg(test)]
     pub fn merge_session(&self) -> Option<&MergeSession> {
         self.merge.as_ref()
     }

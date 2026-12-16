@@ -1620,13 +1620,13 @@ impl Syntax {
     }
 
     /// Language names of the injections, in text order.
-    #[cfg(test)]
+    #[cfg(all(test, any(feature = "lang-md", all(feature = "lang-html", feature = "lang-js", feature = "lang-css"))))]
     pub fn injection_langs(&self) -> Vec<&'static str> {
         self.injections.iter().map(|inj| LANGUAGES[inj.lang].name).collect()
     }
 
     /// How many inner parses ran so far.
-    #[cfg(test)]
+    #[cfg(all(test, any(feature = "lang-md", all(feature = "lang-html", feature = "lang-js", feature = "lang-css"))))]
     pub fn inner_parses(&self) -> usize {
         self.inner_parses
     }

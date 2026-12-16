@@ -279,10 +279,6 @@ impl SearchState {
             (None, n) => format!("{n}{more} matches"),
         }
     }
-
-    pub fn invalidate(&mut self) {
-        self.computed_for = None;
-    }
 }
 
 /// What the editor highlights occurrences of: the selected text when the
