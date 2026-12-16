@@ -5,7 +5,6 @@ use serde::{Deserialize, Serialize};
 /// Columns each side of a separator keeps at least.
 pub const MIN_PANE: u16 = 10;
 
-#[cfg_attr(not(test), allow(dead_code))] // Commit, Stash, Shelf: run 42 Slice 2 Task 2
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GitSplit {
     Branches,

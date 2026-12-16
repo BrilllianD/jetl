@@ -1228,6 +1228,43 @@ mod tests {
         assert!(p.resizing.is_none());
     }
 
+    #[test]
+    fn drag_moves_the_log_separator_and_a_click_beside_it_selects() {
+        use crate::event::Mouse;
+        use crate::git::panel::split::draw;
+        use crossterm::event::{KeyModifiers, MouseButton, MouseEventKind};
+        use ratatui::layout::Rect;
+        let ev = |kind, x, y| Mouse { kind, x, y, clicks: 1, mods: KeyModifiers::NONE };
+        let mut p = panel();
+        let buf = draw(&mut p, 120, 20);
+        let (w0, sep, y) = (p.log_rect.width, p.log_rect.right(), p.log_rect.y);
+        assert_eq!(buf[(sep, y)].symbol(), "\u{2502}");
+        let gesture = |p: &mut GitPanel, x: u16, y: u16, dx: u16| {
+            for (k, x) in [
+                (MouseEventKind::Down(MouseButton::Left), x),
+                (MouseEventKind::Drag(MouseButton::Left), x + dx),
+                (MouseEventKind::Up(MouseButton::Left), x + dx),
+            ] {
+                with_cx(|cx| p.handle_mouse(&ev(k, x, y), Rect::default(), cx));
+            }
+            draw(p, 120, 20);
+        };
+        gesture(&mut p, sep, y + 1, 5);
+        assert_eq!(p.log_rect.width, w0 + 5);
+        assert_eq!(p.log_rect.right(), sep + 5);
+        assert!(p.resizing.is_none());
+        let w1 = p.log_rect.width;
+        p.area = Area::Files;
+        let x = p.log_rect.right() - 1;
+        gesture(&mut p, x, y, 4);
+        assert_eq!(p.area, Area::Log);
+        assert_eq!(p.log_list.selected, 0);
+        assert_eq!(p.log_rect.width, w1);
+        let x = p.log_rect.right() + 1;
+        gesture(&mut p, x, y, 4);
+        assert_eq!(p.log_rect.width, w1);
+    }
+
     fn labels(effects: &[Effect]) -> Vec<(String, bool)> {
         let Some(Effect::ContextMenu(m)) = effects.first() else { panic!("no menu: {effects:?}") };
         m.items.iter().map(|i| (i.label.clone(), i.enabled)).collect()
