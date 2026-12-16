@@ -3534,7 +3534,9 @@ mod tests {
         let (text, tokens) = super::buffer::timing_text();
         let original: Vec<_> = tokens.iter().map(|(r, _)| r.clone()).collect();
         let (mut applies, mut reparses, mut undos) = (Vec::new(), Vec::new(), Vec::new());
-        let (mut firsts, mut longests, mut counts) = (Vec::new(), Vec::new(), Vec::new());
+        // Per run: (total, scope walk) of the first, longest and last frame; longest pending total; count.
+        let (mut firsts, mut longests, mut lasts) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut pendings, mut counts) = (Vec::new(), Vec::new());
         for _ in 0..5 {
             let mut ed = editor_with("a.rs", &text);
             {
@@ -3586,25 +3588,34 @@ mod tests {
             let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 50)).unwrap();
             let mut frames = Vec::new();
             loop {
+                let walk_before = ed.buffers[0].scopes.extract_time;
                 let t = Instant::now();
                 term.draw(|f| ed.render(f, Rect::new(0, 0, 120, 1), Rect::new(0, 1, 120, 49), true, &theme)).unwrap();
-                frames.push(t.elapsed().as_secs_f64() * 1000.0);
+                let total = t.elapsed().as_secs_f64() * 1000.0;
+                let walk = (ed.buffers[0].scopes.extract_time - walk_before).as_secs_f64() * 1000.0;
+                frames.push((total, walk));
                 if !ed.take_parse_pending() {
                     break;
                 }
             }
             firsts.push(frames[0]);
-            longests.push(frames.iter().cloned().fold(0.0, f64::max));
+            longests.push(frames.iter().cloned().fold((0.0, 0.0), |m, x| if x.0 > m.0 { x } else { m }));
+            lasts.push(*frames.last().unwrap());
+            let middle = frames.len().saturating_sub(1).max(1);
+            pendings.push(frames[1.min(frames.len() - 1)..middle].iter().map(|f| f.0).fold(0.0, f64::max));
             counts.push(frames.len() as f64);
         }
         let median = |v: &mut Vec<f64>| {
             v.sort_by(|a, b| a.partial_cmp(b).unwrap());
             v[v.len() / 2]
         };
+        let pair = |v: &Vec<(f64, f64)>| (median(&mut v.iter().map(|p| p.0).collect()), median(&mut v.iter().map(|p| p.1).collect()));
         let (a, r, u) = (median(&mut applies), median(&mut reparses), median(&mut undos));
-        let (f, l, n) = (median(&mut firsts), median(&mut longests), median(&mut counts));
+        let (f, l, c) = (pair(&firsts), pair(&longests), pair(&lasts));
+        let (p, n) = (median(&mut pendings), median(&mut counts));
         eprintln!(
-            "replace all, 10k matches, 40000 tokens: apply {a:.2} ms, reparse {r:.2} ms, undo {u:.2} ms (median of 5); frame first {f:.2} ms, longest {l:.2} ms, frames {n}"
+            "replace all, 10k matches, 40000 tokens: apply {a:.2} ms, reparse {r:.2} ms, undo {u:.2} ms (median of 5); frame total (scope walk): first {:.2} ({:.2}), longest {:.2} ({:.2}), completion {:.2} ({:.2}), largest pending {p:.2}, frames {n}",
+            f.0, f.1, l.0, l.1, c.0, c.1
         );
     }
 

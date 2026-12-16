@@ -270,11 +270,20 @@ pub struct ScopeCache {
     /// Extracted from a tree whose parse was pending.
     stale: bool,
     symbols: Vec<Symbol>,
+    /// Number of tree walks (`extract` calls).
+    #[cfg(test)]
+    pub(crate) extracts: usize,
+    /// Summed time of those walks.
+    #[cfg(test)]
+    pub(crate) extract_time: std::time::Duration,
 }
 
 impl ScopeCache {
     /// The symbols for `rope` at `version`. Cheap per frame unless the
     /// version or language changed, then the tree is reparsed and walked.
+    /// While the parse is pending no tree is walked: the symbols of the last
+    /// walk stay (cleared when the language changed) and the walk runs once
+    /// the parse completes.
     /// No syntax, or a language without a tags query, gives an empty slice.
     pub fn symbols(&mut self, syntax: Option<&mut Syntax>, rope: &Rope, version: u64) -> &[Symbol] {
         let Some(syn) = syntax else {
@@ -284,16 +293,31 @@ impl ScopeCache {
             return &self.symbols;
         };
         let key = (version, syn.def.name);
-        if self.key != Some(key) || (self.stale && !syn.parse_pending()) {
-            self.symbols = if syn.def.tags_query().is_some() {
-                if !syn.parse_pending() {
-                    syn.reparse(rope);
+        let pending = syn.parse_pending();
+        if self.key != Some(key) || (self.stale && !pending) {
+            if pending {
+                // The tree is the old one: keep the last settled symbols, walk once the parse completes.
+                if self.key.map(|k| k.1) != Some(syn.def.name) {
+                    self.symbols.clear();
                 }
-                syn.tree().map(|t| extract(syn.def, t, rope)).unwrap_or_default()
+                self.stale = true;
             } else {
-                Vec::new()
-            };
-            self.stale = syn.parse_pending();
+                self.symbols = if syn.def.tags_query().is_some() {
+                    syn.reparse(rope);
+                    #[cfg(test)]
+                    let t0 = std::time::Instant::now();
+                    let found = syn.tree().map(|t| extract(syn.def, t, rope)).unwrap_or_default();
+                    #[cfg(test)]
+                    {
+                        self.extracts += 1;
+                        self.extract_time += t0.elapsed();
+                    }
+                    found
+                } else {
+                    Vec::new()
+                };
+                self.stale = false;
+            }
             self.key = Some(key);
         }
         &self.symbols
@@ -479,11 +503,14 @@ mod tests {
         assert_ne!(expected, before);
         assert!(expected.iter().any(|(n, _)| n == "g"));
         assert!(!syn.reparse_within(&rope, Instant::now()), "the zero deadline must cut the parse");
+        let walks = cache.extracts;
         let pending = names(cache.symbols(Some(&mut syn), &rope, 2));
         assert!(syn.parse_pending());
-        assert!(!pending.iter().any(|(n, _)| n == "g"), "the old tree has no g");
+        assert_eq!(pending, before, "while pending the last settled symbols stay");
+        assert_eq!(cache.extracts, walks, "no walk while pending");
         while !syn.reparse_within(&rope, Instant::now()) {}
         assert_eq!(names(cache.symbols(Some(&mut syn), &rope, 2)), expected);
+        assert_eq!(cache.extracts, walks + 1, "one walk once settled");
     }
 
     #[cfg(feature = "lang-rust")]
