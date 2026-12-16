@@ -330,6 +330,43 @@ repo root; `V` is the `[package]` version of `Cargo.toml`.
 6. README agreement: `grep -c 'jetl-<version>-x86_64-unknown-linux-gnu.tar.gz.sha256' README.md`
    prints at least 1 (the names of step 5 with the version replaced).
 
+7. Repo root under a hostile `CDPATH`, in a scratch copy:
+
+   ```sh
+   d=$(mktemp -d); mkdir -p "$d/r/scripts" "$d/decoy/r/scripts"
+   cp scripts/release-check.sh "$d/r/scripts/"; cp Cargo.toml CHANGELOG.md "$d/r/"
+   { sed -n '1,/^cd "\$repo"$/p' scripts/package.sh; echo pwd; } > "$d/r/scripts/package-root.sh"
+   (cd "$d" && CDPATH="$d/decoy" bash r/scripts/release-check.sh "v$V" >/dev/null; echo "exit $?"
+    cd "$d" && CDPATH="$d/decoy" bash r/scripts/package-root.sh)
+   ```
+
+   Expect `exit 0` and one line, `$d/r`. To see it bite, in the scratch copy
+   only: `sed -i "s/CDPATH='' cd -- /cd /" "$d"/r/scripts/*.sh`; then
+   `grep -c "CDPATH=''" "$d"/r/scripts/*.sh` prints 0 for both, and the rerun
+   makes `release-check.sh` exit non-zero and `package-root.sh` fail or print a
+   decoy path. Never edit the repo scripts for this.
+8. Tag target check on a scratch origin:
+
+   ```sh
+   R=$PWD; t=$(mktemp -d); git init -q --bare "$t/origin.git"
+   (cd "$t" && git init -q w && cd w && git remote add origin "$t/origin.git" &&
+    git -c user.name=t -c user.email=t@t commit -q --allow-empty -m a &&
+    git -c user.name=t -c user.email=t@t tag -a v1 -m one && git tag v2 &&
+    git push -q origin HEAD:refs/heads/main v1 v2)
+   yq -r '.jobs.release.steps[] | select(.name=="Check tag target") | .run' "$R/.github/workflows/release.yml" > "$t/check.sh"
+   cd "$t/w"; S=$(git rev-parse HEAD)
+   for g in v1 v2 v9; do GITHUB_REF_NAME=$g GITHUB_SHA=$S bash -eo pipefail "$t/check.sh"; echo "$g exit $?"; done
+   ```
+
+   Expect `v1 exit 0`, `v2 exit 0`, and for the absent `v9` an
+   `::error::tag v9 on origin points at nothing, ...` line and `v9 exit 1`.
+   Then move the tag on the scratch origin only: a second empty commit,
+   `git tag -f -a v1 -m moved`, `git push -q -f origin v1`; `v1` with the old
+   `S` prints the `::error::` line and exits 1. To see the fallback bite,
+   `sed '/\[\[ -n "\$target" \]\] ||/d' "$t/check.sh" > "$t/check-bad.sh"`: with
+   `check-bad.sh` the lightweight `v2` exits 1 (before the move, `v1` still
+   exits 0). Return to the repo root afterwards (`cd "$R"`).
+
 ## Manual: the tmux harness
 
 Behavior that needs a real terminal (rendering, mouse, focus, timing) is
