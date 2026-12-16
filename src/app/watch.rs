@@ -38,8 +38,9 @@ impl LinkWatch {
     }
 }
 
-/// The held watchers to keep: newest first, one watcher per wanted target the new watcher does
-/// not cover. Held order is kept in the result.
+/// The held watchers to keep: every wanted target the new watcher does not cover stays covered by
+/// at least one kept watcher, newest first. A watcher is kept whole, so two kept watchers may both
+/// cover one target. Held order is kept in the result.
 fn still_needed<W>(held: Vec<(W, Vec<PathBuf>)>, wanted: &[PathBuf], watched: &[PathBuf]) -> Vec<(W, Vec<PathBuf>)> {
     let mut uncovered: Vec<&PathBuf> = wanted.iter().filter(|p| !watched.contains(p)).collect();
     let mut kept = Vec::new();
@@ -100,6 +101,14 @@ impl App {
         self.link_watch.tabs = tabs;
         let targets = link_targets(&self.editor.buffers, &self.workspace.root);
         if targets == self.link_watch.targets {
+            // The wanted set is the newest watcher's: a watcher kept for a target that is no
+            // longer wanted is released without starting a new one.
+            if self.link_watch.watchers.len() > 1 {
+                let newest = self.link_watch.watchers.pop();
+                let mut watchers = still_needed(std::mem::take(&mut self.link_watch.watchers), &targets, &self.link_watch.targets);
+                watchers.extend(newest);
+                self.link_watch.watchers = watchers;
+            }
             return;
         }
         if targets.is_empty() {
@@ -292,5 +301,8 @@ mod tests {
         assert_eq!(kept(vec![(1, vec![a.clone(), b.clone()]), (2, vec![a.clone(), c.clone()])], &all, &[b.clone(), c.clone()]), vec![2]);
         // order kept
         assert_eq!(kept(vec![(1, vec![a.clone()]), (2, vec![b.clone()])], &all, std::slice::from_ref(&c)), vec![1, 2]);
+        // both kept: each covers its own uncovered target, and both cover `a`
+        let held = vec![(1, vec![a.clone(), b.clone()]), (2, vec![a.clone(), c.clone()])];
+        assert_eq!(kept(held, &all, &[]), vec![1, 2]);
     }
 }

@@ -3557,6 +3557,58 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn closing_the_tab_of_a_kept_watchers_target_releases_that_watcher() {
+        use std::os::unix::fs::PermissionsExt;
+        let (mut app, dir) = test_app("link-watch-release");
+        let outside =
+            std::fs::canonicalize(std::env::temp_dir()).unwrap().join(format!("jetl-test-link-watch-release-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&outside);
+        let (d1, d2) = (outside.join("d1"), outside.join("d2"));
+        std::fs::create_dir_all(&d1).unwrap();
+        std::fs::create_dir_all(&d2).unwrap();
+        let g = app.workspace.generation;
+        let open = |app: &mut App, name: &str, target: &std::path::Path| {
+            std::fs::write(target, "A\n").unwrap();
+            let link = app.workspace.root.join(name);
+            std::os::unix::fs::symlink(target, &link).unwrap();
+            app.handle_msg(AppMsg::FileLoaded {
+                generation: g,
+                path: link.clone(),
+                mtime: crate::editor::buffer::file_mtime(&link),
+                result: Ok(b"A\n".to_vec()),
+                focus: true,
+                view: None,
+            });
+        };
+        let (t1, t2) = (d1.join("t.txt"), d2.join("t.txt"));
+        app.config.files.watch = true;
+        open(&mut app, "l1.txt", &t1);
+        app.watch_link_targets();
+        std::fs::set_permissions(&d1, std::fs::Permissions::from_mode(0o300)).unwrap();
+        if std::fs::read_dir(&d1).is_ok() {
+            eprintln!("skipped: needs a non-root user, chmod does not bite as root");
+            let _ = std::fs::remove_dir_all(&outside);
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        }
+        open(&mut app, "l2.txt", &t2);
+        app.watch_link_targets();
+        std::fs::set_permissions(&d1, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(app.link_watch.held(), 2);
+        // Close l1: t1 is no longer wanted, the wanted set equals the stored one.
+        let gid = app.editor.focused_group().id;
+        app.editor.activate_slot(gid, 0);
+        app.perform(Action::Editor(EditorAction::CloseTab));
+        app.watch_link_targets();
+        // Mutation caught: the early return on an unchanged wanted set keeps the old watcher.
+        assert_eq!(app.link_watch.targets(), std::slice::from_ref(&t2));
+        assert_eq!(app.link_watch.held(), 1);
+        let _ = std::fs::remove_dir_all(&outside);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[tokio::test]
     async fn outside_change_never_replaces_an_open_dialog() {
         use crate::files::watch::Changes;
