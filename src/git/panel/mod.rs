@@ -751,9 +751,11 @@ impl GitPanel {
 
     pub fn handle_mouse(&mut self, m: &Mouse, _area: Rect, cx: &mut Ctx) -> bool {
         let p = Position::new(m.x, m.y);
+        if matches!(m.kind, MouseEventKind::Down(_)) {
+            self.resizing = None;
+        }
         match m.kind {
             MouseEventKind::Down(MouseButton::Left) => {
-                self.resizing = None;
                 if let Some((split, _, left)) = self.seps.iter().find(|(_, r, _)| r.contains(p)).copied() {
                     self.resizing = Some((split, left));
                     return true;
@@ -766,7 +768,6 @@ impl GitPanel {
                 true
             }
             MouseEventKind::Down(MouseButton::Right) => {
-                self.resizing = None;
                 if self.tab == GitTab::Log {
                     self.click_log_tab(m, p, cx);
                 }

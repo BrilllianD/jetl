@@ -30,7 +30,7 @@ pub struct GitSplits {
 }
 
 impl GitSplits {
-    #[cfg_attr(not(test), allow(dead_code))] // no product reader yet (C3 accessor)
+    #[cfg(test)]
     pub fn get(&self, s: GitSplit) -> Option<u16> {
         match s {
             GitSplit::Branches => self.branches,

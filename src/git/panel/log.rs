@@ -1229,6 +1229,27 @@ mod tests {
     }
 
     #[test]
+    fn a_middle_press_ends_a_separator_resize() {
+        use crate::event::Mouse;
+        use crate::git::panel::split::draw;
+        use crossterm::event::{KeyModifiers, MouseButton, MouseEventKind};
+        use ratatui::layout::Rect;
+        let ev = |kind, x, y| Mouse { kind, x, y, clicks: 1, mods: KeyModifiers::NONE };
+        let mut p = panel();
+        draw(&mut p, 120, 20);
+        let (sep, y) = (p.log_rect.right(), p.log_rect.y + 1);
+        for (k, x) in [
+            (MouseEventKind::Down(MouseButton::Left), sep),
+            (MouseEventKind::Down(MouseButton::Middle), sep),
+            (MouseEventKind::Drag(MouseButton::Left), sep + 5),
+        ] {
+            with_cx(|cx| p.handle_mouse(&ev(k, x, y), Rect::default(), cx));
+        }
+        assert!(p.resizing.is_none());
+        assert_eq!(p.splits.log, None);
+    }
+
+    #[test]
     fn drag_moves_the_log_separator_and_a_click_beside_it_selects() {
         use crate::event::Mouse;
         use crate::git::panel::split::draw;
@@ -1236,6 +1257,10 @@ mod tests {
         use ratatui::layout::Rect;
         let ev = |kind, x, y| Mouse { kind, x, y, clicks: 1, mods: KeyModifiers::NONE };
         let mut p = panel();
+        let mut second = p.log[0].clone();
+        second.commit.sha = "b".repeat(40);
+        p.log.push(second);
+        p.log_list.set_len(2);
         let buf = draw(&mut p, 120, 20);
         let (w0, sep, y) = (p.log_rect.width, p.log_rect.right(), p.log_rect.y);
         assert_eq!(buf[(sep, y)].symbol(), "\u{2502}");
@@ -1256,9 +1281,9 @@ mod tests {
         let w1 = p.log_rect.width;
         p.area = Area::Files;
         let x = p.log_rect.right() - 1;
-        gesture(&mut p, x, y, 4);
+        gesture(&mut p, x, y + 1, 4);
         assert_eq!(p.area, Area::Log);
-        assert_eq!(p.log_list.selected, 0);
+        assert_eq!(p.log_list.selected, 1);
         assert_eq!(p.log_rect.width, w1);
         let x = p.log_rect.right() + 1;
         gesture(&mut p, x, y, 4);
