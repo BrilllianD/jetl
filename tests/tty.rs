@@ -90,6 +90,17 @@ fn cooked_check_reads_only_the_stty_section() {
 /// How often `run_session` sends its key while the alternate screen is up.
 const KEY_EVERY: Duration = Duration::from_millis(500);
 
+/// Whether to send the key now, and how long to wait for output after that.
+fn key_step(last_key: Option<Instant>, now: Instant, active: bool) -> (bool, Duration) {
+    if !active {
+        return (false, KEY_EVERY);
+    }
+    match last_key {
+        Some(t) if now < t + KEY_EVERY => (false, t + KEY_EVERY - now),
+        _ => (true, KEY_EVERY),
+    }
+}
+
 /// Run jetl on a PTY under `sh`, send `key` until the alternate screen is left, return all output
 /// (jetl's, then its exit status as `jetl-status=N`, then `stty -a` of the terminal it gave back, between
 /// the lines `jetl-stty-begin` and `jetl-stty-end`).
@@ -139,18 +150,17 @@ fn run_session(dir: &Path, key: &[u8]) -> String {
             panic!("jetl did not exit: {:?}", String::from_utf8_lossy(&out));
         }
         let now = Instant::now();
-        let next_due = last_key.map(|t| t + KEY_EVERY).filter(|d| *d > now);
-        let wait = next_due.map_or(KEY_EVERY, |d| d - now).min(deadline.saturating_duration_since(now));
-        match rx.recv_timeout(wait) {
+        let active = contains(&out, b"\x1b[?1049h") && !contains(&out, b"\x1b[?1049l");
+        let (send, wait) = key_step(last_key, now, active);
+        if send {
+            last_key = Some(now);
+            let _ = writer.write_all(key);
+            let _ = writer.flush();
+        }
+        match rx.recv_timeout(wait.min(deadline.saturating_duration_since(now))) {
             Ok(chunk) => out.extend_from_slice(&chunk),
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
-        }
-        let due = last_key.is_none_or(|t| t.elapsed() >= KEY_EVERY);
-        if due && contains(&out, b"\x1b[?1049h") && !contains(&out, b"\x1b[?1049l") {
-            last_key = Some(Instant::now());
-            let _ = writer.write_all(key);
-            let _ = writer.flush();
         }
     }
     // The output ended; the child must exit before the same deadline.
@@ -252,4 +262,33 @@ fn doctor_takes_a_root_and_exits_1_when_a_tool_is_missing() {
     let stderr = String::from_utf8_lossy(&bad.stderr).into_owned();
     assert!(!bad.status.success(), "{stderr}");
     assert!(stderr.contains("cannot open"), "{stderr}");
+}
+
+#[test]
+fn an_overdue_key_is_sent_before_the_wait() {
+    let t0 = Instant::now();
+    let ms = Duration::from_millis;
+    assert_eq!(key_step(None, t0, true), (true, KEY_EVERY));
+    assert_eq!(key_step(Some(t0), t0 + ms(100), true), (false, ms(400)));
+    assert_eq!(key_step(Some(t0), t0 + KEY_EVERY, true), (true, KEY_EVERY));
+    assert_eq!(key_step(Some(t0), t0 + ms(600), true), (true, KEY_EVERY), "an overdue key goes out before the wait");
+    assert_eq!(key_step(Some(t0), t0 + ms(600), false), (false, KEY_EVERY));
+}
+
+#[test]
+fn temp_dir_is_removed_when_its_test_panics() {
+    let path = std::env::temp_dir().join(format!("jetl-tty-tempdir-{}", std::process::id()));
+    let expected = path.clone();
+    let result = std::panic::catch_unwind(move || {
+        let dir = TempDir::new("jetl-tty-tempdir");
+        assert_eq!(dir.path(), expected);
+        let sub = dir.path().join("home/config/jetl");
+        std::fs::create_dir_all(&sub).unwrap();
+        let file = sub.join("config.toml");
+        std::fs::write(&file, "x").unwrap();
+        assert!(file.exists());
+        panic!("test body panics");
+    });
+    assert!(result.is_err());
+    assert!(!path.exists(), "TempDir leaked {} after a panic", path.display());
 }
