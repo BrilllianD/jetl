@@ -2887,13 +2887,14 @@ mod tests {
         assert_eq!(ed.focused_group().sticky.rows.len(), 2);
         let pending_fn_row = ed.focused_group().sticky.rows[1].0;
         let mut n = 0;
+        let mut settled = None;
         while ed.take_parse_pending() {
             n += 1;
             assert!(n < 100_000, "the parse never settled");
-            draw(&mut ed);
+            // The last draw of the loop is the one that cleared the pending flag.
+            settled = Some(draw(&mut ed));
         }
-        place(&mut ed);
-        let settled = draw(&mut ed);
+        let settled = settled.expect("at least one pending draw");
         assert!(!ed.buffers[0].syntax.as_ref().unwrap().parse_pending());
         let mut fresh = setup(&ed.buffers[0].text());
         place(&mut fresh);
@@ -3704,27 +3705,25 @@ mod tests {
             v.sort_by(|a, b| a.partial_cmp(b).unwrap());
             v[v.len() / 2]
         };
-        let pair = |v: &Vec<(f64, f64)>| (median(&mut v.iter().map(|p| p.0).collect()), median(&mut v.iter().map(|p| p.1).collect()));
+        let trio = |v: &Vec<(f64, f64)>| {
+            (
+                median(&mut v.iter().map(|p| p.0).collect()),
+                median(&mut v.iter().map(|p| p.1).collect()),
+                median(&mut v.iter().map(|p| p.0 - p.1).collect()),
+            )
+        };
         let (a, r, u) = (median(&mut applies), median(&mut reparses), median(&mut undos));
-        let (f, l, c) = (pair(&firsts), pair(&longests), pair(&lasts));
+        let (f, l, c) = (trio(&firsts), trio(&longests), trio(&lasts));
         let n = median(&mut counts);
         let p = if pendings.is_empty() {
             "none".to_string()
         } else {
-            let (t, w) = pair(&pendings);
-            format!("{t:.2} ({w:.2}, rest {:.2})", t - w)
+            let (t, w, rest) = trio(&pendings);
+            format!("{t:.2} ({w:.2}, rest {rest:.2})")
         };
         eprintln!(
             "replace all, 10k matches, 40000 tokens: apply {a:.2} ms, reparse {r:.2} ms, undo {u:.2} ms (median of 5); frame total (scope walk, rest): first {:.2} ({:.2}, {:.2}), longest {:.2} ({:.2}, {:.2}), completion {:.2} ({:.2}, {:.2}), largest pending {p}, frames {n}",
-            f.0,
-            f.1,
-            f.0 - f.1,
-            l.0,
-            l.1,
-            l.0 - l.1,
-            c.0,
-            c.1,
-            c.0 - c.1
+            f.0, f.1, f.2, l.0, l.1, l.2, c.0, c.1, c.2
         );
     }
 

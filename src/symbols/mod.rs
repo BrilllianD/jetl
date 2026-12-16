@@ -267,7 +267,8 @@ pub fn enclosing(symbols: &[Symbol], line: usize) -> Vec<&Symbol> {
 pub struct ScopeCache {
     /// Buffer version and language name the symbols were extracted for.
     key: Option<(u64, &'static str)>,
-    /// Extracted from a tree whose parse was pending.
+    /// Set while the parse is pending: `symbols` holds the last settled walk (empty
+    /// after a language change) and the walk runs once the parse completes.
     stale: bool,
     symbols: Vec<Symbol>,
     /// Number of tree walks (`extract` calls).
