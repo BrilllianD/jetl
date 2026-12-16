@@ -35,17 +35,27 @@ pub struct Ask {
     pub lines: Vec<String>,
 }
 
-/// The build id of the running binary's path, so a reinstalled binary replaces its daemon.
+/// The build id of the binary this process runs: length and mtime of `/proc/self/exe`, so a
+/// binary replaced after exec never makes an old daemon advertise the new build. The path on
+/// disk is used only where `/proc/self/exe` cannot be stat'ed.
 pub fn build_id() -> String {
-    build_id_of(&exe_path())
+    build_id_from(Path::new("/proc/self/exe"), &exe_path())
 }
 
-/// Byte length and mtime (ns) of `exe`, `"0 0"` when it cannot be stat'ed: the identity of the
-/// binary on disk, not of the running one. Wire compatibility is `PROTOCOL`.
+/// Byte length and mtime (ns) of `exe`, `"0 0"` when it cannot be stat'ed: the client's identity
+/// of the binary on disk; the daemon's is `build_id`, of the loaded binary. Wire compatibility is
+/// `PROTOCOL`.
 pub fn build_id_of(exe: &Path) -> String {
-    let Ok(meta) = std::fs::metadata(exe) else {
-        return "0 0".to_string();
-    };
+    std::fs::metadata(exe).map_or_else(|_| "0 0".to_string(), |m| id_of(&m))
+}
+
+/// The identity of the binary the process runs: `loaded` when it can be stat'ed, `fallback` only
+/// when it cannot, `"0 0"` when neither can.
+fn build_id_from(loaded: &Path, fallback: &Path) -> String {
+    std::fs::metadata(loaded).or_else(|_| std::fs::metadata(fallback)).map_or_else(|_| "0 0".to_string(), |m| id_of(&m))
+}
+
+fn id_of(meta: &std::fs::Metadata) -> String {
     let nanos = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
     format!("{} {}", meta.len(), nanos)
 }
@@ -231,6 +241,32 @@ mod tests {
         assert_eq!(build_id_of(&f), "3 1500000001");
         assert_eq!(build_id_of(&dir.join("missing")), "0 0");
         assert_eq!(build_id(), build_id_of(&exe_path()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Catches: `build_id_from` stat'ing the fallback first or ignoring the loaded path (a replaced
+    /// binary's id would be advertised by the old daemon).
+    #[test]
+    fn build_id_from_prefers_the_loaded_binary() {
+        let dir = tmp("buildidfrom");
+        std::fs::create_dir_all(&dir).unwrap();
+        let (a, b, missing) = (dir.join("a"), dir.join("b"), dir.join("missing"));
+        std::fs::write(&a, b"a").unwrap();
+        std::fs::write(&b, b"bbb").unwrap();
+        for (f, ns) in [(&a, 1_000_000_001), (&b, 2_000_000_002)] {
+            std::fs::File::options()
+                .write(true)
+                .open(f)
+                .unwrap()
+                .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_nanos(ns))
+                .unwrap();
+        }
+        assert_ne!(build_id_of(&a), build_id_of(&b));
+        assert_eq!(build_id_from(&a, &b), build_id_of(&a));
+        assert_eq!(build_id_from(&missing, &b), build_id_of(&b));
+        assert_eq!(build_id_from(&missing, &missing), "0 0");
+        #[cfg(target_os = "linux")]
+        assert_eq!(build_id(), build_id_of(Path::new("/proc/self/exe")));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
