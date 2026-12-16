@@ -42,9 +42,11 @@ mod commit;
 mod file_tree;
 mod log;
 mod shelf;
+mod split;
 mod stash;
 
 use log::{CommitAction, LogFilterPart};
+use split::{GitSplit, GitSplits};
 use stash::StashAction;
 
 /// Stored in sessions (`SessionLayout::git_tab`); add variants, never
@@ -223,6 +225,12 @@ pub struct GitPanel {
     shelf_rows_rect: Rect,
     shelf_files_rect: Rect,
     console_rect: Rect,
+    /// Stored pane widths; `None` is today's formula.
+    splits: GitSplits,
+    /// Separator column of each shown split and the x of the pane left of it; rebuilt every render.
+    seps: Vec<(GitSplit, Rect, u16)>,
+    /// The split being dragged and its pane-left x.
+    resizing: Option<(GitSplit, u16)>,
 }
 
 impl Default for GitPanel {
@@ -299,6 +307,9 @@ impl GitPanel {
             shelf_rows_rect: Rect::default(),
             shelf_files_rect: Rect::default(),
             console_rect: Rect::default(),
+            splits: GitSplits::default(),
+            seps: Vec::new(),
+            resizing: None,
         }
     }
 
@@ -728,10 +739,25 @@ impl GitPanel {
         }
     }
 
+    #[expect(dead_code, reason = "read and restored by the session, run 42 Slice 3")]
+    pub fn splits(&self) -> GitSplits {
+        self.splits
+    }
+
+    #[expect(dead_code, reason = "read and restored by the session, run 42 Slice 3")]
+    pub fn set_splits(&mut self, s: GitSplits) {
+        self.splits = s;
+    }
+
     pub fn handle_mouse(&mut self, m: &Mouse, _area: Rect, cx: &mut Ctx) -> bool {
         let p = Position::new(m.x, m.y);
         match m.kind {
             MouseEventKind::Down(MouseButton::Left) => {
+                self.resizing = None;
+                if let Some((split, _, left)) = self.seps.iter().find(|(_, r, _)| r.contains(p)).copied() {
+                    self.resizing = Some((split, left));
+                    return true;
+                }
                 if let Some(btn) = self.hits.iter().find(|(_, r)| r.contains(p)).map(|(b, _)| *b) {
                     self.click_button(btn, cx);
                     return true;
@@ -740,9 +766,20 @@ impl GitPanel {
                 true
             }
             MouseEventKind::Down(MouseButton::Right) => {
+                self.resizing = None;
                 if self.tab == GitTab::Log {
                     self.click_log_tab(m, p, cx);
                 }
+                true
+            }
+            MouseEventKind::Drag(MouseButton::Left) if self.resizing.is_some() => {
+                if let Some((split, left)) = self.resizing {
+                    self.splits.set(split, Some(m.x.saturating_sub(left)));
+                }
+                true
+            }
+            MouseEventKind::Up(_) if self.resizing.is_some() => {
+                self.resizing = None;
                 true
             }
             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
@@ -860,6 +897,7 @@ impl GitPanel {
         let inner = block.inner(area);
         frame.render_widget(block, area);
         self.hits.clear();
+        self.seps.clear();
         for r in [
             &mut self.changes_rect,
             &mut self.message_rect,

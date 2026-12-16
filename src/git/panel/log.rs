@@ -10,6 +10,7 @@ use ratatui::style::{Modifier, Style};
 use unicode_width::UnicodeWidthStr;
 
 use super::file_tree::{FileTree, TreeNode};
+use super::split::{GitSplit, pane_cols};
 use super::{Area, Btn, GitPanel, GitTab, put, render_diff, render_diff_header};
 use crate::actions::{Action, GitAction};
 use crate::config::theme::Theme;
@@ -800,7 +801,9 @@ impl GitPanel {
         }
         let body = Rect::new(body.x, body.y + 1, body.width, body.height.saturating_sub(1));
         let pw = super::branches::pane_width(body.width, !self.branches.is_empty());
+        let pw = if pw > 0 { pane_cols(self.splits.branches, body.width, pw) } else { 0 };
         let body = if pw > 0 {
+            self.seps.push((GitSplit::Branches, Rect::new(body.x + pw, body.y, 1, body.height), body.x));
             self.render_branches(buf, Rect::new(body.x, body.y, pw, body.height), focused && self.area == Area::Branches, theme, git);
             for y in body.y..body.bottom() {
                 buf[(body.x + pw, y)].set_symbol("│").set_style(theme.splitter);
@@ -813,11 +816,12 @@ impl GitPanel {
             }
             body
         };
-        let left_w = if body.width >= 70 { body.width * 3 / 5 } else { body.width };
+        let left_w = if body.width >= 70 { pane_cols(self.splits.log, body.width, body.width * 3 / 5) } else { body.width };
         self.log_rect = Rect::new(body.x, body.y, left_w, body.height);
         self.render_log_list(buf, self.log_rect, focused && self.area == Area::Log, theme);
         if body.width > left_w + 1 {
             let sep_x = body.x + left_w;
+            self.seps.push((GitSplit::Log, Rect::new(sep_x, body.y, 1, body.height), body.x));
             for y in body.y..body.bottom() {
                 buf[(sep_x, y)].set_symbol("│").set_style(theme.splitter);
             }
@@ -1182,6 +1186,25 @@ mod tests {
         ];
         p.set_log_details(&sha, Ok(CommitDetails { sha: sha.clone(), body: String::new(), files }), Path::new("/tmp/root"));
         p
+    }
+
+    #[test]
+    fn log_split_uses_the_stored_width() {
+        use crate::git::panel::split::{GitSplit, draw};
+        use ratatui::layout::Rect;
+        const W: u16 = 120 - 2;
+        let mut p = panel();
+        draw(&mut p, 120, 20);
+        assert_eq!(p.log_rect.width, W * 3 / 5);
+        p.splits.log = Some(30);
+        draw(&mut p, 120, 20);
+        assert_eq!(p.log_rect.width, 30);
+        let sep = Rect::new(p.log_rect.right(), p.log_rect.y, 1, p.log_rect.height);
+        assert!(p.seps.contains(&(GitSplit::Log, sep, p.log_rect.x)), "{:?}", p.seps);
+        p.splits.log = Some(500);
+        draw(&mut p, 120, 20);
+        assert_eq!(p.log_rect.width, W - 11);
+        assert_eq!(p.splits.log, Some(500));
     }
 
     fn labels(effects: &[Effect]) -> Vec<(String, bool)> {
