@@ -10,9 +10,10 @@ use crate::files::watch::{self, Changes, Watcher};
 
 /// Watches the symlink targets outside the root of the open tabs (see
 /// [`App::watch_link_targets`]): the tab paths the targets were computed
-/// from, the wanted targets some held watcher covers, and the watchers with
-/// the targets each covers (the newest last; an older one is kept while it
-/// alone covers a wanted target).
+/// from, the targets the newest watcher covers, and the watchers with the
+/// targets each covers (the newest last; an older one is kept while it alone
+/// covers a wanted target). A target only an older watcher covers is not in
+/// `targets`, so the next tab change retries it.
 #[derive(Debug, Default)]
 pub(super) struct LinkWatch {
     tabs: Vec<PathBuf>,
@@ -37,9 +38,19 @@ impl LinkWatch {
     }
 }
 
-/// The held watchers that still cover a wanted target the new watcher does not.
+/// The held watchers to keep: newest first, one watcher per wanted target the new watcher does
+/// not cover. Held order is kept in the result.
 fn still_needed<W>(held: Vec<(W, Vec<PathBuf>)>, wanted: &[PathBuf], watched: &[PathBuf]) -> Vec<(W, Vec<PathBuf>)> {
-    held.into_iter().filter(|(_, covered)| covered.iter().any(|p| wanted.contains(p) && !watched.contains(p))).collect()
+    let mut uncovered: Vec<&PathBuf> = wanted.iter().filter(|p| !watched.contains(p)).collect();
+    let mut kept = Vec::new();
+    for (w, covered) in held.into_iter().rev() {
+        if covered.iter().any(|p| uncovered.contains(&p)) {
+            uncovered.retain(|u| !covered.contains(u));
+            kept.push((w, covered));
+        }
+    }
+    kept.reverse();
+    kept
 }
 
 /// The canonical targets of the symlink tabs that lie outside the root, sorted and deduplicated.
@@ -97,18 +108,19 @@ impl App {
         } else {
             // Start the new watcher before dropping the old ones, so a write to a retained
             // target is never unwatched. An old watcher stays while it alone covers a wanted
-            // target whose folder the new one could not watch. On failure keep everything,
-            // so the next tab change retries.
+            // target whose folder the new one could not watch. The stored set is the new
+            // watcher's, so such a target is retried on the next tab change. On failure keep
+            // everything, so the next tab change retries.
             match watch::start_targets(&targets, self.workspace.generation, self.bus_tx.clone()) {
                 Ok((w, watched)) => {
                     let mut watchers = still_needed(std::mem::take(&mut self.link_watch.watchers), &targets, &watched);
                     watchers.push((w, watched.clone()));
-                    self.link_watch.targets = targets.iter().filter(|t| watchers.iter().any(|(_, c)| c.contains(t))).cloned().collect();
                     self.link_watch.watchers = watchers;
                     // A write between the tab's read and this registration, or a batch the
                     // replaced watcher still held, is caught here by the mtime check. A kept
                     // watcher never stopped, so only the new one's targets need it.
                     let tabs = linked_tabs(&self.editor.buffers, &watched);
+                    self.link_watch.targets = watched;
                     self.disk_changed(tabs);
                 }
                 Err(e) => {
@@ -260,7 +272,9 @@ mod tests {
     }
 
     // Mutations caught: keep every old watcher (fails b, c), drop every old watcher
-    // (fails a, d), keep when the target is merely in `watched` (fails b).
+    // (fails a, d), keep when the target is merely in `watched` (fails b), walk oldest
+    // first (fails duplicates, overlap), never remove a kept watcher's paths from the
+    // uncovered set (fails duplicates, overlap).
     #[test]
     fn still_needed_keeps_only_watchers_of_uncovered_targets() {
         let (a, b, c) = (p("/a"), p("/b"), p("/c"));
@@ -272,5 +286,11 @@ mod tests {
         assert!(kept(vec![(1, vec![a.clone(), b.clone()])], &all, &all).is_empty());
         assert!(kept(vec![(1, vec![p("/x")])], &[a.clone(), b.clone()], std::slice::from_ref(&a)).is_empty());
         assert_eq!(kept(vec![(1, vec![a.clone()]), (2, vec![b.clone()])], &[a.clone(), b.clone()], std::slice::from_ref(&a)), vec![2]);
+        // duplicates: the newer watcher alone covers the uncovered target
+        assert_eq!(kept(vec![(1, vec![a.clone()]), (2, vec![a.clone()])], &[a.clone(), b.clone()], std::slice::from_ref(&b)), vec![2]);
+        // overlap
+        assert_eq!(kept(vec![(1, vec![a.clone(), b.clone()]), (2, vec![a.clone(), c.clone()])], &all, &[b.clone(), c.clone()]), vec![2]);
+        // order kept
+        assert_eq!(kept(vec![(1, vec![a.clone()]), (2, vec![b.clone()])], &all, std::slice::from_ref(&c)), vec![1, 2]);
     }
 }

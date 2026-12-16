@@ -3471,7 +3471,8 @@ pub(crate) mod tests {
         std::fs::set_permissions(&d1, std::fs::Permissions::from_mode(0o700)).unwrap();
         // Mutation caught: the old link watcher dropped unconditionally on a successful restart.
         assert_eq!(app.link_watch.held(), 2);
-        assert_eq!(app.link_watch.targets(), [t1.clone(), t2]);
+        // The old watcher keeps t1 watched, the stored set holds only the new watcher's, so the next tab change retries t1.
+        assert_eq!(app.link_watch.targets(), std::slice::from_ref(&t2));
         std::fs::write(&t1, "B\n").unwrap();
         set_mtime(&t1, crate::editor::buffer::file_mtime(&t1).unwrap() + Duration::from_secs(5));
         handle_next(&mut app, |m| matches!(m, AppMsg::FsChanged { changes, .. } if changes.paths.contains(&t1))).await;
