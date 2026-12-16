@@ -31,6 +31,7 @@ pub struct EventLogPanel {
 impl EventLogPanel {
     /// Whether new entries move the selection: it is on the last entry and
     /// that row is visible (or the log is empty).
+    #[cfg(test)]
     pub fn following(&self) -> bool {
         self.state.follows_end()
     }

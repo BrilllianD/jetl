@@ -243,6 +243,7 @@ impl GitPanel {
         self.set_log_filter(LogFilter { path: rel.to_string(), ..Default::default() }, cx);
     }
 
+    #[cfg(test)]
     pub fn log_filter(&self) -> &LogFilter {
         &self.log_filter
     }

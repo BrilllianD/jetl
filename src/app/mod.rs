@@ -251,14 +251,14 @@ pub struct App {
     /// `$COLORTERM`); else the theme and the Terminal window's cells use
     /// the 256-color palette. Updated by config hot reload.
     pub(crate) theme_truecolor: bool,
-    pub project: ProjectPanel,
+    pub(crate) project: ProjectPanel,
     pub(crate) worktrees: WorktreePanel,
-    pub git_panel: GitPanel,
-    pub find: crate::files::find_panel::FindPanel,
+    pub(crate) git_panel: GitPanel,
+    pub(crate) find: crate::files::find_panel::FindPanel,
     pub(crate) structure: crate::symbols::panel::StructurePanel,
-    pub event_log: crate::ui::event_log::EventLogPanel,
+    pub(crate) event_log: crate::ui::event_log::EventLogPanel,
     /// Project symbols for Go to Symbol, built after the file index loads.
-    pub symbols: crate::symbols::index::SymbolIndex,
+    pub(crate) symbols: crate::symbols::index::SymbolIndex,
     /// The SCIP index of `[index] scip` (`load_scip`).
     pub(crate) scip: crate::symbols::scip::ScipState,
     /// The lcov report's load state (`[coverage] lcov`, `app/coverage.rs`).
@@ -308,9 +308,9 @@ pub struct App {
     /// The running task, the last one and the picker's tasks.
     pub(crate) run: crate::run::service::RunState,
     pub(crate) debug: crate::dap::service::DebugState<debug::Pick>,
-    pub run_panel: crate::run::panel::RunPanel,
+    pub(crate) run_panel: crate::run::panel::RunPanel,
     /// The Debug window's Console and toolbar.
-    pub debug_panel: crate::dap::panel::DebugPanel,
+    pub(crate) debug_panel: crate::dap::panel::DebugPanel,
     /// The temp file holding the body of the last HTTP request sent (Rerun reads it again).
     http_body: Option<std::path::PathBuf>,
     /// The Problems window over `lsp.diagnostics`.
@@ -320,13 +320,13 @@ pub struct App {
     /// The Tasks window over `yman` (`yman/panel.rs`).
     pub(crate) tasks: crate::yman::panel::TasksPanel,
     /// The TODO window (`files/todo.rs`).
-    pub todo: crate::files::todo::TodoPanel,
+    pub(crate) todo: crate::files::todo::TodoPanel,
     /// The call or type hierarchy shown in the Hierarchy window (`app/hierarchy.rs`).
     pub(crate) hierarchy: Option<crate::lsp::hierarchy::HierarchyTree>,
     /// The Hierarchy window's view state (`ui/hierarchy.rs`).
     pub(crate) hierarchy_panel: crate::ui::hierarchy::HierarchyPanel,
     /// The Terminal window and its shell.
-    pub terminal: crate::terminal::tabs::TerminalTabs,
+    pub(crate) terminal: crate::terminal::tabs::TerminalTabs,
     /// Language servers and the documents open on them.
     pub(crate) lsp: crate::lsp::LspService,
     /// The Quick Documentation popup at the caret (`app/lsp_nav.rs`).

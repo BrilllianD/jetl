@@ -187,6 +187,7 @@ impl Session {
     }
 
     /// The shell's pid.
+    #[cfg(test)]
     pub fn pid(&self) -> u32 {
         self.pid
     }

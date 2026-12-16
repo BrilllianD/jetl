@@ -214,6 +214,7 @@ impl RunPanel {
         self.tests.as_ref()
     }
 
+    #[cfg(test)]
     pub fn view(&self) -> View {
         self.view
     }

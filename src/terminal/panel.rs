@@ -107,6 +107,7 @@ impl TerminalPanel {
     }
 
     /// The shell's pid while it runs.
+    #[cfg(test)]
     pub fn pid(&self) -> Option<u32> {
         self.session.as_ref().map(|s| s.pid())
     }
@@ -228,6 +229,7 @@ impl TerminalPanel {
     }
 
     /// Lines scrolled back from the bottom.
+    #[cfg(test)]
     pub fn scrolled(&self) -> usize {
         self.parser.screen().scrollback()
     }

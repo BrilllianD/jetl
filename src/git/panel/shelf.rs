@@ -45,6 +45,7 @@ impl GitPanel {
         }
     }
 
+    #[cfg(test)]
     pub fn shelf_count(&self) -> usize {
         self.shelf.len()
     }

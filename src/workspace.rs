@@ -47,6 +47,7 @@ impl Workspace {
         self.past.iter().find(|(g, _)| *g == generation).map(|(_, r)| r.as_path())
     }
 
+    #[cfg(test)]
     pub fn name(&self) -> String {
         self.root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| self.root.display().to_string())
     }

@@ -328,6 +328,7 @@ impl FindPanel {
         &self.hits
     }
 
+    #[cfg(test)]
     pub fn hit_count(&self) -> usize {
         self.hits.len()
     }

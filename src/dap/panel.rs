@@ -277,6 +277,7 @@ impl DebugPanel {
     }
 
     /// The selected frame's id and the seq, once per seq, while the Variables tab shows and a frame is selected.
+    #[cfg(test)]
     pub fn scopes_wanted(&mut self) -> Option<(i64, u64)> {
         self.scopes_wanted_for(false)
     }

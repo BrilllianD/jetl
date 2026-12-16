@@ -54,6 +54,7 @@ impl GitPanel {
         self.sync_stash_details(cx);
     }
 
+    #[cfg(test)]
     pub fn stash_count(&self) -> usize {
         self.stashes.len()
     }

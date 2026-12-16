@@ -390,11 +390,6 @@ impl SymbolIndex {
         self.edges.as_ref().is_some_and(|e| e.version == self.data.version)
     }
 
-    /// The last import edges kept, of any version.
-    pub fn import_edges(&self) -> Option<Arc<ImportEdges>> {
-        self.edges.clone()
-    }
-
     /// The snapshot to build import edges from, when they are behind the index, no run is in flight and no build
     /// is: `ImportEdges::build` it off the main thread and give the result to [`SymbolIndex::on_edges`].
     pub fn edges_job(&mut self) -> Option<IndexSnapshot> {

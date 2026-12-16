@@ -144,7 +144,8 @@ impl Search {
                 #[cfg(feature = "structural")]
                 Query::Structural(_) => crate::files::structural::search_file(entry.path(), &bytes, &mut patterns, MAX_HITS - total),
                 #[cfg(not(feature = "structural"))]
-                Query::Structural(_) => Vec::new(),
+                // The pattern source is read only by the `structural` build; this arm finds nothing.
+                Query::Structural(_source) => Vec::new(),
             };
             total += found.len();
             pending.extend(found);

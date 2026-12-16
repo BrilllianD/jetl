@@ -498,6 +498,7 @@ impl ProjectPanel {
         true
     }
 
+    #[cfg(test)]
     pub fn filter(&self) -> &str {
         &self.filter
     }

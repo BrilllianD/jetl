@@ -53,6 +53,7 @@ impl TodoPanel {
         self.started
     }
 
+    #[cfg(test)]
     pub fn scanning(&self) -> bool {
         self.scanning
     }
@@ -119,11 +120,13 @@ impl TodoPanel {
     }
 
     /// Matching lines so far.
+    #[cfg(test)]
     pub fn count(&self) -> usize {
         self.hits.len()
     }
 
     /// Files with matches, in row order.
+    #[cfg(test)]
     pub fn files(&self) -> Vec<PathBuf> {
         hit_rows::files(&self.hits, &self.rows)
     }
