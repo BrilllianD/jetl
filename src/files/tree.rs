@@ -1029,7 +1029,8 @@ mod tests {
     }
 
     /// Prints the cost of building the tree over a 20200-entry directory:
-    /// `sync` (the old reroot, walk and rows on the loop), `walk` alone, and
+    /// `sync` (the whole on-loop build through `ProjectPanel::new`, walk and merge
+    /// in one call; a stand-in for the old reroot, not the old code), `walk` alone, and
     /// the `main thread` cost of a reroot now (the call, the request and the
     /// merge; the walk runs off the loop). Run in release:
     /// `cargo test --release --lib tree_reroot_20k_timing -- --ignored --nocapture`.
@@ -1050,7 +1051,11 @@ mod tests {
             sync.push(ms(t));
             assert_eq!(p.row_names().len(), 20_200);
         }
-        eprintln!("reroot 20k: sync median {:.2} ms, walk median {:.2} ms", median_ms(sync), median_ms(walk));
+        eprintln!(
+            "reroot 20k: on-loop build (walk and merge in one call) median {:.2} ms, walk median {:.2} ms",
+            median_ms(sync),
+            median_ms(walk)
+        );
         let mut p = ProjectPanel::new(root.clone(), false, false);
         let mut main_thread = Vec::new();
         for _ in 0..5 {

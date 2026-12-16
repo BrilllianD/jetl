@@ -98,7 +98,7 @@ and the merge on the loop, not the walk that runs off it.
 |---|---|---|---|---|
 | tree reload_dir (root) | 20k-entry directory | 24.96 | 11.68 | `cargo test --release --lib tree_reload_20k_timing -- --ignored --nocapture` |
 | tree visibility toggle | 20k-entry directory | 23.92 | 12.14 | `cargo test --release --lib tree_reload_20k_timing -- --ignored --nocapture` |
-| tree reroot (switch root; the walk runs off the loop) | 20k-entry directory | 13.91 | 2.28 | `cargo test --release --lib tree_reroot_20k_timing -- --ignored --nocapture` |
+| tree reroot (switch root; the walk runs off the loop; before = the whole build on the loop through `ProjectPanel::new`, walk and merge in one call, measured in the same run as after) | 20k-entry directory | 13.91 | 2.28 | `cargo test --release --lib tree_reroot_20k_timing -- --ignored --nocapture` |
 | tree expand | 20k-entry directory | 16.04 | 2.42 | `cargo test --release --lib tree_expand_20k_timing -- --ignored --nocapture` |
 | tree session expand_paths | 20k-entry directory | 16.07 | 1.05 | `cargo test --release --lib tree_expand_20k_timing -- --ignored --nocapture` |
 | Watch batch (cargo build; watcher thread, the loop gets the filtered `Changes`) | 20 000 `target/` + 10 `src/` paths | 20431.0 | 31.1 | `cargo test --release --lib watch_cargo_build_batch_timing -- --ignored --nocapture` |
