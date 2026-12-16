@@ -12,7 +12,7 @@ use super::selection::Selection;
 use super::syntax::Highlights;
 use super::undo::{Change, TxKind, UndoStack};
 use crate::config::theme::Theme;
-use crate::ui::markdown::Rendered;
+use crate::ui::markdown::{Marks, Rendered};
 
 /// What a preview tab shows: the buffer it renders, the version of that
 /// buffer it rendered and the styles of its text.
@@ -24,6 +24,8 @@ pub struct MarkdownPreview {
     pub version: u64,
     /// Sorted, non-overlapping char ranges of the preview's text.
     pub spans: Vec<(Range<usize>, Style)>,
+    /// The render's line map, links and anchors.
+    pub marks: Marks,
 }
 
 impl MarkdownPreview {
@@ -67,7 +69,7 @@ impl Editor {
         buf.read_only = true;
         buf.indent = super::indent::FileSettings::default().indent(buf.rope(), self.tab_width);
         buf.view.wrap.on = true;
-        buf.preview = Some(MarkdownPreview { source, version, spans: preview_spans(rendered.spans, theme) });
+        buf.preview = Some(MarkdownPreview { source, version, spans: preview_spans(rendered.spans, theme), marks: rendered.marks });
         self.buffers.push(buf);
         let at = self.buffers.len() - 1;
         self.activate_index(at);
@@ -112,6 +114,7 @@ impl Editor {
             b.set_preview_text(&r.text);
             if let Some(p) = b.preview.as_mut() {
                 p.spans = preview_spans(r.spans, theme);
+                p.marks = r.marks;
                 p.version = version;
             }
         }
@@ -177,7 +180,7 @@ mod tests {
     fn highlights_keep_only_the_spans_of_the_window() {
         let rope = ropey::Rope::from_str("aa\nbb\ncc\ndd");
         let (s0, s3) = (Style::default().fg(ratatui::style::Color::Red), Style::default().fg(ratatui::style::Color::Blue));
-        let p = MarkdownPreview { source: 0, version: 0, spans: vec![(0..2, s0), (9..11, s3)] };
+        let p = MarkdownPreview { source: 0, version: 0, spans: vec![(0..2, s0), (9..11, s3)], marks: Marks::default() };
         assert!(p.highlights(&rope, 1..3).spans.is_empty());
         assert_eq!(p.highlights(&rope, 0..1).spans, vec![(0..2, s0)]);
         assert_eq!(p.highlights(&rope, 3..4).spans, vec![(9..11, s3)]);
