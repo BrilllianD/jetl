@@ -1278,6 +1278,21 @@ mod tests {
     }
 
     #[test]
+    #[should_panic(expected = "a preview is the face of one tab")]
+    fn a_preview_faced_twice_fails_the_invariants() {
+        use super::super::preview::MarkdownMode as M;
+        let mut ed = Editor::new(&Config::default());
+        open(&mut ed, "a.md", "# T\n");
+        let (_, preview) = face(&mut ed, M::Preview);
+        act(&mut ed, EditorAction::SplitRight);
+        let face = MdFace { preview, mode: M::Preview, side: Side::Preview, synced: None };
+        let g = ed.focused_group_mut();
+        let slot = g.active.unwrap();
+        g.views[slot].md = Some(face);
+        ed.check_invariants();
+    }
+
+    #[test]
     fn gutter_rects_follow_the_groups() {
         let mut ed = Editor::new(&Config::default());
         draw(&mut ed, 60, 12, false);
