@@ -6,9 +6,10 @@
     cargo clippy --all-targets -- -D warnings
     cargo fmt --check
 
-CI runs the same three commands (`bitbucket-pipelines.yml`,
-`.github/workflows/ci.yml`): fmt and clippy on stable, tests on stable and
-on the MSRV (`rust-version` in `Cargo.toml`).
+CI runs the same three commands (`bitbucket-pipelines.yml` on every push;
+`.github/workflows/ci.yml` only when started by hand from the GitHub Actions
+tab): fmt and clippy on stable, tests on stable and on the MSRV
+(`rust-version` in `Cargo.toml`).
 
 Tests live next to the code (`#[cfg(test)] mod tests`). For anything that
 goes through the app (messages, effects, dialogs, key routing) use

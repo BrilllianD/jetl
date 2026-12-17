@@ -1,8 +1,9 @@
 name: CI
 
+# Disabled on push and pull requests at the owner's request (2026-12-17): the GitHub runner
+# kept failing. Run it by hand from the Actions tab; Bitbucket Pipelines still runs on push.
 on:
-  push:
-  pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
