@@ -582,4 +582,68 @@ mod tests {
         );
         assert_eq!(side(&ed), Side::Preview);
     }
+
+    fn drag(ed: &mut Editor, at: (u16, u16)) {
+        use crossterm::event::{KeyModifiers, MouseButton, MouseEventKind};
+        let m =
+            crate::editor::Mouse { kind: MouseEventKind::Drag(MouseButton::Left), x: at.0, y: at.1, clicks: 1, mods: KeyModifiers::NONE };
+        with_cx(|cx| ed.handle_mouse(&m, Rect::default(), cx));
+    }
+
+    #[test]
+    fn key_check_link_press_beside_selects() {
+        use crate::editor::DragMode;
+        use crossterm::event::KeyModifiers;
+        let (mut ed, _, pv) = faced();
+        draw(&mut ed, 80, 30);
+        let i = ed.index_of_id(pv).unwrap();
+        let (r, l) = {
+            let m = &ed.buffers[i].preview.as_ref().unwrap().marks;
+            (m.links.iter().find(|(_, t)| t == "#b").unwrap().0.clone(), m.anchor_line("b").unwrap())
+        };
+        // A plain press on the link text follows the anchor.
+        let at = cell(&ed, pv, r.start);
+        let fx = press(&mut ed, at, 1, KeyModifiers::NONE);
+        assert!(fx.is_empty(), "{fx:?}");
+        let head = ed.buffers[i].rope().line_to_char(l);
+        assert_eq!(ed.buffers[i].view.sel(), Selection::point(head));
+        draw(&mut ed, 80, 30);
+        assert_eq!(ed.buffers[i].view.scroll_line, l);
+
+        // A press on the char just past the link text selects and starts a drag.
+        ed.buffers[i].view.set_top(crate::editor::rows::Row::line(0));
+        draw(&mut ed, 80, 30);
+        let beside = cell(&ed, pv, r.end);
+        let fx = press(&mut ed, beside, 1, KeyModifiers::NONE);
+        assert!(fx.is_empty(), "{fx:?}");
+        assert_eq!(ed.buffers[i].view.sel(), Selection::point(r.end));
+        assert!(matches!(ed.drag, Some((_, DragMode::Char))), "{:?}", ed.drag);
+        assert_eq!(ed.buffers[i].view.scroll_line, 0);
+        drag(&mut ed, (beside.0 + 3, beside.1));
+        let s = ed.buffers[i].view.sel();
+        assert_eq!((s.anchor, s.head), (r.end, r.end + 3), "{s:?}");
+
+        // Ctrl and Shift on the link do not follow it.
+        ed.buffers[i].view.set_top(crate::editor::rows::Row::line(0));
+        draw(&mut ed, 80, 30);
+        let at = cell(&ed, pv, r.start);
+        let fx = press(&mut ed, at, 1, KeyModifiers::CONTROL);
+        assert!(fx.iter().any(|e| matches!(e, Effect::Lsp(_))), "{fx:?}");
+        assert_eq!(ed.buffers[i].view.scroll_line, 0);
+        ed.buffers[i].view.set_sel(Selection::point(0));
+        press(&mut ed, at, 1, KeyModifiers::SHIFT);
+        let s = ed.buffers[i].view.sel();
+        assert_eq!((s.anchor, s.head), (0, r.start), "{s:?}");
+        assert_eq!(ed.buffers[i].view.scroll_line, 0);
+
+        // A press on "see", then a drag across the link, grows the selection.
+        let see = cell(&ed, pv, 0);
+        let fx = press(&mut ed, see, 1, KeyModifiers::NONE);
+        assert!(fx.is_empty(), "{fx:?}");
+        let over = cell(&ed, pv, r.end + 1);
+        drag(&mut ed, over);
+        let s = ed.buffers[i].view.sel();
+        assert_eq!((s.anchor, s.head), (0, r.end + 1), "{s:?}");
+        assert_eq!(ed.buffers[i].view.scroll_line, 0);
+    }
 }
