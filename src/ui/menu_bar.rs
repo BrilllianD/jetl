@@ -188,6 +188,7 @@ pub const MAIN_MENU: &[(&str, char, &[Row])] = &[
             Item("Inlay Hints", "lsp.toggle_inlay_hints"),
             Item("Coverage", "coverage.toggle"),
             Item("Markdown Preview", "markdown.preview"),
+            Item("Markdown Source / Preview", "markdown.toggle_view"),
             Sep,
             Item("Compare with Clipboard", "editor.compare_with_clipboard"),
             Item("Compare with File…", "editor.compare_with_file"),
@@ -671,6 +672,14 @@ mod tests {
         let (_, _, rows) = MAIN_MENU.iter().find(|m| m.0 == "View").unwrap();
         let at = rows.iter().position(|r| matches!(r, Item("Inlay Hints", "lsp.toggle_inlay_hints"))).unwrap();
         assert!(matches!(rows[at + 1], Item("Coverage", "coverage.toggle")));
+    }
+
+    #[test]
+    fn view_menu_has_markdown_toggle_after_preview() {
+        let (_, _, rows) = MAIN_MENU.iter().find(|m| m.0 == "View").unwrap();
+        let at = rows.iter().position(|r| matches!(r, Item("Markdown Preview", "markdown.preview"))).unwrap();
+        assert!(matches!(rows[at + 1], Item("Markdown Source / Preview", "markdown.toggle_view")));
+        assert!(matches!(rows[at + 2], Sep));
     }
 
     #[test]
