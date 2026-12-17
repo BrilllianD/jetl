@@ -62,6 +62,52 @@ mod tests {
         crate::ui::markdown::render(src, &app.theme).text
     }
 
+    /// Face the shown source tab with a fresh Preview-side preview; returns (source, preview).
+    fn face_preview(app: &mut App) -> (crate::editor::buffer::BufferId, crate::editor::buffer::BufferId) {
+        use crate::editor::preview::MarkdownMode;
+        let source = app.editor.focused_group().tab_id().unwrap();
+        let text = app.editor.buffers[app.editor.index_of_id(source).unwrap()].text();
+        let rendered = crate::ui::markdown::render(&text, &app.theme);
+        let preview = app.editor.new_markdown_preview(source, rendered, &app.theme);
+        let (g, slot) = (app.editor.focused_group().id, app.editor.focused_group().active.unwrap());
+        app.editor.face_markdown(g, slot, preview, MarkdownMode::Preview);
+        (source, preview)
+    }
+
+    #[tokio::test]
+    async fn save_from_the_preview_side_writes_the_source() {
+        let (mut app, dir) = test_app("md-face-save");
+        let path = load(&mut app, "README.md", "# T\n");
+        app.editor.active_buffer_mut().unwrap().select_all();
+        app.perform(Action::Editor(EditorAction::InsertText("edited\n".into())));
+        let (source, preview) = face_preview(&mut app);
+        assert_eq!(active_id(&app), preview);
+        app.perform(Action::Editor(EditorAction::Save));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "edited\n");
+        assert!(!app.editor.buffers[app.editor.index_of_id(source).unwrap()].dirty());
+        assert!(app.dialog.is_none());
+        app.perform(Action::Editor(EditorAction::SaveAs));
+        let Some(crate::ui::dialog::DialogId::SaveAs { id, .. }) = app.dialog.as_ref().map(|d| d.id.clone()) else {
+            panic!("no Save As dialog")
+        };
+        assert_eq!(id, source);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn session_and_hot_exit_keep_the_source_only() {
+        let (mut app, dir) = test_app("md-face-session");
+        load(&mut app, "README.md", "# T\n");
+        app.perform(Action::Editor(EditorAction::InsertText("x".into())));
+        face_preview(&mut app);
+        let set = app.editor_set();
+        assert_eq!(set.files.len(), 1);
+        assert!(set.files[0].path.ends_with("README.md"));
+        assert_eq!(set.active, Some(0));
+        assert_eq!(app.hot_exit_write(), Ok(1));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[tokio::test]
     async fn opens_a_read_only_rendered_preview() {
         let (mut app, dir) = test_app("md-open");

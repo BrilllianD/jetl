@@ -1205,15 +1205,15 @@ impl Editor {
             }
             E::Save => {
                 // An untitled buffer asks where to save it.
-                if let Some(b) = self.active_buffer().filter(|b| b.path.is_none()) {
+                if let Some(b) = self.tab_index().map(|i| &self.buffers[i]).filter(|b| b.path.is_none()) {
                     cx.effects.push(Effect::SaveAs { id: b.id, then: AfterSave::Nothing });
-                } else if let Some(i) = self.active() {
+                } else if let Some(i) = self.tab_index() {
                     self.save_with(i, cx, self.format.on_save);
                 }
                 return true;
             }
             E::SaveAs => {
-                if let Some(b) = self.active_buffer() {
+                if let Some(b) = self.tab_index().map(|i| &self.buffers[i]) {
                     cx.effects.push(Effect::SaveAs { id: b.id, then: AfterSave::Nothing });
                 }
                 return true;
@@ -2089,7 +2089,13 @@ impl Editor {
         theme: &Theme,
     ) {
         // The dragged tab is the shown one of the focused group it came from.
-        let ghost = (self.tab_drop == Some(self.groups[gi].id)).then(|| self.active_buffer().map(|b| b.name.to_string())).flatten();
+        let ghost = (self.tab_drop == Some(self.groups[gi].id))
+            .then(|| {
+                let g = self.focused_group();
+                let v = g.views.get(g.active?)?;
+                Some(groups::tab_label(v, &self.buffers[self.index_of_id(v.id)?]).into_owned())
+            })
+            .flatten();
         let icons = self.file_icons;
         let preview = self.preview();
         let group = &mut self.groups[gi];
@@ -2337,7 +2343,7 @@ fn render_tabs(
     }
     // Keep the active tab visible by advancing the scroll offset.
     let icon_w: u16 = if icons == FileIcons::None { 0 } else { 2 };
-    let widths: Vec<u16> = tabs.iter().map(|(_, b)| b.name.width() as u16 + 5 + icon_w).collect();
+    let widths: Vec<u16> = tabs.iter().map(|(v, b)| groups::tab_label(v, b).width() as u16 + 5 + icon_w).collect();
     group.tab_scroll = group.tab_scroll.min(tabs.len() - 1);
     if let Some(a) = group.active {
         if a < group.tab_scroll {
@@ -2380,8 +2386,9 @@ fn render_tabs(
             cx += 2;
         }
         let name_style = if preview == Some(b.id) { style.add_modifier(Modifier::ITALIC) } else { style };
-        screen.set_stringn(cx, area.y, &b.name, (area.right() - cx) as usize, name_style);
-        cx += b.name.width() as u16 + 1;
+        let label = groups::tab_label(v, b);
+        screen.set_stringn(cx, area.y, &label, (area.right() - cx) as usize, name_style);
+        cx += label.width() as u16 + 1;
         let close_style = if active { style } else { theme.dim.bg(theme.panel_bg) };
         // A pinned tab shows a pin in place of its close button; a click
         // on it unpins.
