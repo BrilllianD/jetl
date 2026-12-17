@@ -469,4 +469,80 @@ mod tests {
         assert_eq!(app.editor.buffers.len(), count);
         let _ = std::fs::remove_dir_all(dir);
     }
+
+    #[tokio::test]
+    async fn key_check_modes_keep_the_source() {
+        let (mut app, dir) = test_app("md-key-check");
+        let path = load(&mut app, "README.md", &fenced());
+        let key = |app: &mut App, a: EditorAction| app.perform(Action::Editor(a));
+        let src = src_id(&app);
+        // 1. an edit first
+        key(&mut app, EditorAction::InsertText("edited ".into()));
+        app.editor.check_invariants();
+        assert!(buf(&app, src).dirty());
+        // 2. Alt+Shift+V: Split
+        key(&mut app, EditorAction::MarkdownPreview);
+        draw(&mut app, 100, 30);
+        app.editor.check_invariants();
+        assert_eq!(app.editor.tab_names(), ["README.md"]);
+        assert!(app.editor.focused_group().split_rects().is_some());
+        let p = face(&app).unwrap().preview;
+        let (before, preview_text) = (buf(&app, src).text(), buf(&app, p).text());
+        key(&mut app, EditorAction::InsertText("k".into()));
+        app.editor.check_invariants();
+        let after = buf(&app, src).text();
+        assert_ne!(after, before);
+        assert_eq!(buf(&app, p).text(), preview_text);
+        draw(&mut app, 100, 30);
+        app.editor.check_invariants();
+        // 3. Preview mode ignores typing
+        app.set_markdown_mode(MarkdownMode::Preview);
+        app.editor.check_invariants();
+        let version = buf(&app, src).version();
+        key(&mut app, EditorAction::InsertText("z".into()));
+        key(&mut app, EditorAction::Backspace);
+        app.editor.check_invariants();
+        assert_eq!((buf(&app, src).text(), buf(&app, src).version()), (after.clone(), version));
+        assert!(app.editor.tab_names()[0].ends_with(" · Preview"));
+        // 4. back to Source: top mapped, text and dirty kept
+        buf_mut(&mut app, p).view.scroll_line = 10;
+        let expect = buf(&app, p).preview.as_ref().unwrap().marks.source_line(10);
+        assert_ne!(expect, 10);
+        app.set_markdown_mode(MarkdownMode::Source);
+        app.editor.check_invariants();
+        let b = buf(&app, src);
+        assert_eq!((b.text(), b.dirty(), b.view.scroll_line), (after.clone(), true, expect));
+        draw(&mut app, 100, 30);
+        app.editor.check_invariants();
+        assert_eq!(buf(&app, src).view.scroll_line, expect);
+        // 5. Save from Preview mode writes the source
+        app.set_markdown_mode(MarkdownMode::Preview);
+        app.editor.check_invariants();
+        key(&mut app, EditorAction::Save);
+        app.editor.check_invariants();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), after);
+        assert!(app.dialog.is_none());
+        assert!(!buf(&app, src).dirty());
+        // 6. SplitRight in Preview mode forks the source, not the preview
+        let count = app.editor.buffers.len();
+        let old = app.editor.focused_group().id;
+        key(&mut app, EditorAction::SplitRight);
+        app.editor.check_invariants();
+        let g = app.editor.focused_group();
+        assert_ne!(g.id, old);
+        assert_eq!((g.tab_id(), g.active_id()), (Some(src), Some(src)));
+        assert!(g.views[g.active.unwrap()].md.is_none());
+        assert_eq!(app.editor.buffers.len(), count);
+        assert_eq!(face(&app), None);
+        key(&mut app, EditorAction::PrevGroup);
+        app.editor.check_invariants();
+        assert_eq!(app.editor.focused_group().id, old);
+        assert_eq!(face(&app).map(|f| f.mode), Some(MarkdownMode::Preview));
+        // 7. closing the faced tab closes its preview, the source stays in the other group
+        key(&mut app, EditorAction::CloseTab);
+        app.editor.check_invariants();
+        assert!(app.editor.markdown_preview_of(src).is_none());
+        assert!(app.editor.index_of_id(src).is_some());
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }
