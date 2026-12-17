@@ -1,12 +1,49 @@
 //! The Markdown mode actions and the tick that keeps previews current.
 
 use super::*;
+use crate::editor::buffer::BufferId;
 use crate::editor::preview::MarkdownMode;
 use crate::editor::rows::Row;
 use crate::editor::selection::Selection;
 
 /// The hint for a buffer that is not Markdown.
 const NEEDS_MARKDOWN: &str = "Markdown preview needs a Markdown file";
+
+/// What following a preview link does (C8).
+#[derive(Debug)]
+enum LinkAction {
+    /// Open this file in a tab.
+    Open(PathBuf),
+    /// Show this text as an info toast.
+    Toast(String),
+}
+
+/// Whether `t` starts with an RFC 3986 scheme: letter, then letters, digits, `+`, `-`, `.`, then `:`.
+fn has_scheme(t: &str) -> bool {
+    let Some((scheme, _)) = t.split_once(':') else { return false };
+    let mut chars = scheme.chars();
+    chars.next().is_some_and(|c| c.is_ascii_alphabetic()) && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+}
+
+/// Each `%XX` with two hex digits becomes that byte; anything else stays.
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' {
+            let hex = b.get(i + 1..i + 3).and_then(|h| std::str::from_utf8(h).ok()).filter(|h| h.bytes().all(|c| c.is_ascii_hexdigit()));
+            if let Some(v) = hex.and_then(|h| u8::from_str_radix(h, 16).ok()) {
+                out.push(v);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
 
 impl App {
     /// `markdown.preview`: Source or Preview becomes Split; Split goes back
@@ -87,6 +124,33 @@ impl App {
             }
         }
         self.dirty_frame = true;
+    }
+
+    /// What a link `target` in the Markdown file `source` means: a `scheme:` target is
+    /// unsupported for now; a path (anchor cut, `%XX` decoded) is resolved against the
+    /// source file's directory, or the workspace root when the source has no path.
+    fn resolve_link(&self, source: BufferId, target: &str) -> LinkAction {
+        if has_scheme(target) {
+            return LinkAction::Toast(format!("Unsupported link: {target}"));
+        }
+        let path_part = target.split('#').next().unwrap_or("");
+        let decoded = percent_decode(path_part);
+        let base = self
+            .editor
+            .index_of_id(source)
+            .and_then(|i| self.editor.buffers[i].path.as_ref())
+            .and_then(|p| p.parent())
+            .map_or_else(|| self.workspace.root.clone(), |p| p.to_path_buf());
+        let full = base.join(&decoded);
+        if full.is_file() { LinkAction::Open(full) } else { LinkAction::Toast(format!("Link target not found: {decoded}")) }
+    }
+
+    /// Follow a link of the preview of `source` (`Effect::MarkdownLink`).
+    pub(super) fn follow_markdown_link(&mut self, source: BufferId, target: &str) {
+        match self.resolve_link(source, target) {
+            LinkAction::Open(p) => self.open_file(p, true),
+            LinkAction::Toast(t) => self.notify(Level::Info, t),
+        }
     }
 
     /// Render again the previews whose source changed (the app tick).
@@ -841,5 +905,60 @@ mod tests {
         app.editor.check_invariants();
         assert_eq!(buf(&app, p).view.scroll_line, want);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn a_file_link_opens_relative_to_the_source() {
+        let (mut app, dir) = test_app("md-link-open");
+        let root = app.workspace.root.clone();
+        std::fs::create_dir_all(root.join("notes/docs")).unwrap();
+        std::fs::write(root.join("notes/docs/a b.md"), "x").unwrap();
+        std::fs::write(root.join("notes/a#b.md"), "x").unwrap();
+        load(&mut app, "notes/README.md", "# R\n");
+        let source = active_id(&app);
+        assert!(matches!(app.resolve_link(source, "docs/a%20b.md#x"), LinkAction::Open(p) if p == root.join("notes/docs/a b.md")));
+        assert!(matches!(app.resolve_link(source, "a%23b.md"), LinkAction::Open(p) if p == root.join("notes/a#b.md")));
+        app.apply_effects(vec![Effect::MarkdownLink { source, target: "docs/a%20b.md".into() }]);
+        loop {
+            let msg = tokio::time::timeout(std::time::Duration::from_secs(5), app.bus_rx.recv())
+                .await
+                .expect("no file load")
+                .expect("bus closed");
+            let loaded = matches!(msg, AppMsg::FileLoaded { .. });
+            app.handle_msg(msg);
+            if loaded {
+                break;
+            }
+        }
+        assert_eq!(app.editor.active_buffer().unwrap().path.as_deref(), Some(root.join("notes/docs/a b.md").as_path()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn other_link_targets_toast() {
+        let (mut app, dir) = test_app("md-link-toast");
+        let root = app.workspace.root.clone();
+        std::fs::create_dir_all(root.join("notes/docs")).unwrap();
+        std::fs::create_dir_all(root.join("docs")).unwrap();
+        std::fs::write(root.join("notes/docs/a b.md"), "x").unwrap();
+        std::fs::write(root.join("docs/a b.md"), "x").unwrap();
+        load(&mut app, "notes/README.md", "# R\n");
+        let source = active_id(&app);
+        let before = app.editor.buffers.len();
+        for (target, text) in [
+            ("missing.md#y", "Link target not found: missing.md"),
+            ("docs", "Link target not found: docs"),
+            ("javascript:alert(1)", "Unsupported link: javascript:alert(1)"),
+        ] {
+            app.follow_markdown_link(source, target);
+            assert_eq!(toasts(&app).last().map(String::as_str), Some(text));
+        }
+        assert_eq!(app.editor.buffers.len(), before);
+        let i = app.editor.open_untitled("u");
+        let untitled = app.editor.buffers[i].id;
+        for id in [untitled, u64::MAX] {
+            assert!(matches!(app.resolve_link(id, "docs/a%20b.md"), LinkAction::Open(p) if p == root.join("docs/a b.md")));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
