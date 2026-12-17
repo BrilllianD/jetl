@@ -997,6 +997,48 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn key_check_only_allowlisted_urls_reach_the_opener() {
+        use crate::util::open_url::opener;
+        fn expected_program() -> &'static str {
+            if cfg!(target_os = "macos") { "open" } else { "xdg-open" }
+        }
+        fn one_arg(cmd: &std::process::Command, url: &str) {
+            assert_eq!(cmd.get_program(), expected_program());
+            assert_eq!(cmd.get_args().collect::<Vec<_>>(), [url]);
+        }
+        for url in [
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "https://e.com/\nrm -rf ~",
+            "https://e.com/\u{7f}",
+            "ftp://e.com",
+            "",
+            "//e.com",
+            "-https://e.com",
+            "sh:x",
+        ] {
+            assert!(opener(url).is_none(), "{url:?}");
+        }
+        for url in ["https://e.com/a b?q=1;rm -rf ~", "Http://E.com", "MAILTO:a@b.c"] {
+            one_arg(&opener(url).unwrap_or_else(|| panic!("{url:?}")), url);
+        }
+
+        let (mut app, dir) = test_app("md-key-check");
+        let root = app.workspace.root.clone();
+        std::fs::create_dir_all(root.join("notes/docs")).unwrap();
+        std::fs::write(root.join("notes/docs/a b.md"), "x").unwrap();
+        load(&mut app, "notes/README.md", "# R\n");
+        let source = active_id(&app);
+        assert!(matches!(app.resolve_link(source, "docs/a%20b.md"), LinkAction::Open(p) if p == root.join("notes/docs/a b.md")));
+        for target in ["javascript:alert(1)", "file:///etc/passwd"] {
+            assert!(matches!(app.resolve_link(source, target), LinkAction::Toast(t) if t.starts_with("Unsupported link: ")), "{target}");
+        }
+        let LinkAction::External(cmd) = app.resolve_link(source, "MAILTO:a@b.c") else { panic!("not External") };
+        one_arg(&cmd, "MAILTO:a@b.c");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
     async fn a_failed_opener_spawn_toasts_an_error() {
         let (mut app, dir) = test_app("md-link-spawn");
         app.spawn_opener(std::process::Command::new("/nonexistent/jetl-no-opener"), "https://e.com".into());
