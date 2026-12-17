@@ -787,4 +787,59 @@ mod tests {
         assert_eq!(buf(&app, p).preview.as_ref().unwrap().version, buf(&app, src).version());
         let _ = std::fs::remove_dir_all(dir);
     }
+
+    /// Click the preview pane of the Split tab, as a user does.
+    fn focus_preview(app: &mut App) {
+        use crossterm::event::{MouseButton, MouseEventKind};
+        draw_ui(app);
+        let aside = app.editor.focused_group().aside_pane().unwrap();
+        mouse(app, MouseEventKind::Down(MouseButton::Left), aside.1);
+        mouse(app, MouseEventKind::Up(MouseButton::Left), aside.1);
+        assert_eq!(face(app).unwrap().side, crate::editor::preview::Side::Preview);
+    }
+
+    #[tokio::test]
+    async fn split_sync_follows_a_focused_preview_that_scrolls_to_its_caret() {
+        let (mut app, dir) = test_app("md-sync-focused");
+        load(&mut app, "README.md", &fenced());
+        app.set_markdown_mode(MarkdownMode::Split);
+        draw(&mut app, 100, 30);
+        let src = src_id(&app);
+        let p = face(&app).unwrap().preview;
+        focus_preview(&mut app);
+        draw(&mut app, 100, 30);
+        assert_eq!(buf(&app, p).view.scroll_line, 0);
+        // A key moves the preview caret far below the view; its draw scrolls it.
+        app.perform(Action::Editor(EditorAction::Move(crate::actions::Motion::DocEnd, false)));
+        draw(&mut app, 100, 30);
+        draw(&mut app, 100, 30);
+        app.editor.check_invariants();
+        let pt = buf(&app, p).view.scroll_line;
+        assert!(pt > 0, "the focused preview scrolled to its caret");
+        let want = buf(&app, p).preview.as_ref().unwrap().marks.source_line(pt);
+        assert_ne!(want, 0);
+        assert_eq!(buf(&app, src).view.scroll_line, want);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn split_sync_keeps_the_mapped_top_when_the_pane_shrinks() {
+        let (mut app, dir) = test_app("md-sync-shrink");
+        load(&mut app, "README.md", &fenced());
+        app.set_markdown_mode(MarkdownMode::Split);
+        draw(&mut app, 100, 30);
+        let src = src_id(&app);
+        let p = face(&app).unwrap().preview;
+        // The source top moves; the preview caret sits near the bottom of the
+        // view that top maps to, so it is on screen at 30 rows and off at 14.
+        buf_mut(&mut app, src).view.scroll_line = 40;
+        let want = buf(&app, p).preview.as_ref().unwrap().marks.preview_line(40);
+        assert!(want > 0, "the mapped top is below the first line");
+        let at = buf(&app, p).rope().line_to_char(want + 20);
+        buf_mut(&mut app, p).view.sels = Selections::single(Selection::point(at));
+        draw(&mut app, 100, 14);
+        app.editor.check_invariants();
+        assert_eq!(buf(&app, p).view.scroll_line, want);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

@@ -215,15 +215,20 @@ pub(super) struct ScrollSync {
     source: BufferId,
     preview: BufferId,
     expect: Option<usize>,
+    /// The preview's top before its own draw, when the preview is drawn after
+    /// the follow step: a scroll the draw makes (a caret moved past the edge)
+    /// then stays pending for the next frame's sync.
+    preview_pre: Option<usize>,
 }
 
 /// Move the top of `b` to `line` and pin its follow key, so the render does
 /// not scroll it back to its caret.
 fn pin_top(b: &mut Buffer, line: usize) {
     use super::rows::Row;
-    let (w, h) = b.view.follow_key.map_or((0, 0), |k| (k.2, k.3));
     b.view.set_top(Row::line(line.min(b.len_lines() - 1)));
-    b.view.follow_key = Some((b.view.sel().head, b.version(), w, h));
+    // Size (0, 0): no caret is on screen at that size, so a pane that also
+    // resized on this frame is not scrolled back to its caret by `view::render`.
+    b.view.follow_key = Some((b.view.sel().head, b.version(), 0, 0));
 }
 
 impl Editor {
@@ -245,7 +250,7 @@ impl Editor {
             }
             Some((ss, _)) => Some(ss),
         };
-        Some(ScrollSync { source, preview: face.preview, expect })
+        Some(ScrollSync { source, preview: face.preview, expect, preview_pre: None })
     }
 
     /// After the source is drawn: a source whose top moved moves the preview.
@@ -259,10 +264,15 @@ impl Editor {
         pin_top(&mut self.buffers[pi], line);
     }
 
+    /// After the follow step, before the focused preview is drawn: note its top.
+    pub(super) fn scroll_sync_hold_preview(&self, s: &mut ScrollSync) {
+        s.preview_pre = self.index_of_id(s.preview).map(|pi| self.buffers[pi].view.scroll_line);
+    }
+
     /// After both panes are drawn: remember both tops.
     pub(super) fn scroll_sync_end(&mut self, gi: usize, s: &ScrollSync) {
         let (Some(si), Some(pi)) = (self.index_of_id(s.source), self.index_of_id(s.preview)) else { return };
-        let tops = (self.buffers[si].view.scroll_line, self.buffers[pi].view.scroll_line);
+        let tops = (self.buffers[si].view.scroll_line, s.preview_pre.unwrap_or(self.buffers[pi].view.scroll_line));
         let g = &mut self.groups[gi];
         if let Some(f) = g.active.and_then(|a| g.views.get_mut(a)).and_then(|v| v.md.as_mut())
             && f.preview == s.preview

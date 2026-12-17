@@ -2198,8 +2198,9 @@ impl Editor {
             sync = self.scroll_sync_start(tab, &f);
             if f.side == preview::Side::Preview {
                 self.render_aside(frame, gi, other_id, other, follow, theme);
-                if let Some(s) = &sync {
+                if let Some(s) = &mut sync {
                     self.scroll_sync_follow(s);
+                    self.scroll_sync_hold_preview(s);
                 }
             } else {
                 aside = Some((other_id, other));
