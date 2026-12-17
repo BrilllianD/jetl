@@ -217,9 +217,9 @@ pub(super) struct ScrollSync {
     source: BufferId,
     preview: BufferId,
     expect: Option<usize>,
-    /// The preview's top before its own draw, when the preview is drawn after
-    /// the follow step: a scroll the draw makes (a caret moved past the edge)
-    /// then stays pending for the next frame's sync.
+    /// The preview's top before its own draw, noted on both paths after the
+    /// follow step: a scroll that draw makes (a caret moved past the edge, a
+    /// resize) is recorded as unsettled and asks for one more frame.
     preview_pre: Option<usize>,
 }
 
@@ -275,12 +275,19 @@ impl Editor {
     pub(super) fn scroll_sync_end(&mut self, gi: usize, s: &ScrollSync) {
         let (Some(si), Some(pi)) = (self.index_of_id(s.source), self.index_of_id(s.preview)) else { return };
         let tops = (self.buffers[si].view.scroll_line, s.preview_pre.unwrap_or(self.buffers[pi].view.scroll_line));
+        let moved = s.preview_pre.is_some_and(|pre| pre != self.buffers[pi].view.scroll_line);
         let g = &mut self.groups[gi];
         if let Some(f) = g.active.and_then(|a| g.views.get_mut(a)).and_then(|v| v.md.as_mut())
             && f.preview == s.preview
         {
             f.synced = Some(tops);
+            self.frame_sync_pending |= moved;
         }
+    }
+
+    /// Whether a drawn Split pair needs one more frame to settle; reading clears it.
+    pub fn take_sync_pending(&mut self) -> bool {
+        std::mem::take(&mut self.frame_sync_pending)
     }
 }
 
@@ -573,7 +580,8 @@ mod tests {
         let fx = press(&mut ed, at, 2, KeyModifiers::NONE);
         assert!(!follows(&fx), "{fx:?}");
         let s = ed.buffers[i].view.sel();
-        assert!(!s.is_empty() && s.range().start >= ch, "the word is selected: {s:?}");
+        assert_eq!(s.range(), ch..ch + 1, "the word is selected: {s:?}");
+        assert_eq!(ed.buffers[i].rope().slice(s.range()).to_string(), "w");
     }
 
     #[test]
@@ -602,6 +610,72 @@ mod tests {
             "{fx:?}"
         );
         assert_eq!(side(&ed), Side::Preview);
+    }
+
+    fn split_ed() -> (Editor, BufferId, BufferId) {
+        let theme = Theme::default();
+        let mut ed = Editor::new(&crate::config::Config::default());
+        let text = src_text();
+        ed.open_text(PathBuf::from("/tmp/a.md"), &text, false, &theme);
+        let src = ed.focused_group().tab_id().unwrap();
+        let pv = ed.new_markdown_preview(src, crate::ui::markdown::render(&text, &theme), &theme);
+        let slot = ed.focused_group().active.unwrap();
+        ed.face_markdown(ed.focused, slot, pv, MarkdownMode::Split);
+        (ed, src, pv)
+    }
+
+    fn top(ed: &Editor, id: BufferId) -> usize {
+        ed.buffers[ed.index_of_id(id).unwrap()].view.scroll_line
+    }
+
+    fn source_line_of_preview_top(ed: &Editor, pv: BufferId) -> usize {
+        let p = ed.buffers[ed.index_of_id(pv).unwrap()].preview.as_ref().unwrap();
+        p.marks.source_line(top(ed, pv))
+    }
+
+    #[test]
+    fn split_sync_asks_for_a_frame_after_a_focused_preview_scrolls() {
+        use crossterm::event::KeyModifiers;
+        let (mut ed, src, pv) = split_ed();
+        draw(&mut ed, 100, 30);
+        let (_, pane) = ed.focused_group().aside_pane().expect("a split");
+        press(&mut ed, (pane.right() - 2, pane.y), 1, KeyModifiers::NONE);
+        draw(&mut ed, 100, 30);
+        assert!(!ed.take_sync_pending());
+        let i = ed.index_of_id(pv).unwrap();
+        let len = ed.buffers[i].rope().len_chars();
+        ed.buffers[i].view.set_sel(Selection::point(len));
+        draw(&mut ed, 100, 30);
+        assert!(top(&ed, pv) > 0);
+        assert_eq!(top(&ed, src), 0);
+        assert!(ed.take_sync_pending());
+        draw(&mut ed, 100, 30);
+        let want = source_line_of_preview_top(&ed, pv);
+        assert_ne!(want, 0);
+        assert_eq!(top(&ed, src), want);
+        draw(&mut ed, 100, 30);
+        assert!(!ed.take_sync_pending());
+    }
+
+    #[test]
+    fn split_sync_follows_an_aside_preview_that_scrolls_on_resize() {
+        let (mut ed, src, pv) = split_ed();
+        draw(&mut ed, 100, 30);
+        let i = ed.index_of_id(pv).unwrap();
+        let at = ed.buffers[i].rope().line_to_char(20);
+        ed.buffers[i].view.set_sel(Selection::point(at));
+        draw(&mut ed, 100, 30);
+        assert_eq!(top(&ed, pv), 0);
+        assert!(!ed.take_sync_pending());
+        draw(&mut ed, 100, 14);
+        assert!(top(&ed, pv) > 0);
+        assert!(ed.take_sync_pending());
+        draw(&mut ed, 100, 14);
+        let want = source_line_of_preview_top(&ed, pv);
+        assert_ne!(want, 0);
+        assert_eq!(top(&ed, src), want);
+        draw(&mut ed, 100, 14);
+        assert!(!ed.take_sync_pending());
     }
 
     fn drag(ed: &mut Editor, at: (u16, u16)) -> Vec<Effect> {

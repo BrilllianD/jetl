@@ -146,6 +146,8 @@ pub struct Editor {
     clean_reload_queue: std::collections::VecDeque<CleanText>,
     /// A group drawn by the last `render` left its buffer's parse pending; the loop draws again.
     frame_parse_pending: bool,
+    /// A Split preview's own draw moved its top this frame; the source follows on the next one.
+    frame_sync_pending: bool,
     /// The preview tab: its buffer and the buffer's `version()` when it was
     /// marked. Read through `preview()`, which drops it once the buffer
     /// changed.
@@ -290,6 +292,7 @@ impl Editor {
             clean_reload_seq: 0,
             clean_reload_queue: std::collections::VecDeque::new(),
             frame_parse_pending: false,
+            frame_sync_pending: false,
             preview_tab: None,
             find_action: None,
             groups: vec![TabGroup::new(0)],
@@ -2294,10 +2297,11 @@ impl Editor {
         {
             frame.set_cursor_position((x, y));
         }
-        if let Some(s) = &sync
+        if let Some(s) = &mut sync
             && aside.is_some()
         {
             self.scroll_sync_follow(s);
+            self.scroll_sync_hold_preview(s);
         }
         if let Some((id, pane)) = aside {
             self.render_aside(frame, gi, id, pane, follow, theme);

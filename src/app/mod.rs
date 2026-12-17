@@ -718,7 +718,7 @@ impl App {
         loop {
             let wake = pacer.next().filter(|_| self.dirty_frame);
             let reloads = self.editor.clean_reloads_pending();
-            let parsing = self.editor.take_parse_pending();
+            let parsing = self.editor.take_parse_pending() | self.editor.take_sync_pending();
             let mut urgent = false;
             tokio::select! {
                 ev = events.next() => {
@@ -734,7 +734,7 @@ impl App {
                 _ = tick.tick() => self.on_tick(),
                 // Queued clean reloads: ready at once, so each turn applies one budget's worth, then input and the draw get theirs.
                 _ = std::future::ready(()), if reloads => self.clean_reload_turn(),
-                // A parse cut short by the frame budget: do not wait; the draw below resumes it.
+                // A parse cut short by the frame budget, or a Split pair whose preview moved during its draw: do not wait; the draw below resumes it.
                 _ = std::future::ready(()), if parsing => {}
                 // A frame held back by the budget; tokio builds a disabled branch's future too, hence the `unwrap_or_else`.
                 _ = tokio::time::sleep_until(tokio::time::Instant::from_std(wake.unwrap_or_else(Instant::now))), if wake.is_some() => {}
