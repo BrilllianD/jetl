@@ -282,9 +282,11 @@ mod tests {
     #[tokio::test]
     async fn markdown_open_default_is_source() {
         let (mut app, dir) = test_app("md-open-default");
-        load(&mut app, "README.md", "# T\n\nx\n");
+        let readme = load(&mut app, "README.md", "# T\n\nx\n");
+        assert_eq!(app.editor.active_buffer().unwrap().path.as_deref(), Some(readme.as_path()));
         assert_eq!(app.markdown_mode(), MarkdownMode::Source);
-        load(&mut app, "main.rs", "fn main() {}\n");
+        let main = load(&mut app, "main.rs", "fn main() {}\n");
+        assert_eq!(app.editor.active_buffer().unwrap().path.as_deref(), Some(main.as_path()));
         assert_eq!(app.markdown_mode(), MarkdownMode::Source);
         assert!(app.editor.buffers.iter().all(|b| b.preview.is_none()));
         assert!(!toasts(&app).iter().any(|t| t == NEEDS_MARKDOWN), "{:?}", toasts(&app));
