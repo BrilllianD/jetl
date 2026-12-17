@@ -1173,6 +1173,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn key_check_no_mailto_attachment_reaches_the_opener() {
+        fn expected_program() -> &'static str {
+            if cfg!(target_os = "macos") { "open" } else { "xdg-open" }
+        }
+        fn one_arg(cmd: &std::process::Command, url: &str) {
+            assert_eq!(cmd.get_program(), expected_program());
+            assert_eq!(cmd.get_args().collect::<Vec<_>>(), [url]);
+        }
+        let (mut app, dir) = test_app("md-key-check-attach");
+        load(&mut app, "README.md", "# R\n");
+        let source = active_id(&app);
+        for url in [
+            "mailto:a@b.c?attach=/etc/passwd",
+            "MAILTO:a@b.c?x=1&Attachment=f",
+            "mailto:a@b.c?%61ttach=f",
+            "mailto:a@b.c#?attach=/home/u/.ssh/id_rsa",
+            "mailto:a@b.c?subject=x#&attach=f",
+            "mailto:a@b.c? attach=f",
+            "mailto:a@b.c?%20attach=f",
+            "mailto:a@b.c?subject=x%26attach=f",
+            "mailto:a@b.c?%2561ttach=f",
+        ] {
+            let LinkAction::Toast(t) = app.resolve_link(source, url) else { panic!("not Toast: {url}") };
+            assert_eq!(t, format!("Unsupported link: {url}"));
+        }
+        for url in ["mailto:a@b.c?subject=hi&body=x", "https://e.com/?attach=f", "http://e.com/a"] {
+            let LinkAction::External(cmd) = app.resolve_link(source, url) else { panic!("not External: {url}") };
+            one_arg(&cmd, url);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
     async fn a_failed_opener_spawn_toasts_an_error() {
         let (mut app, dir) = test_app("md-link-spawn");
         app.spawn_opener(std::process::Command::new("/nonexistent/jetl-no-opener"), "https://e.com".into());
