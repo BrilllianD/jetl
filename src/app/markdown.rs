@@ -32,7 +32,9 @@ impl App {
             return;
         }
         let Some(si) = self.editor.index_of_id(src) else { return };
-        if !crate::editor::preview::is_markdown(&self.editor.buffers[si]) {
+        let faced = self.editor.focused_group().views[slot].md.is_some();
+        // A faced tab whose path no longer says Markdown (Save As) must still reach Source.
+        if !crate::editor::preview::is_markdown(&self.editor.buffers[si]) && !(faced && mode == MarkdownMode::Source) {
             self.lsp_hint(NEEDS_MARKDOWN);
             return;
         }
@@ -47,6 +49,9 @@ impl App {
             let line = p.marks.source_line(self.editor.buffers[pi].view.scroll_line);
             let b = &mut self.editor.buffers[si];
             b.view.set_top(Row::line(line.min(b.len_lines() - 1)));
+            // The mapped top stays: the next draw must not scroll back to the caret.
+            let (head, version) = (b.view.sel().head, b.version());
+            b.view.follow_key = b.view.follow_key.map(|(_, _, w, h)| (head, version, w, h));
         }
         match (face, mode) {
             (_, MarkdownMode::Source) => {
@@ -187,8 +192,10 @@ mod tests {
         assert!(face(&app).is_none());
         assert_eq!(app.editor.buffers.len(), count);
         preview(&mut app);
+        app.editor.check_invariants();
         let p = face(&app).unwrap().preview;
         app.set_markdown_mode(MarkdownMode::Preview);
+        app.editor.check_invariants();
         preview(&mut app);
         app.editor.check_invariants();
         let f = face(&app).unwrap();
@@ -214,6 +221,7 @@ mod tests {
         let src: String = (0..60).map(|i| format!("# h{i}\n")).collect();
         load(&mut app, "README.md", &src);
         preview(&mut app);
+        app.editor.check_invariants();
         let pid = face(&app).unwrap().preview;
         {
             let b = buf_mut(&mut app, pid);
@@ -249,6 +257,7 @@ mod tests {
         let old_src = "# a\ntext\n";
         load(&mut app, "README.md", old_src);
         preview(&mut app);
+        app.editor.check_invariants();
         let pid = face(&app).unwrap().preview;
         assert_eq!(buf(&app, pid).preview.as_ref().unwrap().marks, crate::ui::markdown::render(old_src, &theme).marks);
         app.editor.active_buffer_mut().unwrap().view.sels = Selections::single(Selection::point(0));
@@ -301,6 +310,7 @@ mod tests {
         load(&mut app, "README.md", "# Title\n");
         let source = app.editor.active_buffer().unwrap().version();
         app.set_markdown_mode(MarkdownMode::Preview);
+        app.editor.check_invariants();
         let pid = face(&app).unwrap().preview;
         let mut theme = app.theme.clone();
         let marked = ratatui::style::Color::Rgb(1, 2, 3);
@@ -321,6 +331,7 @@ mod tests {
         let (mut app, dir) = test_app("md-session");
         let path = load(&mut app, "README.md", "# Title\n");
         preview(&mut app);
+        app.editor.check_invariants();
         let files = app.session().files;
         assert_eq!(files.iter().map(|f| f.path.clone()).collect::<Vec<_>>(), vec![path]);
         let _ = std::fs::remove_dir_all(dir);
@@ -394,6 +405,7 @@ mod tests {
         let src = src_id(&app);
         let (count, text) = (app.editor.buffers.len(), buf(&app, src).text());
         app.set_markdown_mode(MarkdownMode::Preview);
+        app.editor.check_invariants();
         let p = face(&app).unwrap().preview;
         buf_mut(&mut app, p).view.scroll_line = 10;
         let expect = buf(&app, p).preview.as_ref().unwrap().marks.source_line(10);
@@ -406,6 +418,50 @@ mod tests {
         assert!(app.editor.index_of_id(p).is_none());
         assert_eq!(app.editor.buffers.len(), count);
         assert_eq!((b.text(), b.dirty()), (text, false));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn a_faced_tab_saved_as_text_still_returns_to_source() {
+        let (mut app, dir) = test_app("md-mode-saveas");
+        load(&mut app, "README.md", "# Title\n");
+        let (src, count) = (src_id(&app), app.editor.buffers.len());
+        app.set_markdown_mode(MarkdownMode::Split);
+        app.editor.check_invariants();
+        let p = face(&app).unwrap().preview;
+        // What Save As does: the path changes and the language is detected again.
+        let b = buf_mut(&mut app, src);
+        b.path = Some(dir.join("x.txt"));
+        b.syntax = None;
+        b.detected_language = None;
+        assert!(!crate::editor::preview::is_markdown(b));
+        app.set_markdown_mode(MarkdownMode::Source);
+        app.editor.check_invariants();
+        assert!(face(&app).is_none());
+        assert!(app.editor.index_of_id(p).is_none());
+        assert_eq!(app.editor.buffers.len(), count);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn preview_to_source_keeps_the_mapped_top_after_an_edit() {
+        let (mut app, dir) = test_app("md-mode-edited-top");
+        load(&mut app, "README.md", &fenced());
+        let src = src_id(&app);
+        draw(&mut app, 80, 10);
+        let at = app.editor.active_buffer().unwrap().rope().line_to_char(0);
+        app.editor.active_buffer_mut().unwrap().view.sels = Selections::single(Selection::point(at));
+        app.perform(Action::Editor(EditorAction::InsertText("x".into())));
+        app.set_markdown_mode(MarkdownMode::Preview);
+        draw(&mut app, 80, 10);
+        let p = face(&app).unwrap().preview;
+        buf_mut(&mut app, p).view.scroll_line = 40;
+        let expect = buf(&app, p).preview.as_ref().unwrap().marks.source_line(40);
+        assert!(expect > 20);
+        app.set_markdown_mode(MarkdownMode::Source);
+        app.editor.check_invariants();
+        draw(&mut app, 80, 10);
+        assert_eq!(buf(&app, src).view.scroll_line, expect);
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -427,8 +483,10 @@ mod tests {
         assert_eq!(buf(&app, p).text(), render_text(&app, &text));
         assert_eq!(buf(&app, src).view.scroll_line, 7);
         assert_eq!(app.editor.buffers.len(), count + 1);
+        buf_mut(&mut app, p).view.scroll_line = 5;
         app.set_markdown_mode(MarkdownMode::Preview);
         app.editor.check_invariants();
+        assert_eq!(buf(&app, p).view.scroll_line, 5);
         let f = face(&app).unwrap();
         assert_eq!((f.preview, f.mode, f.side), (p, MarkdownMode::Preview, Side::Preview));
         assert_eq!(app.editor.buffers.len(), count + 1);
@@ -455,6 +513,7 @@ mod tests {
         for mode in [MarkdownMode::Split, MarkdownMode::Preview] {
             app.toasts = Default::default();
             app.set_markdown_mode(mode);
+            app.editor.check_invariants();
             assert!(toasts(&app).iter().any(|t| t == NEEDS_MARKDOWN), "{:?}", toasts(&app));
             assert_eq!(app.editor.buffers.len(), count);
             assert!(face(&app).is_none());
