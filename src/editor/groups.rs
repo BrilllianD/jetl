@@ -1464,6 +1464,81 @@ mod tests {
     }
 
     #[test]
+    fn key_check_split_pointer_goes_to_the_pane_under_it() {
+        use super::super::preview::MarkdownMode as M;
+        use crate::editor::fold::tests::editor::mouse;
+        use crossterm::event::{KeyModifiers, MouseButton as B, MouseEventKind as K};
+        let none = KeyModifiers::NONE;
+        let mut ed = Editor::new(&Config::default());
+        let text: String = (0..120).map(|i| format!("alpha beta {i}\n\n")).collect();
+        open(&mut ed, "a.md", &text);
+        let (source, preview) = face(&mut ed, M::Split);
+        draw(&mut ed, 81, 20, false);
+        let side = |ed: &Editor| {
+            let g = ed.focused_group();
+            g.views[g.active.unwrap()].md.as_ref().unwrap().side
+        };
+        let head = |ed: &Editor, id| ed.buffers[ed.index_of_id(id).unwrap()].view.sel().head;
+        let top = |ed: &Editor, id| ed.buffers[ed.index_of_id(id).unwrap()].view.top();
+
+        // Step 1: the panes share the body.
+        let [src, sep, prev] = ed.focused_group().split_rects().unwrap();
+        assert_eq!(src.width + prev.width, 80);
+        assert_eq!(sep.x, 40);
+
+        // Step 2: a press in the preview flips and maps with the preview's rect.
+        let k = 3u16;
+        let first = ed.buffers[ed.index_of_id(preview).unwrap()].rope().line(0).to_string();
+        assert!(first.trim_end().chars().count() > usize::from(k));
+        let before = head(&ed, source);
+        assert_eq!(before, 0);
+        let (_, r) = ed.focused_group().aside.unwrap();
+        mouse(&mut ed, K::Down(B::Left), (r.x + k, r.y), none);
+        mouse(&mut ed, K::Up(B::Left), (r.x + k, r.y), none);
+        ed.check_invariants();
+        assert_eq!(side(&ed), Side::Preview);
+        assert_eq!(head(&ed, preview), usize::from(k));
+        assert_eq!(head(&ed, source), before);
+
+        // Step 3: with no redraw, a press in the source maps with the source's rect.
+        let (_, r) = ed.focused_group().aside.unwrap();
+        mouse(&mut ed, K::Down(B::Left), (r.x + 2, r.y + 2), none);
+        mouse(&mut ed, K::Up(B::Left), (r.x + 2, r.y + 2), none);
+        ed.check_invariants();
+        assert_eq!(side(&ed), Side::Source);
+        let sb = &ed.buffers[ed.index_of_id(source).unwrap()];
+        assert_eq!(sb.view.sel().head, sb.rope().line_to_char(2) + 2);
+        assert_eq!(head(&ed, preview), usize::from(k));
+
+        // Step 4: the wheel over the source pane moves only the source.
+        draw(&mut ed, 81, 20, false);
+        let (_, r) = ed.focused_group().aside.unwrap();
+        mouse(&mut ed, K::Down(B::Left), (r.x + 1, r.y), none);
+        mouse(&mut ed, K::Up(B::Left), (r.x + 1, r.y), none);
+        assert_eq!(side(&ed), Side::Preview);
+        draw(&mut ed, 81, 20, false);
+        let (_, r) = ed.focused_group().aside.unwrap();
+        let (st, pt) = (top(&ed, source), top(&ed, preview));
+        mouse(&mut ed, K::ScrollDown, (r.x + 1, r.y + 1), none);
+        ed.check_invariants();
+        assert!(top(&ed, source).line > st.line);
+        assert_eq!(top(&ed, preview), pt);
+        assert_eq!(side(&ed), Side::Preview);
+
+        // Step 5: too narrow for two panes.
+        draw(&mut ed, 40, 20, false);
+        assert!(ed.focused_group().aside.is_none());
+        assert!(ed.focused_group().split_rects().is_none());
+        assert_eq!(ed.text_area().right(), 40);
+        let s = side(&ed);
+        mouse(&mut ed, K::Down(B::Left), (5, 5), none);
+        mouse(&mut ed, K::Down(B::Left), (35, 5), none);
+        assert_eq!(side(&ed), s);
+        draw(&mut ed, 41, 20, false);
+        assert!(ed.focused_group().aside.is_some());
+    }
+
+    #[test]
     fn a_faced_tab_sends_keys_to_its_side() {
         use super::super::preview::MarkdownMode as M;
         let mut ed = Editor::new(&Config::default());
