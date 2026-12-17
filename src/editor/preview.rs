@@ -137,7 +137,6 @@ impl Editor {
 
     /// Remove the face of tab `slot` of group `g`; the caller closes the
     /// returned preview.
-    #[allow(dead_code, reason = "Slice 14 adds the mode switch")]
     pub fn unface(&mut self, g: super::groups::GroupId, slot: usize) -> Option<BufferId> {
         self.group_mut(g)?.views.get_mut(slot)?.md.take().map(|f| f.preview)
     }

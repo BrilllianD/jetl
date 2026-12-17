@@ -815,7 +815,7 @@ impl Editor {
         let Some(id) = self.groups[gi].views.get(slot).map(|v| v.id) else { return };
         if g == self.focused
             && self.groups[gi].active == Some(slot)
-            && let Some(here) = self.active_buffer().map(nav_pos)
+            && let Some(here) = self.tab_index().map(|i| nav_pos(&self.buffers[i]))
         {
             self.nav.push(here);
         }
@@ -843,10 +843,18 @@ impl Editor {
         if let Some((g, slot)) = self.face_of(id) {
             self.unface(g, slot);
         }
+        // The same in the layout a conflict resolver put aside.
+        if let Some(m) = &mut self.merge {
+            for v in m.saved.groups.iter_mut().flat_map(|g| &mut g.views) {
+                if v.md.as_ref().is_some_and(|f| f.preview == id) {
+                    v.md = None;
+                }
+            }
+        }
         self.park_bookmarks(i);
         self.park_breakpoints(i);
         // Back from the next tab reopens the closed one.
-        if self.active() == Some(i) {
+        if self.tab_index() == Some(i) {
             self.nav.push(nav_pos(&self.buffers[i]));
         }
         let mut previews = Vec::new();
@@ -1107,6 +1115,12 @@ impl Editor {
         to
     }
 
+    /// Faced previews: tabs in the groups and in a resolver's saved layout.
+    fn faces(&self) -> usize {
+        let saved = self.merge.as_ref().map_or(&[][..], |m| &m.saved.groups[..]);
+        self.groups.iter().chain(saved).flat_map(|g| &g.views).filter(|v| v.md.is_some()).count()
+    }
+
     /// Close the least recently used buffers while more than
     /// `editor.max_tabs` are open (0: no limit). Only clean buffers without
     /// a pinned tab that no group shows are closed; when none is left the
@@ -1114,9 +1128,7 @@ impl Editor {
     /// session restore.
     pub fn enforce_tab_limit(&mut self) -> usize {
         let mut closed = 0;
-        while self.max_tabs > 0
-            && self.buffers.len() - self.groups.iter().flat_map(|g| &g.views).filter(|v| v.md.is_some()).count() > self.max_tabs
-        {
+        while self.max_tabs > 0 && self.buffers.len() - self.faces() > self.max_tabs {
             let shown: Vec<BufferId> = self.groups.iter().filter_map(TabGroup::tab_id).collect();
             let pinned = |id: BufferId| self.groups.iter().any(|g| g.views.iter().any(|v| v.id == id && v.pinned));
             let victim = self.mru.iter().rev().filter_map(|id| self.index_of_id(*id)).find(|&i| {
@@ -1373,6 +1385,7 @@ mod tests {
         act(&mut ed, EditorAction::PrevGroup);
         let (source, _) = face(&mut ed, M::Preview);
         act(&mut ed, EditorAction::CloseTab);
+        ed.check_invariants();
         assert!(ed.markdown_preview_of(source).is_none());
         assert_eq!(ed.buffers.len(), 1);
         assert!(ed.groups.iter().flat_map(|g| &g.views).all(|v| v.md.is_none()));
@@ -1383,8 +1396,53 @@ mod tests {
         act(&mut ed, EditorAction::PrevGroup);
         let (source, _) = face(&mut ed, M::Preview);
         act(&mut ed, EditorAction::Unsplit);
+        ed.check_invariants();
         assert!(ed.markdown_preview_of(source).is_none());
         assert_eq!(ed.buffers.len(), 1);
+    }
+
+    #[test]
+    fn closing_a_preview_faced_tab_keeps_back_working() {
+        use super::super::preview::MarkdownMode as M;
+        let mut ed = Editor::new(&Config::default());
+        open(&mut ed, "b.txt", "b\n");
+        open(&mut ed, "a.md", "# T\n");
+        face(&mut ed, M::Preview);
+        act(&mut ed, EditorAction::CloseTab);
+        let fx = act(&mut ed, EditorAction::NavBack);
+        assert!(matches!(fx.as_slice(), [Effect::OpenFile(p)] if p == std::path::Path::new("/tmp/a.md")), "{fx:?}");
+    }
+
+    #[test]
+    fn closing_a_preview_clears_the_face_saved_by_a_resolver() {
+        use super::super::preview::MarkdownMode as M;
+        use crate::git::merge::MergeTexts;
+        let mut ed = Editor::new(&Config::default());
+        open(&mut ed, "a.md", "# T\n");
+        let (_, preview) = face(&mut ed, M::Preview);
+        let texts = MergeTexts { base: "a\n".into(), ours: "b\n".into(), theirs: "c\n".into() };
+        ed.open_merge(PathBuf::from("/tmp/m.rs"), "m.rs".into(), texts, ["a".into(), "b".into()], String::new(), &Theme::default());
+        ed.force_close(ed.index_of_id(preview).unwrap());
+        ed.check_invariants();
+        assert!(ed.merge.as_ref().unwrap().saved.groups.iter().flat_map(|g| &g.views).all(|v| v.md.is_none()));
+    }
+
+    #[test]
+    fn tab_limit_counts_faces_saved_by_a_resolver() {
+        use super::super::preview::MarkdownMode as M;
+        use crate::git::merge::MergeTexts;
+        let mut config = Config::default();
+        config.editor.max_tabs = 5;
+        let mut ed = Editor::new(&config);
+        open(&mut ed, "b.txt", "b\n");
+        open(&mut ed, "a.md", "# T\n");
+        face(&mut ed, M::Preview);
+        let texts = MergeTexts { base: "a\n".into(), ours: "b\n".into(), theirs: "c\n".into() };
+        ed.open_merge(PathBuf::from("/tmp/m.rs"), "m.rs".into(), texts, ["a".into(), "b".into()], String::new(), &Theme::default());
+        // b.txt, a.md and the resolver's three panes fit the limit; the preview does not count.
+        assert_eq!(ed.buffers.len(), 6);
+        assert_eq!(ed.enforce_tab_limit(), 0);
+        assert!(ed.index_of(&PathBuf::from("/tmp/b.txt")).is_some());
     }
 
     #[test]
@@ -1409,6 +1467,7 @@ mod tests {
         let (source, preview) = face(&mut ed, M::Preview);
         let left = ed.focused;
         act(&mut ed, EditorAction::MoveTabToOppositeGroup);
+        ed.check_invariants();
         assert_ne!(ed.focused, left);
         let g = ed.focused_group();
         assert_eq!(g.views[g.active.unwrap()].md.as_ref().map(|f| f.preview), Some(preview));
