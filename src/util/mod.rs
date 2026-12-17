@@ -4,6 +4,7 @@ pub mod format;
 pub mod fs;
 pub mod hash;
 pub mod named_store;
+pub mod open_url;
 pub mod proc;
 pub mod seq;
 pub mod text;

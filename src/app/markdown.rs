@@ -16,6 +16,8 @@ enum LinkAction {
     Open(PathBuf),
     /// Show this text as an info toast.
     Toast(String),
+    /// Start the platform opener with this command.
+    External(std::process::Command),
 }
 
 /// Whether `t` starts with an RFC 3986 scheme: letter, then letters, digits, `+`, `-`, `.`, then `:`.
@@ -127,11 +129,14 @@ impl App {
     }
 
     /// What a link `target` in the Markdown file `source` means: a `scheme:` target is
-    /// unsupported for now; a path (anchor cut, `%XX` decoded) is resolved against the
+    /// opened by the platform opener when allowlisted (C8), else unsupported; a path (anchor cut, `%XX` decoded) is resolved against the
     /// source file's directory, or the workspace root when the source has no path.
     fn resolve_link(&self, source: BufferId, target: &str) -> LinkAction {
         if has_scheme(target) {
-            return LinkAction::Toast(format!("Unsupported link: {target}"));
+            return match crate::util::open_url::opener(target) {
+                Some(cmd) => LinkAction::External(cmd),
+                None => LinkAction::Toast(format!("Unsupported link: {target}")),
+            };
         }
         let path_part = target.split('#').next().unwrap_or("");
         let decoded = percent_decode(path_part);
@@ -150,7 +155,24 @@ impl App {
         match self.resolve_link(source, target) {
             LinkAction::Open(p) => self.open_file(p, true),
             LinkAction::Toast(t) => self.notify(Level::Info, t),
+            LinkAction::External(cmd) => self.spawn_opener(cmd, target.to_string()),
         }
+    }
+
+    /// Run the opener off the loop and wait for it; a spawn error comes back as an error toast.
+    fn spawn_opener(&self, cmd: std::process::Command, url: String) {
+        let mut cmd = tokio::process::Command::from(cmd);
+        let tx = self.bus_tx.clone();
+        tokio::spawn(async move {
+            match cmd.spawn() {
+                Ok(mut child) => {
+                    let _ = child.wait().await;
+                }
+                Err(e) => {
+                    let _ = tx.send(AppMsg::Notify(Level::Error, format!("Cannot open {url}: {e}")));
+                }
+            }
+        });
     }
 
     /// Render again the previews whose source changed (the app tick).
@@ -958,6 +980,40 @@ mod tests {
         let untitled = app.editor.buffers[i].id;
         for id in [untitled, u64::MAX] {
             assert!(matches!(app.resolve_link(id, "docs/a%20b.md"), LinkAction::Open(p) if p == root.join("docs/a b.md")));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn web_links_resolve_to_the_opener() {
+        let (mut app, dir) = test_app("md-link-web");
+        load(&mut app, "README.md", "# R\n");
+        let source = active_id(&app);
+        let LinkAction::External(cmd) = app.resolve_link(source, "https://e.com/a") else { panic!("not External") };
+        assert_eq!(cmd.get_program(), if cfg!(target_os = "macos") { "open" } else { "xdg-open" });
+        assert_eq!(cmd.get_args().collect::<Vec<_>>(), ["https://e.com/a"]);
+        assert!(matches!(app.resolve_link(source, "ftp://e.com"), LinkAction::Toast(t) if t == "Unsupported link: ftp://e.com"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_failed_opener_spawn_toasts_an_error() {
+        let (mut app, dir) = test_app("md-link-spawn");
+        app.spawn_opener(std::process::Command::new("/nonexistent/jetl-no-opener"), "https://e.com".into());
+        loop {
+            let msg = tokio::time::timeout(std::time::Duration::from_secs(5), app.bus_rx.recv())
+                .await
+                .expect("no error toast")
+                .expect("bus closed");
+            if let AppMsg::Notify(Level::Error, text) = msg {
+                assert!(text.starts_with("Cannot open https://e.com: "), "{text}");
+                break;
+            }
+        }
+        app.spawn_opener(std::process::Command::new("true"), "https://e.com".into());
+        let end = tokio::time::Instant::now() + std::time::Duration::from_millis(500);
+        while let Ok(Some(msg)) = tokio::time::timeout_at(end, app.bus_rx.recv()).await {
+            assert!(!matches!(msg, AppMsg::Notify(Level::Error, _)));
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
