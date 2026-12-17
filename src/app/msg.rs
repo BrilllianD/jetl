@@ -1311,6 +1311,20 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn preview_on_select_markdown_stays_source() {
+        let (mut app, dir, _a, _b) = preview_app("preview-md-source");
+        app.config.editor.markdown_open = crate::editor::preview::MarkdownMode::Split;
+        let readme = app.workspace.root.join("README.md");
+        std::fs::write(&readme, "# T\n\nx\n").unwrap();
+        list_tree(&mut app);
+        preview(&mut app, &readme).await;
+        let i = app.editor.index_of(&readme).unwrap();
+        assert_eq!(app.editor.preview(), Some(app.editor.buffers[i].id));
+        assert!(app.editor.focused_group().views.iter().all(|v| v.md.is_none()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
     async fn a_png_opens_an_image_tab() {
         let (mut app, dir) = test_app("png-opens-image-tab");
         let p = app.workspace.root.join("pic.png");

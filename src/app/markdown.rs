@@ -234,6 +234,64 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn markdown_open_switches_a_new_markdown_file() {
+        for mode in [MarkdownMode::Split, MarkdownMode::Preview] {
+            let (mut app, dir) = test_app("md-open-mode");
+            app.config.editor.markdown_open = mode;
+            load(&mut app, "README.md", "# T\n\nx\n");
+            assert_eq!(app.markdown_mode(), mode);
+            load(&mut app, "main.rs", "fn main() {}\n");
+            assert_eq!(app.markdown_mode(), MarkdownMode::Source);
+            assert!(!toasts(&app).iter().any(|t| t == NEEDS_MARKDOWN), "{:?}", toasts(&app));
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    #[tokio::test]
+    async fn markdown_open_leaves_an_open_file_alone() {
+        let (mut app, dir) = test_app("md-open-twice");
+        app.config.editor.markdown_open = MarkdownMode::Split;
+        load(&mut app, "README.md", "# T\n\nx\n");
+        assert_eq!(app.markdown_mode(), MarkdownMode::Split);
+        app.set_markdown_mode(MarkdownMode::Source);
+        load(&mut app, "README.md", "# T\n\nx\n");
+        assert_eq!(app.markdown_mode(), MarkdownMode::Source);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn markdown_open_skips_session_restore() {
+        let (mut app, dir) = test_app("md-open-session");
+        app.config.editor.markdown_open = MarkdownMode::Preview;
+        let root = app.workspace.root.clone();
+        let readme = root.join("README.md");
+        let session = crate::session::Session {
+            root,
+            files: vec![crate::session::SessionFile { path: readme.clone(), ..Default::default() }],
+            active: Some(0),
+            recent: vec![0],
+            ..Default::default()
+        };
+        let generation = app.workspace.generation;
+        app.session_loaded(generation, session, crate::session::unstamped(vec![Ok(b"# T\n".to_vec())]));
+        assert_eq!(app.editor.active_buffer().unwrap().path.as_deref(), Some(readme.as_path()));
+        assert_eq!(app.markdown_mode(), MarkdownMode::Source);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn markdown_open_default_is_source() {
+        let (mut app, dir) = test_app("md-open-default");
+        load(&mut app, "README.md", "# T\n\nx\n");
+        assert_eq!(app.markdown_mode(), MarkdownMode::Source);
+        load(&mut app, "main.rs", "fn main() {}\n");
+        assert_eq!(app.markdown_mode(), MarkdownMode::Source);
+        assert!(app.editor.buffers.iter().all(|b| b.preview.is_none()));
+        assert!(!toasts(&app).iter().any(|t| t == NEEDS_MARKDOWN), "{:?}", toasts(&app));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
     async fn save_from_the_preview_side_writes_the_source() {
         let (mut app, dir) = test_app("md-face-save");
         let path = load(&mut app, "README.md", "# T\n");
