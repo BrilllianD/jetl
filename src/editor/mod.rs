@@ -2103,6 +2103,7 @@ impl Editor {
         group.tab_area = tabs;
         group.last_area = Rect::new(area.x, tabs.y, area.width, tabs.height + area.height);
         group.caret_cell = None;
+        group.aside = None;
         group.find_hits.clear();
         group.find_area = Rect::default();
         group.crumbs_area = Rect::default();
@@ -2146,6 +2147,31 @@ impl Editor {
                 t.render(screen, area, ansi256, theme);
             }
             return;
+        }
+        // A Split tab: separator between the panes, the focused side drawn
+        // by the pipeline below in its pane, the other one plain.
+        let mut aside = None;
+        let mut area = area;
+        let face = group.views.get(group.active.unwrap_or(usize::MAX)).and_then(|v| v.md.clone().map(|f| (v.id, f)));
+        if let Some((tab, f)) = face
+            && f.mode == preview::MarkdownMode::Split
+            && let Some([src, sep, prev]) = preview::split_panes(area)
+        {
+            let screen = frame.buffer_mut();
+            screen.set_style(sep, theme.splitter);
+            for y in sep.y..sep.bottom() {
+                screen[(sep.x, y)].set_symbol("│");
+            }
+            let (focus, other, other_id) = match f.side {
+                preview::Side::Source => (src, prev, f.preview),
+                preview::Side::Preview => (prev, src, tab),
+            };
+            if f.side == preview::Side::Preview {
+                self.render_aside(frame, gi, other_id, other, follow, theme);
+            } else {
+                aside = Some((other_id, other));
+            }
+            area = focus;
         }
         let execution_line =
             self.execution_point.as_ref().filter(|p| self.buffers[i].path.as_deref() == Some(p.path.as_path())).map(|p| p.line);
@@ -2235,6 +2261,46 @@ impl Editor {
         {
             frame.set_cursor_position((x, y));
         }
+        if let Some((id, pane)) = aside {
+            self.render_aside(frame, gi, id, pane, follow, theme);
+        }
+    }
+
+    /// Draw the unfocused pane of a Split tab: buffer `id` in `pane`, no
+    /// find bar, breadcrumbs, sticky rows or cursor. Its text rect goes to
+    /// `TabGroup::aside`.
+    fn render_aside(&mut self, frame: &mut Frame, gi: usize, id: BufferId, pane: Rect, follow: bool, theme: &Theme) {
+        let Some(i) = self.index_of_id(id) else {
+            return;
+        };
+        let b = &self.buffers[i];
+        let opts = RenderOpts {
+            focused: false,
+            tab_width: self.tab_display(b),
+            wrap_extra_indent: self.soft_wrap_extra_indent,
+            scrolloff: self.scrolloff,
+            hscrolloff: self.hscrolloff,
+            occurrences: self.highlight_occurrences,
+            indent_guides: self.indent_guides && b.preview.is_none() && b.search_tab.is_none(),
+            rulers: if b.preview.is_none() && b.patch.is_none() && b.search_tab.is_none() { &self.rulers } else { &[] },
+            bracket_colours: self.bracket_pair_colours && b.preview.is_none() && b.patch.is_none(),
+            fold_marks: b.preview.is_none() && b.search_tab.is_none(),
+            inline_blame: self.inline_blame,
+            theme,
+            follow,
+            decor: None,
+            execution_line: None,
+            frame_line: None,
+            coverage: None,
+        };
+        let b = &mut self.buffers[i];
+        let rope = b.rope().clone();
+        if let Some(s) = &mut b.syntax {
+            s.frame_parse(&rope);
+            self.frame_parse_pending |= s.parse_pending();
+        }
+        let out = view::render(b, frame.buffer_mut(), pane, &opts);
+        self.groups[gi].aside = Some((id, out.text_area));
     }
 }
 

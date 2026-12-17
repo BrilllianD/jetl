@@ -4,6 +4,7 @@
 
 use std::ops::Range;
 
+use ratatui::layout::Rect;
 use ratatui::style::Style;
 use serde::{Deserialize, Serialize};
 
@@ -52,6 +53,23 @@ pub enum MarkdownMode {
     Source,
     Split,
     Preview,
+}
+
+/// The least width of a Split pane; a body narrower than twice this plus the
+/// separator column draws the focused side alone.
+pub const SPLIT_MIN: u16 = 20;
+
+/// `[source, separator, preview]` of a Split tab's `body`, or `None` when
+/// it is too narrow for two panes.
+pub fn split_panes(body: Rect) -> Option<[Rect; 3]> {
+    let w = body.width;
+    if w < 2 * SPLIT_MIN + 1 {
+        return None;
+    }
+    let left = (w - 1) / 2;
+    let right = w - 1 - left;
+    let pane = |x: u16, width: u16| Rect::new(x, body.y, width, body.height);
+    Some([pane(body.x, left), pane(body.x + left, 1), pane(body.x + left + 1, right)])
 }
 
 /// The pane of a faced tab that keys go to.
@@ -226,6 +244,25 @@ mod tests {
 
     fn buf(path: Option<&str>) -> Buffer {
         Buffer::from_text(1, path.map(PathBuf::from), "", false)
+    }
+
+    #[test]
+    fn split_panes_share_the_body() {
+        let widths = |w: u16| split_panes(Rect::new(0, 0, w, 5)).map(|r| r.map(|p| p.width));
+        let p = split_panes(Rect::new(0, 0, 81, 5)).unwrap();
+        assert_eq!([p[0].width, p[1].width, p[2].width], [40, 1, 40]);
+        assert_eq!([p[0].x, p[1].x, p[2].x], [0, 40, 41]);
+        assert_eq!(widths(82), Some([40, 1, 41]));
+        assert_eq!(widths(41), Some([20, 1, 20]));
+        assert_eq!(widths(40), None);
+        for w in [41, 81, 82] {
+            let [a, b, c] = widths(w).unwrap();
+            assert_eq!(a + b + c, w);
+            assert_eq!(a + c, w - 1);
+        }
+        let p = split_panes(Rect::new(5, 2, 81, 7)).unwrap();
+        assert_eq!([p[0].x, p[1].x, p[2].x], [5, 45, 46]);
+        assert!(p.iter().all(|r| r.y == 2 && r.height == 7));
     }
 
     #[test]

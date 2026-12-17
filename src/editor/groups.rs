@@ -69,6 +69,9 @@ pub struct TabGroup {
     /// The screen cell of the caret as last drawn (`None` when it is
     /// scrolled out of view); popups at the caret anchor there.
     pub caret_cell: Option<(u16, u16)>,
+    /// The unfocused pane of a drawn Split tab: its buffer and text rect as
+    /// last drawn; `None` unless the shown tab is a drawn Split.
+    pub aside: Option<(BufferId, Rect)>,
 }
 
 impl TabGroup {
@@ -89,7 +92,22 @@ impl TabGroup {
             sticky: Default::default(),
             find_hits: Vec::new(),
             caret_cell: None,
+            aside: None,
         }
+    }
+
+    /// The body (below the tab bar) as `render_group` last got it.
+    #[allow(dead_code)] // read by the Split mouse routing (next task)
+    pub fn body(&self) -> Rect {
+        let top = self.tab_area.height.min(self.last_area.height);
+        Rect::new(self.last_area.x, self.last_area.y + top, self.last_area.width, self.last_area.height - top)
+    }
+
+    /// `[source, separator, preview]` of the drawn Split tab, else `None`.
+    #[allow(dead_code)] // read by the Split mouse routing (next task)
+    pub fn split_rects(&self) -> Option<[Rect; 3]> {
+        self.aside?;
+        super::preview::split_panes(self.body())
     }
 
     pub fn slot_of(&self, id: BufferId) -> Option<usize> {
@@ -1277,6 +1295,59 @@ mod tests {
         ed.face_markdown(g, slot, preview, mode);
         ed.check_invariants();
         (source, preview)
+    }
+
+    #[test]
+    fn split_tab_draws_two_panes() {
+        use super::super::preview::MarkdownMode as M;
+        let theme = Theme::default();
+        let mut ed = Editor::new(&Config::default());
+        let text: String = (0..60).map(|i| format!("para {i}\n\n")).collect();
+        open(&mut ed, "a.md", &text);
+        let (source, preview) = face(&mut ed, M::Split);
+        let screen = draw(&mut ed, 81, 20, false);
+        for y in 1..20 {
+            let c = &screen[(40, y)];
+            assert_eq!(c.symbol(), "│", "row {y}");
+            assert_eq!((c.fg, c.bg), (theme.splitter.fg.unwrap_or_default(), theme.splitter.bg.unwrap_or_default()), "row {y}");
+        }
+        let first = |id| ed.buffers[ed.index_of_id(id).unwrap()].rope().line(0).to_string().trim_end().to_string();
+        let (src_first, prev_first) = (first(source), first(preview));
+        let (left, right): (String, String) = (
+            (0..40).map(|x| screen[(x, 1)].symbol().to_string()).collect(),
+            (41..81).map(|x| screen[(x, 1)].symbol().to_string()).collect(),
+        );
+        assert!(left.contains(&src_first), "{left:?}");
+        assert!(right.contains(&prev_first), "{right:?}");
+        assert!(ed.text_area().right() <= 40);
+        let (id, r) = ed.focused_group().aside.unwrap();
+        assert_eq!(id, preview);
+        assert!(r.x > 41 && r.right() == 81);
+        assert!(ed.focused_group().caret_cell.is_some_and(|(x, _)| x < 40));
+
+        let slot = ed.focused_group().active.unwrap();
+        ed.focused_group_mut().views[slot].md.as_mut().unwrap().side = Side::Preview;
+        draw(&mut ed, 81, 20, false);
+        assert!(ed.text_area().x > 41);
+        let (id, r) = ed.focused_group().aside.unwrap();
+        assert_eq!(id, source);
+        assert!(r.right() <= 40);
+        assert!(ed.focused_group().caret_cell.is_some_and(|(x, _)| x > 41));
+
+        let screen = draw(&mut ed, 40, 20, false);
+        assert!(ed.focused_group().aside.is_none());
+        for y in 1..20 {
+            assert!((19..=21).all(|x| screen[(x, y)].symbol() != "│"), "row {y}");
+        }
+        assert_eq!(ed.text_area().right(), 40);
+        draw(&mut ed, 41, 20, false);
+        assert!(ed.focused_group().aside.is_some());
+
+        let mut ed = Editor::new(&Config::default());
+        open(&mut ed, "a.md", &text);
+        face(&mut ed, M::Preview);
+        draw(&mut ed, 81, 20, false);
+        assert!(ed.focused_group().aside.is_none());
     }
 
     #[test]
