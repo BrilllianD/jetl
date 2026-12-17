@@ -2,35 +2,49 @@
 
 use std::process::{Command, Stdio};
 
-/// True when the query of `url` has a parameter named `attach` or `attachment` (key
-/// percent-decoded, ASCII case-insensitive): some mail clients attach the named local file.
-fn attaches_file(url: &str) -> bool {
-    let query = url.split('#').next().and_then(|u| u.split_once('?')).map_or("", |(_, q)| q);
-    query.split('&').any(|pair| {
-        let key = pair.split('=').next().unwrap_or("").as_bytes();
-        let mut out = Vec::with_capacity(key.len());
-        let mut i = 0;
-        while i < key.len() {
-            let v = key.get(i + 1..i + 3).and_then(|h| std::str::from_utf8(h).ok()).and_then(|h| u8::from_str_radix(h, 16).ok());
-            match (key[i], v) {
-                (b'%', Some(v)) => {
-                    out.push(v);
-                    i += 3;
-                }
-                (c, _) => {
-                    out.push(c);
-                    i += 1;
-                }
+/// One pass of percent-decoding: each `%XX` with two ASCII hex digits becomes that byte.
+fn decode_once(b: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        match (b[i], b.get(i + 1), b.get(i + 2)) {
+            (b'%', Some(h), Some(l)) if h.is_ascii_hexdigit() && l.is_ascii_hexdigit() => {
+                let hex = [*h, *l];
+                out.push(u8::from_str_radix(std::str::from_utf8(&hex).unwrap_or("0"), 16).unwrap_or(0));
+                i += 3;
+            }
+            (c, _, _) => {
+                out.push(c);
+                i += 1;
             }
         }
-        out.eq_ignore_ascii_case(b"attach") || out.eq_ignore_ascii_case(b"attachment")
-    })
+    }
+    out
+}
+
+/// True when the text of `url` after its scheme, percent-decoded until nothing changes and
+/// ASCII-lowercased, contains `attach`: some mail clients attach a named local file, and they
+/// parse the URL in different ways.
+fn attaches_file(url: &str) -> bool {
+    let rest = url.split_once(':').map_or(url, |(_, r)| r);
+    let mut cur = rest.as_bytes().to_vec();
+    loop {
+        let next = decode_once(&cur);
+        if next == cur {
+            break;
+        }
+        cur = next;
+    }
+    cur.make_ascii_lowercase();
+    cur.windows(6).any(|w| w == b"attach")
 }
 
 /// The command that opens `url` in the platform opener, or `None` unless the scheme is
 /// http, https or mailto (any ASCII case) and `url` has no ASCII control character.
 /// The URL is the one argument, never run through a shell; the scheme starts with a letter,
-/// so the opener never reads it as an option.
+/// so the opener never reads it as an option. A mailto URL whose text after the scheme, fully
+/// percent-decoded and ASCII-lowercased, contains `attach` is refused, because some mail
+/// clients would attach the named local file.
 pub fn opener(url: &str) -> Option<Command> {
     let (scheme, _) = url.split_once(':')?;
     let allowed = ["http", "https", "mailto"].iter().any(|s| scheme.eq_ignore_ascii_case(s));
@@ -61,7 +75,18 @@ mod tests {
     fn mailto_with_an_attachment_parameter_is_refused() {
         assert!(opener("mailto:a@b.c?subject=hi&body=x").is_some());
         assert!(opener("https://e.com/?attach=f").is_some());
-        for url in ["mailto:a@b.c?attach=/etc/passwd", "MAILTO:a@b.c?x=1&Attachment=f", "mailto:a@b.c?%61ttach=f"] {
+        for url in [
+            "mailto:a@b.c?attach=/etc/passwd",
+            "MAILTO:a@b.c?x=1&Attachment=f",
+            "mailto:a@b.c?%61ttach=f",
+            "mailto:a@b.c#?attach=/home/u/.ssh/id_rsa",
+            "mailto:a@b.c?subject=x#&attach=f",
+            "mailto:a@b.c? attach=f",
+            "mailto:a@b.c?%20attach=f",
+            "mailto:a@b.c?subject=x%26attach=f",
+            "mailto:a@b.c?%2561ttach=f",
+            "mailto:a%41TTACH@b.c",
+        ] {
             assert!(opener(url).is_none(), "{url}");
         }
     }

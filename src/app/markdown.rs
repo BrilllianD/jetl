@@ -1019,11 +1019,9 @@ mod tests {
         assert!(matches!(app.resolve_link(source, "docs/a%20b.md#x"), LinkAction::Open(p) if p == root.join("notes/docs/a b.md")));
         assert!(matches!(app.resolve_link(source, "a%23b.md"), LinkAction::Open(p) if p == root.join("notes/a#b.md")));
         app.apply_effects(vec![Effect::MarkdownLink { source, target: "docs/a%20b.md".into() }]);
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
         loop {
-            let msg = tokio::time::timeout(std::time::Duration::from_secs(5), app.bus_rx.recv())
-                .await
-                .expect("no file load")
-                .expect("bus closed");
+            let msg = tokio::time::timeout_at(deadline, app.bus_rx.recv()).await.expect("no file load").expect("bus closed");
             let loaded = matches!(msg, AppMsg::FileLoaded { .. });
             app.handle_msg(msg);
             if loaded {
