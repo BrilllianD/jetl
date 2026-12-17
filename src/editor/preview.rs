@@ -233,29 +233,6 @@ fn pin_top(b: &mut Buffer, line: usize) {
     b.view.follow_key = Some((b.view.sel().head, b.version(), 0, 0));
 }
 
-/// A plain press on char `ch` of a preview buffer: follows the link whose text covers it.
-/// An anchor target moves the caret and top to the heading; any other target is pushed as
-/// `Effect::MarkdownLink`. False (nothing changed) without a preview or a link at `ch`.
-pub(super) fn link_press(b: &mut Buffer, ch: usize, cx: &mut Ctx) -> bool {
-    let Some(p) = b.preview.as_ref() else { return false };
-    let Some(target) = p.marks.link_at(ch).map(str::to_owned) else { return false };
-    let source = p.source;
-    if let Some(slug) = target.strip_prefix('#') {
-        match p.marks.anchor_line(slug) {
-            Some(line) => {
-                let line = line.min(b.len_lines() - 1);
-                let at = b.rope().line_to_char(line);
-                b.view.set_sel(Selection::point(at));
-                pin_top(b, line);
-            }
-            None => cx.notify(Level::Info, format!("No heading for #{slug}")),
-        }
-    } else {
-        cx.effects.push(Effect::MarkdownLink { source, target });
-    }
-    true
-}
-
 impl Editor {
     /// Before either pane of a Split tab is drawn: when the preview moved
     /// since the last sync and the source did not, the source follows it.
@@ -305,6 +282,29 @@ impl Editor {
             f.synced = Some(tops);
         }
     }
+}
+
+/// A plain press on char `ch` of a preview buffer: follows the link whose text covers it.
+/// An anchor target moves the caret and top to the heading; any other target is pushed as
+/// `Effect::MarkdownLink`. False (nothing changed) without a preview or a link at `ch`.
+pub(super) fn link_press(b: &mut Buffer, ch: usize, cx: &mut Ctx) -> bool {
+    let Some(p) = b.preview.as_ref() else { return false };
+    let Some(target) = p.marks.link_at(ch).map(str::to_owned) else { return false };
+    let source = p.source;
+    if let Some(slug) = target.strip_prefix('#') {
+        match p.marks.anchor_line(slug) {
+            Some(line) => {
+                let line = line.min(b.len_lines() - 1);
+                let at = b.rope().line_to_char(line);
+                b.view.set_sel(Selection::point(at));
+                pin_top(b, line);
+            }
+            None => cx.notify(Level::Info, format!("No heading for #{slug}")),
+        }
+    } else {
+        cx.effects.push(Effect::MarkdownLink { source, target });
+    }
+    true
 }
 
 impl Buffer {
@@ -530,18 +530,32 @@ mod tests {
         assert_eq!(b.view.scroll_line, l);
     }
 
+    fn link_cell(ed: &mut Editor, pv: BufferId) -> (usize, usize, (u16, u16)) {
+        draw(ed, 80, 30);
+        let i = ed.index_of_id(pv).unwrap();
+        let ch = link_start(ed, pv, "https://e.com");
+        (i, ch, cell(ed, pv, ch))
+    }
+
+    fn follows(fx: &[Effect]) -> bool {
+        fx.iter().any(|e| matches!(e, Effect::MarkdownLink { .. }))
+    }
+
     #[test]
-    fn modified_and_double_presses_do_not_follow() {
+    fn a_ctrl_press_on_a_link_does_not_follow() {
         use crossterm::event::KeyModifiers;
         let (mut ed, _, pv) = faced();
-        draw(&mut ed, 80, 30);
-        let i = ed.index_of_id(pv).unwrap();
-        let ch = link_start(&ed, pv, "https://e.com");
-        let at = cell(&ed, pv, ch);
-        let follows = |fx: &[Effect]| fx.iter().any(|e| matches!(e, Effect::MarkdownLink { .. }));
+        let (_, _, at) = link_cell(&mut ed, pv);
         let fx = press(&mut ed, at, 1, KeyModifiers::CONTROL);
         assert!(fx.iter().any(|e| matches!(e, Effect::Lsp(_))), "{fx:?}");
         assert!(!follows(&fx));
+    }
+
+    #[test]
+    fn a_shift_press_on_a_link_extends_and_does_not_follow() {
+        use crossterm::event::KeyModifiers;
+        let (mut ed, _, pv) = faced();
+        let (i, _, at) = link_cell(&mut ed, pv);
         // A plain press elsewhere puts the caret at the start; Shift extends from it.
         let home = cell(&ed, pv, 0);
         let fx = press(&mut ed, home, 1, KeyModifiers::NONE);
@@ -549,6 +563,13 @@ mod tests {
         let fx = press(&mut ed, at, 1, KeyModifiers::SHIFT);
         assert!(!follows(&fx), "{fx:?}");
         assert!(!ed.buffers[i].view.sel().is_empty(), "Shift extended the selection");
+    }
+
+    #[test]
+    fn a_double_press_on_a_link_selects_the_word_and_does_not_follow() {
+        use crossterm::event::KeyModifiers;
+        let (mut ed, _, pv) = faced();
+        let (i, ch, at) = link_cell(&mut ed, pv);
         let fx = press(&mut ed, at, 2, KeyModifiers::NONE);
         assert!(!follows(&fx), "{fx:?}");
         let s = ed.buffers[i].view.sel();
@@ -583,11 +604,11 @@ mod tests {
         assert_eq!(side(&ed), Side::Preview);
     }
 
-    fn drag(ed: &mut Editor, at: (u16, u16)) {
+    fn drag(ed: &mut Editor, at: (u16, u16)) -> Vec<Effect> {
         use crossterm::event::{KeyModifiers, MouseButton, MouseEventKind};
         let m =
             crate::editor::Mouse { kind: MouseEventKind::Drag(MouseButton::Left), x: at.0, y: at.1, clicks: 1, mods: KeyModifiers::NONE };
-        with_cx(|cx| ed.handle_mouse(&m, Rect::default(), cx));
+        with_cx(|cx| ed.handle_mouse(&m, Rect::default(), cx))
     }
 
     #[test]
@@ -619,7 +640,8 @@ mod tests {
         assert_eq!(ed.buffers[i].view.sel(), Selection::point(r.end));
         assert!(matches!(ed.drag, Some((_, DragMode::Char))), "{:?}", ed.drag);
         assert_eq!(ed.buffers[i].view.scroll_line, 0);
-        drag(&mut ed, (beside.0 + 3, beside.1));
+        let fx = drag(&mut ed, (beside.0 + 3, beside.1));
+        assert!(fx.is_empty(), "{fx:?}");
         let s = ed.buffers[i].view.sel();
         assert_eq!((s.anchor, s.head), (r.end, r.end + 3), "{s:?}");
 
@@ -641,7 +663,8 @@ mod tests {
         let fx = press(&mut ed, see, 1, KeyModifiers::NONE);
         assert!(fx.is_empty(), "{fx:?}");
         let over = cell(&ed, pv, r.end + 1);
-        drag(&mut ed, over);
+        let fx = drag(&mut ed, over);
+        assert!(fx.is_empty(), "{fx:?}");
         let s = ed.buffers[i].view.sel();
         assert_eq!((s.anchor, s.head), (0, r.end + 1), "{s:?}");
         assert_eq!(ed.buffers[i].view.scroll_line, 0);
