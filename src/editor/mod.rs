@@ -1668,6 +1668,25 @@ impl Editor {
     }
 
     fn mouse(&mut self, m: &Mouse, _area: Rect, cx: &mut Ctx) -> bool {
+        // A drawn Split tab: the pane under the pointer takes the event.
+        let p = ratatui::layout::Position::new(m.x, m.y);
+        let down = matches!(m.kind, MouseEventKind::Down(_));
+        if let Some(rects) = self.focused_group().split_rects() {
+            if down && rects[1].contains(p) {
+                return true;
+            }
+            if let Some((id, _)) = self.focused_group().aside_pane().filter(|(_, pane)| pane.contains(p)) {
+                if down {
+                    self.focused_group_mut().flip_side();
+                } else if matches!(
+                    m.kind,
+                    MouseEventKind::ScrollUp | MouseEventKind::ScrollDown | MouseEventKind::ScrollLeft | MouseEventKind::ScrollRight
+                ) {
+                    let Some(i) = self.index_of_id(id) else { return false };
+                    return wheel(&mut self.buffers[i], m.kind);
+                }
+            }
+        }
         // The conflict resolver's glyphs left of the gutter.
         if m.kind == MouseEventKind::Down(MouseButton::Left) && self.merge_mouse(m.x, m.y, cx.theme) {
             return true;
@@ -1961,7 +1980,12 @@ impl Editor {
     pub fn scroll_group(&mut self, g: GroupId, m: &Mouse) {
         let Some(slot) = self.group(g).and_then(|x| x.active) else { return };
         self.make_live(g, slot);
-        if let Some(i) = self.group(g).and_then(TabGroup::active_id).and_then(|id| self.index_of_id(id)) {
+        let p = ratatui::layout::Position::new(m.x, m.y);
+        let target = self.group(g).and_then(|x| match x.aside_pane() {
+            Some((id, pane)) if pane.contains(p) => Some(id),
+            _ => x.active_id(),
+        });
+        if let Some(i) = target.and_then(|id| self.index_of_id(id)) {
             wheel(&mut self.buffers[i], m.kind);
         }
         if let Some(slot) = self.focused_group().active {

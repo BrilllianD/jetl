@@ -97,17 +97,42 @@ impl TabGroup {
     }
 
     /// The body (below the tab bar) as `render_group` last got it.
-    #[allow(dead_code)] // read by the Split mouse routing (next task)
     pub fn body(&self) -> Rect {
         let top = self.tab_area.height.min(self.last_area.height);
         Rect::new(self.last_area.x, self.last_area.y + top, self.last_area.width, self.last_area.height - top)
     }
 
     /// `[source, separator, preview]` of the drawn Split tab, else `None`.
-    #[allow(dead_code)] // read by the Split mouse routing (next task)
     pub fn split_rects(&self) -> Option<[Rect; 3]> {
         self.aside?;
         super::preview::split_panes(self.body())
+    }
+
+    /// The unfocused pane of a drawn Split tab: its buffer and the whole pane
+    /// rect (gutter included).
+    pub fn aside_pane(&self) -> Option<(BufferId, Rect)> {
+        let (id, _) = self.aside?;
+        let side = self.views.get(self.active?)?.md.as_ref()?.side;
+        let rects = self.split_rects()?;
+        Some((id, if side == Side::Source { rects[2] } else { rects[0] }))
+    }
+
+    /// Hand focus to the other pane of a drawn Split tab: the sides swap, and
+    /// so do `text_area` and the `aside` rect. Hit rects of the old pane go.
+    pub fn flip_side(&mut self) {
+        let Some((_, other)) = self.aside else { return };
+        let Some(slot) = self.active else { return };
+        let Some(was) = self.active_id() else { return };
+        let Some(md) = self.views.get_mut(slot).and_then(|v| v.md.as_mut()) else { return };
+        md.side = if md.side == Side::Source { Side::Preview } else { Side::Source };
+        self.aside = Some((was, self.text_area));
+        self.text_area = other;
+        self.caret_cell = None;
+        self.find_area = Rect::default();
+        self.find_hits.clear();
+        self.crumbs_area = Rect::default();
+        self.crumb_hits.clear();
+        self.sticky.rows.clear();
     }
 
     pub fn slot_of(&self, id: BufferId) -> Option<usize> {
@@ -1348,6 +1373,94 @@ mod tests {
         face(&mut ed, M::Preview);
         draw(&mut ed, 81, 20, false);
         assert!(ed.focused_group().aside.is_none());
+    }
+
+    #[test]
+    fn split_panes_take_their_own_pointer() {
+        use super::super::preview::MarkdownMode as M;
+        use crate::editor::fold::tests::editor::mouse;
+        use crossterm::event::{KeyModifiers, MouseButton as B, MouseEventKind as K};
+        let none = KeyModifiers::NONE;
+        let mut ed = Editor::new(&Config::default());
+        open(&mut ed, "b.txt", "b\n");
+        act(&mut ed, EditorAction::SplitRight);
+        act(&mut ed, EditorAction::PrevGroup);
+        let text: String = (0..60).map(|i| format!("para {i}\n\n")).collect();
+        open(&mut ed, "a.md", &text);
+        let (source, preview) = face(&mut ed, M::Split);
+        let split_group = ed.focused;
+        draw(&mut ed, 200, 20, false);
+        let side = |ed: &Editor| {
+            let g = ed.focused_group();
+            g.views[g.active.unwrap()].md.as_ref().unwrap().side
+        };
+        let head = |ed: &Editor, id| ed.buffers[ed.index_of_id(id).unwrap()].view.sel().head;
+        let top = |ed: &Editor, id| ed.buffers[ed.index_of_id(id).unwrap()].view.top();
+
+        // (a) A press in the preview's gutter flips; the next press maps with the swapped rect.
+        let (_, pane) = ed.focused_group().aside_pane().unwrap();
+        let (_, text_rect) = ed.focused_group().aside.unwrap();
+        assert!(pane.x < text_rect.x);
+        let before = head(&ed, source);
+        mouse(&mut ed, K::Down(B::Right), (pane.x, pane.y), none);
+        ed.check_invariants();
+        assert_eq!(side(&ed), Side::Preview);
+        assert_eq!(head(&ed, source), before);
+        let (_, src_rect) = ed.focused_group().aside.unwrap();
+        mouse(&mut ed, K::Down(B::Left), (src_rect.x + 2, src_rect.y + 2), none);
+        mouse(&mut ed, K::Up(B::Left), (src_rect.x + 2, src_rect.y + 2), none);
+        ed.check_invariants();
+        assert_eq!(side(&ed), Side::Source);
+        let sb = &ed.buffers[ed.index_of_id(source).unwrap()];
+        assert_eq!(sb.view.sel().head, sb.rope().line_to_char(2) + 2);
+
+        // (b) The separator does nothing.
+        draw(&mut ed, 200, 20, false);
+        let sep = ed.focused_group().split_rects().unwrap()[1];
+        let (s0, p0) = (head(&ed, source), head(&ed, preview));
+        mouse(&mut ed, K::Down(B::Left), (sep.x, sep.y + 2), none);
+        assert_eq!((side(&ed), head(&ed, source), head(&ed, preview)), (Side::Source, s0, p0));
+
+        // (c) A drag from the source pane into the preview pane stays in the source.
+        let (_, prev_rect) = ed.focused_group().aside.unwrap();
+        let tr = ed.text_area();
+        mouse(&mut ed, K::Down(B::Left), (tr.x + 2, tr.y), none);
+        mouse(&mut ed, K::Drag(B::Left), (prev_rect.x + 3, tr.y), none);
+        mouse(&mut ed, K::Up(B::Left), (prev_rect.x + 3, tr.y), none);
+        ed.check_invariants();
+        assert_eq!(side(&ed), Side::Source);
+        assert_eq!(head(&ed, preview), p0);
+        let sb = &ed.buffers[ed.index_of_id(source).unwrap()];
+        assert!(sb.view.sel().head <= sb.rope().line_to_char(0) + "para 0".len());
+
+        // A press in the preview's text maps with the preview's rect.
+        draw(&mut ed, 200, 20, false);
+        let (_, prev_rect) = ed.focused_group().aside.unwrap();
+        mouse(&mut ed, K::Down(B::Left), (prev_rect.x + 1, prev_rect.y), none);
+        mouse(&mut ed, K::Up(B::Left), (prev_rect.x + 1, prev_rect.y), none);
+        assert_eq!((side(&ed), head(&ed, preview)), (Side::Preview, 1));
+
+        // (d) The wheel over an unfocused group goes to the pane under the pointer.
+        let slot = ed.focused_group().active.unwrap();
+        ed.focused_group_mut().views[slot].md.as_mut().unwrap().side = Side::Preview;
+        draw(&mut ed, 200, 20, false);
+        act(&mut ed, EditorAction::NextGroup);
+        assert_ne!(ed.focused, split_group);
+        let g = ed.group(split_group).unwrap();
+        let [src_pane, _, prev_pane] = g.split_rects().unwrap();
+        let wheel_at = |ed: &mut Editor, r: Rect| {
+            let m = crate::event::Mouse { kind: K::ScrollDown, x: r.x + 1, y: r.y + 1, clicks: 1, mods: none };
+            ed.scroll_group(split_group, &m);
+        };
+        let (st, pt) = (top(&ed, source), top(&ed, preview));
+        wheel_at(&mut ed, src_pane);
+        assert_ne!(top(&ed, source), st);
+        assert_eq!(top(&ed, preview), pt);
+        let st = top(&ed, source);
+        wheel_at(&mut ed, prev_pane);
+        assert_eq!(top(&ed, source), st);
+        assert_ne!(top(&ed, preview), pt);
+        ed.check_invariants();
     }
 
     #[test]
