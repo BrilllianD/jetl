@@ -9,29 +9,11 @@ use crate::editor::selection::Selection;
 const NEEDS_MARKDOWN: &str = "Markdown preview needs a Markdown file";
 
 impl App {
-    /// `markdown.preview`: open the active Markdown file's preview tab, or
-    /// focus the one already open; nothing on a preview itself.
+    /// `markdown.preview`: Source or Preview becomes Split; Split goes back
+    /// to Source and closes the preview.
     pub(super) fn markdown_preview(&mut self) {
-        let Some(b) = self.editor.active_buffer() else { return };
-        if b.preview.is_some() {
-            return;
-        }
-        if self.editor.merge_active() {
-            self.notify(Level::Info, crate::editor::merge::BUSY);
-            return;
-        }
-        if !crate::editor::preview::is_markdown(b) {
-            self.lsp_hint(NEEDS_MARKDOWN);
-            return;
-        }
-        let id = b.id;
-        if let Some(p) = self.editor.markdown_preview_of(id) {
-            self.editor.focus_buffer_tab(p);
-        } else {
-            let rendered = crate::ui::markdown::render(&b.text(), &self.theme);
-            self.editor.open_markdown_preview(id, rendered, &self.theme);
-        }
-        self.dirty_frame = true;
+        let to = if self.markdown_mode() == MarkdownMode::Split { MarkdownMode::Source } else { MarkdownMode::Split };
+        self.set_markdown_mode(to);
     }
 
     /// The mode the focused group's shown tab is in.
@@ -42,7 +24,6 @@ impl App {
 
     /// Switch the focused group's shown Markdown tab to `mode`, mapping the
     /// top line through the render's line map. Source closes the preview.
-    #[allow(dead_code, reason = "Task 2 binds Alt+Shift+V")]
     pub(super) fn set_markdown_mode(&mut self, mode: MarkdownMode) {
         let fg = self.editor.focused_group();
         let (g, Some(slot), Some(src)) = (fg.id, fg.active, fg.tab_id()) else { return };
@@ -180,7 +161,11 @@ mod tests {
         load(&mut app, "README.md", src);
         let (source, count) = (active_id(&app), app.editor.buffers.len());
         preview(&mut app);
-        let b = app.editor.active_buffer().unwrap();
+        app.editor.check_invariants();
+        assert_eq!(app.editor.tab_names(), ["README.md"]);
+        let f = face(&app).unwrap();
+        assert_eq!(f.mode, MarkdownMode::Split);
+        let b = buf(&app, f.preview);
         assert_eq!(b.name, "Preview README.md");
         assert!(b.path.is_none() && b.read_only && b.view.wrap.on);
         assert_eq!(b.preview.as_ref().unwrap().source, source);
@@ -190,17 +175,24 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_second_call_focuses_the_same_preview() {
-        let (mut app, dir) = test_app("md-focus");
-        let path = load(&mut app, "README.md", "# Title\n");
+    async fn alt_shift_v_cycles() {
+        let (mut app, dir) = test_app("md-cycle");
+        load(&mut app, "README.md", "# Title\n");
+        let (count, toasted) = (app.editor.buffers.len(), toasts(&app));
         preview(&mut app);
-        let (pid, count, toasted) = (active_id(&app), app.editor.buffers.len(), toasts(&app));
-        app.open_file(path, true);
-        assert_ne!(active_id(&app), pid);
+        app.editor.check_invariants();
+        assert_eq!(face(&app).unwrap().mode, MarkdownMode::Split);
         preview(&mut app);
-        assert_eq!((active_id(&app), app.editor.buffers.len()), (pid, count));
+        app.editor.check_invariants();
+        assert!(face(&app).is_none());
+        assert_eq!(app.editor.buffers.len(), count);
         preview(&mut app);
-        assert_eq!((active_id(&app), app.editor.buffers.len()), (pid, count));
+        let p = face(&app).unwrap().preview;
+        app.set_markdown_mode(MarkdownMode::Preview);
+        preview(&mut app);
+        app.editor.check_invariants();
+        let f = face(&app).unwrap();
+        assert_eq!((f.mode, f.preview), (MarkdownMode::Split, p));
         assert_eq!(toasts(&app), toasted);
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -220,22 +212,22 @@ mod tests {
     async fn a_source_edit_rerenders_on_the_tick_and_keeps_the_scroll() {
         let (mut app, dir) = test_app("md-follow");
         let src: String = (0..60).map(|i| format!("# h{i}\n")).collect();
-        let path = load(&mut app, "README.md", &src);
+        load(&mut app, "README.md", &src);
         preview(&mut app);
-        let pid = active_id(&app);
+        let pid = face(&app).unwrap().preview;
         {
-            let b = app.editor.active_buffer_mut().unwrap();
+            let b = buf_mut(&mut app, pid);
             b.view.scroll_line = 20;
             let at = b.rope().line_to_char(25);
             b.view.sels = Selections::single(Selection::point(at));
         }
-        app.open_file(path, true);
         let at = app.editor.active_buffer().unwrap().rope().line_to_char(40);
         app.editor.active_buffer_mut().unwrap().view.sels = Selections::single(Selection::point(at));
         app.perform(Action::Editor(EditorAction::InsertText("new ".into())));
         let source = app.editor.active_buffer().unwrap();
         let (new_src, version) = (source.text(), source.version());
         app.markdown_preview_tick();
+        app.editor.check_invariants();
         let i = app.editor.index_of_id(pid).unwrap();
         let b = &mut app.editor.buffers[i];
         assert_eq!(b.text(), crate::ui::markdown::render(&new_src, &crate::config::theme::Theme::default()).text);
@@ -255,18 +247,16 @@ mod tests {
         let theme = crate::config::theme::Theme::default();
         let (mut app, dir) = test_app("md-marks");
         let old_src = "# a\ntext\n";
-        let path = load(&mut app, "README.md", old_src);
+        load(&mut app, "README.md", old_src);
         preview(&mut app);
-        let pid = active_id(&app);
-        let i = app.editor.index_of_id(pid).unwrap();
-        assert_eq!(app.editor.buffers[i].preview.as_ref().unwrap().marks, crate::ui::markdown::render(old_src, &theme).marks);
-        app.open_file(path, true);
+        let pid = face(&app).unwrap().preview;
+        assert_eq!(buf(&app, pid).preview.as_ref().unwrap().marks, crate::ui::markdown::render(old_src, &theme).marks);
         app.editor.active_buffer_mut().unwrap().view.sels = Selections::single(Selection::point(0));
         app.perform(Action::Editor(EditorAction::InsertText("# b\n".into())));
         let new_src = app.editor.active_buffer().unwrap().text();
         app.markdown_preview_tick();
-        let i = app.editor.index_of_id(pid).unwrap();
-        let marks = &app.editor.buffers[i].preview.as_ref().unwrap().marks;
+        app.editor.check_invariants();
+        let marks = &buf(&app, pid).preview.as_ref().unwrap().marks;
         assert_eq!(*marks, crate::ui::markdown::render(&new_src, &theme).marks);
         assert_eq!(marks.anchors, [("b".to_string(), 0), ("a".to_string(), 1)]);
         let _ = std::fs::remove_dir_all(dir);
@@ -276,31 +266,32 @@ mod tests {
     async fn typing_in_the_preview_changes_nothing() {
         let (mut app, dir) = test_app("md-readonly");
         load(&mut app, "README.md", "# Title\n\ntext\n");
-        preview(&mut app);
-        let (text, version) = {
-            let b = app.editor.active_buffer().unwrap();
-            (b.text(), b.version())
+        app.set_markdown_mode(MarkdownMode::Preview);
+        let (source, preview) = (src_id(&app), face(&app).unwrap().preview);
+        let state = |app: &App| {
+            let (s, p) = (buf(app, source), buf(app, preview));
+            (s.text(), s.version(), s.dirty(), p.text(), p.version(), p.dirty())
         };
+        let before = state(&app);
         for a in [EditorAction::InsertText("x".into()), EditorAction::Backspace, EditorAction::Undo, EditorAction::Redo] {
             app.perform(Action::Editor(a));
         }
-        let b = app.editor.active_buffer().unwrap();
-        assert_eq!((b.text(), b.version(), b.dirty()), (text, version, false));
+        app.editor.check_invariants();
+        assert_eq!(state(&app), before);
         let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]
-    async fn a_closed_source_leaves_the_preview() {
+    async fn closing_the_source_closes_its_preview() {
         let (mut app, dir) = test_app("md-closed");
         load(&mut app, "README.md", "# Title\n");
-        let src = app.editor.active().unwrap();
+        let src = active_id(&app);
         preview(&mut app);
-        let pid = active_id(&app);
-        let text = app.editor.active_buffer().unwrap().text();
-        app.editor.force_close(src);
-        app.markdown_preview_tick();
-        let i = app.editor.index_of_id(pid).expect("the preview stays");
-        assert_eq!(app.editor.buffers[i].text(), text);
+        let at = app.editor.index_of_id(src).unwrap();
+        app.editor.force_close(at);
+        app.editor.check_invariants();
+        assert!(app.editor.markdown_preview_of(src).is_none());
+        assert!(!app.editor.refresh_markdown_previews(&app.theme));
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -309,42 +300,19 @@ mod tests {
         let (mut app, dir) = test_app("md-theme");
         load(&mut app, "README.md", "# Title\n");
         let source = app.editor.active_buffer().unwrap().version();
-        preview(&mut app);
+        app.set_markdown_mode(MarkdownMode::Preview);
+        let pid = face(&app).unwrap().preview;
         let mut theme = app.theme.clone();
         let marked = ratatui::style::Color::Rgb(1, 2, 3);
         theme.syntax.insert("text.title".into(), ratatui::style::Style::default().fg(marked));
         app.editor.restyle(&theme);
-        assert_eq!(app.editor.active_buffer().unwrap().preview.as_ref().unwrap().version, u64::MAX);
+        assert_eq!(buf(&app, pid).preview.as_ref().unwrap().version, u64::MAX);
         app.theme = theme;
         app.markdown_preview_tick();
-        let p = app.editor.active_buffer().unwrap().preview.as_ref().unwrap();
+        let p = buf(&app, pid).preview.as_ref().unwrap();
         assert_eq!(p.version, source);
         assert!(!p.spans.is_empty());
         assert!(p.spans.iter().any(|(_, s)| s.fg == Some(marked)), "spans carry the new theme's heading style");
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[tokio::test]
-    async fn save_as_turns_a_preview_into_a_plain_file() {
-        let (mut app, dir) = test_app("md-save-as");
-        let path = load(&mut app, "README.md", "# Title\n");
-        let source = active_id(&app);
-        preview(&mut app);
-        let pid = active_id(&app);
-        let to = dir.join("copy.txt");
-        app.perform(Action::Editor(EditorAction::SaveAs));
-        let d = app.dialog.take().expect("Save As prompt");
-        app.finish_dialog(d.id, crate::ui::dialog::DialogResult::Text(to.to_string_lossy().into_owned()));
-        let i = app.editor.index_of_id(pid).unwrap();
-        assert!(app.editor.buffers[i].preview.is_none(), "the copy stops following its source");
-        app.perform(Action::Editor(EditorAction::InsertText("mine ".into())));
-        app.open_file(path, true);
-        assert_eq!(active_id(&app), source);
-        app.perform(Action::Editor(EditorAction::InsertText("new ".into())));
-        app.markdown_preview_tick();
-        let b = &app.editor.buffers[app.editor.index_of_id(pid).unwrap()];
-        assert!(b.text().starts_with("mine "), "{:?}", b.text());
-        assert!(b.dirty() && !b.read_only);
         let _ = std::fs::remove_dir_all(dir);
     }
 

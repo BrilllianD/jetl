@@ -105,13 +105,18 @@ fn preview_spans(spans: Vec<(Range<usize>, Style)>, theme: &Theme) -> Vec<(Range
 }
 
 impl Editor {
-    /// Open the preview tab of buffer `source` showing `rendered`; returns
-    /// its index.
+    /// Test only: face the focused group's shown tab, which must be `source`
+    /// and unfaced, with a fresh preview in Preview mode; returns the
+    /// preview's index.
+    #[cfg(test)]
     pub fn open_markdown_preview(&mut self, source: BufferId, rendered: Rendered, theme: &Theme) -> usize {
+        let g = self.focused_group();
+        debug_assert_eq!(g.tab_id(), Some(source));
+        let active = g.active.expect("a shown tab");
+        debug_assert!(g.views[active].md.is_none(), "the shown tab has a face already");
         let id = self.new_markdown_preview(source, rendered, theme);
-        let at = self.index_of_id(id).expect("the preview was just pushed");
-        self.activate_index(at);
-        at
+        self.face_markdown(self.focused, active, id, MarkdownMode::Preview);
+        self.index_of_id(id).expect("the preview was just pushed")
     }
 
     /// Push the preview buffer of `source` showing `rendered`, with no view
@@ -135,7 +140,6 @@ impl Editor {
 
     /// Give tab `slot` of group `g` the face `preview` in `mode`. A tab that
     /// has a face keeps its preview and takes the new mode.
-    #[allow(dead_code, reason = "Slice 14 adds the mode switch")]
     pub fn face_markdown(&mut self, g: super::groups::GroupId, slot: usize, preview: BufferId, mode: MarkdownMode) {
         debug_assert!(mode != MarkdownMode::Source, "a face is Split or Preview");
         if mode == MarkdownMode::Source {
@@ -159,7 +163,8 @@ impl Editor {
         self.group_mut(g)?.views.get_mut(slot)?.md.take().map(|f| f.preview)
     }
 
-    /// The preview tab of buffer `source`, if one is open.
+    /// The preview buffer of `source`, if one is open.
+    #[cfg(test)]
     pub fn markdown_preview_of(&self, source: BufferId) -> Option<BufferId> {
         self.buffers.iter().find(|b| b.preview.as_ref().is_some_and(|p| p.source == source)).map(|b| b.id)
     }
