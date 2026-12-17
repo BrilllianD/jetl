@@ -3,7 +3,7 @@ source: src/app/snapshot_tests.rs
 expression: "snapshot(&term, &marks, None)"
 ---
 80x24 cursor=(7,3)
-00   README.md ×   Preview README.md ×
+00   README.md · Preview ×
 01   1    jetl
 02   2    A terminal IDE.
 03   3

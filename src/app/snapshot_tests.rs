@@ -478,7 +478,7 @@ async fn markdown_preview() {
     app.theme.syntax.insert("text.title".into(), title);
     let src = "# jetl\nA terminal IDE.\n\n- one\n  - [x] done\n- two\n\n> a quote\n\n```rust\nfn main() { let s = \"hi\"; }\n```\n\n| name | n | note |\n|------|:-:|------|\n| a | 1 | first |\n| bb | 22 | second |\n";
     load(app, "README.md", src);
-    editor(app, EditorAction::MarkdownPreview);
+    app.set_markdown_mode(crate::editor::preview::MarkdownMode::Preview);
     // The caret on a blank line, so no occurrence highlight covers the heading.
     let b = app.editor.active_buffer_mut().unwrap();
     let at = b.rope().line_to_char(2);

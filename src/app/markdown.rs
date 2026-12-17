@@ -1,6 +1,9 @@
 //! The `markdown.preview` action and the tick that keeps previews current.
 
 use super::*;
+use crate::editor::preview::MarkdownMode;
+use crate::editor::rows::Row;
+use crate::editor::selection::Selection;
 
 /// The hint for a buffer that is not Markdown.
 const NEEDS_MARKDOWN: &str = "Markdown preview needs a Markdown file";
@@ -31,6 +34,68 @@ impl App {
         self.dirty_frame = true;
     }
 
+    /// The mode the focused group's shown tab is in.
+    fn markdown_mode(&self) -> MarkdownMode {
+        let g = self.editor.focused_group();
+        g.active.and_then(|a| g.views.get(a)).and_then(|v| v.md.as_ref()).map_or(MarkdownMode::Source, |f| f.mode)
+    }
+
+    /// Switch the focused group's shown Markdown tab to `mode`, mapping the
+    /// top line through the render's line map. Source closes the preview.
+    #[allow(dead_code, reason = "Task 2 binds Alt+Shift+V")]
+    pub(super) fn set_markdown_mode(&mut self, mode: MarkdownMode) {
+        let fg = self.editor.focused_group();
+        let (g, Some(slot), Some(src)) = (fg.id, fg.active, fg.tab_id()) else { return };
+        if self.editor.merge_active() {
+            self.notify(Level::Info, crate::editor::merge::BUSY);
+            return;
+        }
+        let Some(si) = self.editor.index_of_id(src) else { return };
+        if !crate::editor::preview::is_markdown(&self.editor.buffers[si]) {
+            self.lsp_hint(NEEDS_MARKDOWN);
+            return;
+        }
+        if self.markdown_mode() == mode {
+            return;
+        }
+        let face = self.editor.focused_group().views[slot].md.clone();
+        if let Some(f) = face.as_ref().filter(|f| f.mode == MarkdownMode::Preview)
+            && let Some(pi) = self.editor.index_of_id(f.preview)
+            && let Some(p) = self.editor.buffers[pi].preview.as_ref()
+        {
+            let line = p.marks.source_line(self.editor.buffers[pi].view.scroll_line);
+            let b = &mut self.editor.buffers[si];
+            b.view.set_top(Row::line(line.min(b.len_lines() - 1)));
+        }
+        match (face, mode) {
+            (_, MarkdownMode::Source) => {
+                if let Some(p) = self.editor.unface(g, slot)
+                    && let Some(pi) = self.editor.index_of_id(p)
+                {
+                    self.editor.force_close(pi);
+                }
+            }
+            (None, _) => {
+                let rendered = crate::ui::markdown::render(&self.editor.buffers[si].text(), &self.theme);
+                let line = rendered.marks.preview_line(self.editor.buffers[si].view.scroll_line);
+                let p = self.editor.new_markdown_preview(src, rendered, &self.theme);
+                if mode == MarkdownMode::Preview {
+                    let pi = self.editor.index_of_id(p).expect("the preview was just pushed");
+                    let b = &mut self.editor.buffers[pi];
+                    let line = line.min(b.len_lines() - 1);
+                    let at = b.rope().line_to_char(line);
+                    b.view.set_top(Row::line(line));
+                    b.view.set_sel(Selection::point(at));
+                }
+                self.editor.face_markdown(g, slot, p, mode);
+            }
+            (Some(f), _) => {
+                self.editor.face_markdown(g, slot, f.preview, mode);
+            }
+        }
+        self.dirty_frame = true;
+    }
+
     /// Render again the previews whose source changed (the app tick).
     pub(super) fn markdown_preview_tick(&mut self) {
         if self.editor.refresh_markdown_previews(&self.theme) {
@@ -44,7 +109,7 @@ mod tests {
     use super::*;
     use crate::actions::{Action, EditorAction};
     use crate::app::tests::{load, test_app};
-    use crate::editor::selection::{Selection, Selections};
+    use crate::editor::selection::Selections;
 
     fn preview(app: &mut App) {
         app.perform(Action::Editor(EditorAction::MarkdownPreview));
@@ -290,6 +355,150 @@ mod tests {
         preview(&mut app);
         let files = app.session().files;
         assert_eq!(files.iter().map(|f| f.path.clone()).collect::<Vec<_>>(), vec![path]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn draw(app: &mut App, w: u16, h: u16) {
+        let theme = app.theme.clone();
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(w, h)).unwrap();
+        term.draw(|f| {
+            app.editor.render(f, ratatui::layout::Rect::new(0, 0, w, 1), ratatui::layout::Rect::new(0, 1, w, h - 1), true, &theme)
+        })
+        .unwrap();
+    }
+
+    /// A heading, then blocks whose fence lines the render drops, so the line map is not the identity.
+    fn fenced() -> String {
+        let mut s = String::from("# Title\n\n");
+        for i in 0..30 {
+            s.push_str(&format!("```\ncode {i}\n```\ntext {i}\n"));
+        }
+        s
+    }
+
+    fn buf(app: &App, id: crate::editor::buffer::BufferId) -> &crate::editor::buffer::Buffer {
+        &app.editor.buffers[app.editor.index_of_id(id).unwrap()]
+    }
+
+    fn buf_mut(app: &mut App, id: crate::editor::buffer::BufferId) -> &mut crate::editor::buffer::Buffer {
+        let i = app.editor.index_of_id(id).unwrap();
+        &mut app.editor.buffers[i]
+    }
+
+    fn face(app: &App) -> Option<crate::editor::preview::MdFace> {
+        let g = app.editor.focused_group();
+        g.views[g.active.unwrap()].md.clone()
+    }
+
+    fn src_id(app: &App) -> crate::editor::buffer::BufferId {
+        app.editor.focused_group().tab_id().unwrap()
+    }
+
+    #[tokio::test]
+    async fn source_to_preview_maps_top_and_caret() {
+        let (mut app, dir) = test_app("md-mode-top");
+        let src = fenced();
+        load(&mut app, "README.md", &src);
+        let id = src_id(&app);
+        app.editor.active_buffer_mut().unwrap().view.scroll_line = 40;
+        let e = crate::ui::markdown::render(&src, &app.theme).marks.preview_line(40);
+        assert_ne!(e, 40);
+        app.set_markdown_mode(MarkdownMode::Preview);
+        app.editor.check_invariants();
+        let p = face(&app).unwrap().preview;
+        assert_eq!(active_id(&app), p);
+        assert_eq!(app.editor.tab_names(), ["README.md · Preview"]);
+        let b = buf(&app, p);
+        assert_eq!((b.view.scroll_line, b.cursor_line_col().0), (e, e));
+        draw(&mut app, 80, 24);
+        app.editor.check_invariants();
+        let b = buf(&app, p);
+        assert_eq!(b.cursor_line_col().0, e);
+        assert!((e - 3..=e).contains(&b.view.scroll_line), "top {} for {e}", b.view.scroll_line);
+        assert_eq!(src_id(&app), id);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn preview_to_source_maps_back_and_closes_the_preview() {
+        let (mut app, dir) = test_app("md-mode-back");
+        load(&mut app, "README.md", &fenced());
+        let src = src_id(&app);
+        let (count, text) = (app.editor.buffers.len(), buf(&app, src).text());
+        app.set_markdown_mode(MarkdownMode::Preview);
+        let p = face(&app).unwrap().preview;
+        buf_mut(&mut app, p).view.scroll_line = 10;
+        let expect = buf(&app, p).preview.as_ref().unwrap().marks.source_line(10);
+        assert_ne!(expect, 10);
+        app.set_markdown_mode(MarkdownMode::Source);
+        app.editor.check_invariants();
+        let b = buf(&app, src);
+        assert_eq!(b.view.scroll_line, expect);
+        assert!(face(&app).is_none());
+        assert!(app.editor.index_of_id(p).is_none());
+        assert_eq!(app.editor.buffers.len(), count);
+        assert_eq!((b.text(), b.dirty()), (text, false));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn split_and_preview_share_one_preview() {
+        use crate::editor::preview::Side;
+        let (mut app, dir) = test_app("md-mode-share");
+        let text = fenced();
+        load(&mut app, "README.md", &text);
+        let src = src_id(&app);
+        let count = app.editor.buffers.len();
+        app.editor.active_buffer_mut().unwrap().view.scroll_line = 7;
+        app.set_markdown_mode(MarkdownMode::Split);
+        app.editor.check_invariants();
+        let f = face(&app).unwrap();
+        let p = f.preview;
+        assert_eq!((f.mode, f.side, f.synced), (MarkdownMode::Split, Side::Source, None));
+        assert_eq!(active_id(&app), src);
+        assert_eq!(buf(&app, p).text(), render_text(&app, &text));
+        assert_eq!(buf(&app, src).view.scroll_line, 7);
+        assert_eq!(app.editor.buffers.len(), count + 1);
+        app.set_markdown_mode(MarkdownMode::Preview);
+        app.editor.check_invariants();
+        let f = face(&app).unwrap();
+        assert_eq!((f.preview, f.mode, f.side), (p, MarkdownMode::Preview, Side::Preview));
+        assert_eq!(app.editor.buffers.len(), count + 1);
+        buf_mut(&mut app, p).view.scroll_line = 12;
+        let expect = buf(&app, p).preview.as_ref().unwrap().marks.source_line(12);
+        app.set_markdown_mode(MarkdownMode::Split);
+        app.editor.check_invariants();
+        let f = face(&app).unwrap();
+        assert_eq!((f.preview, f.mode, f.side), (p, MarkdownMode::Split, Side::Source));
+        assert_eq!(buf(&app, src).view.scroll_line, expect);
+        assert_eq!(buf(&app, p).view.scroll_line, 12);
+        assert_eq!(app.editor.buffers.len(), count + 1);
+        let toasted = toasts(&app);
+        app.set_markdown_mode(MarkdownMode::Split);
+        assert_eq!((face(&app), toasts(&app)), (Some(f), toasted));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn the_guards_refuse() {
+        let (mut app, dir) = test_app("md-mode-guards");
+        load(&mut app, "main.rs", "fn main() {}\n");
+        let count = app.editor.buffers.len();
+        for mode in [MarkdownMode::Split, MarkdownMode::Preview] {
+            app.toasts = Default::default();
+            app.set_markdown_mode(mode);
+            assert!(toasts(&app).iter().any(|t| t == NEEDS_MARKDOWN), "{:?}", toasts(&app));
+            assert_eq!(app.editor.buffers.len(), count);
+            assert!(face(&app).is_none());
+        }
+        let a = load(&mut app, "a.md", "one\n");
+        let texts = crate::git::merge::MergeTexts { base: "x\n".into(), ours: "y\n".into(), theirs: "z\n".into() };
+        app.editor.open_merge(a, "a.md".into(), texts, ["main".into(), "dev".into()], "x\n".into(), &app.theme);
+        let count = app.editor.buffers.len();
+        app.set_markdown_mode(MarkdownMode::Split);
+        app.editor.check_invariants();
+        assert_eq!(app.notifications.last().map(|n| n.text.as_str()), Some(crate::editor::merge::BUSY));
+        assert_eq!(app.editor.buffers.len(), count);
         let _ = std::fs::remove_dir_all(dir);
     }
 }
