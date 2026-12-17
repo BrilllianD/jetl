@@ -478,6 +478,12 @@ pub use crate::lsp::LspMsg;
 /// Side effects a panel asks the app to perform after handling input.
 #[derive(Debug)]
 pub enum Effect {
+    /// A followed link in a Markdown preview whose target is not an anchor; the app resolves it (C8).
+    /// `source` is the Markdown file's buffer, `target` the raw link target.
+    MarkdownLink {
+        source: crate::editor::buffer::BufferId,
+        target: String,
+    },
     OpenFile(PathBuf),
     /// Open a file, or the conflict resolver when the last status lists it as conflicted (App::open_or_resolve).
     OpenOrResolve(PathBuf),

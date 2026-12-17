@@ -14,6 +14,8 @@ use super::selection::Selection;
 use super::syntax::Highlights;
 use super::undo::{Change, TxKind, UndoStack};
 use crate::config::theme::Theme;
+use crate::ctx::Ctx;
+use crate::event::{Effect, Level};
 use crate::ui::markdown::{Marks, Rendered};
 
 /// What a preview tab shows: the buffer it renders, the version of that
@@ -231,6 +233,30 @@ fn pin_top(b: &mut Buffer, line: usize) {
     b.view.follow_key = Some((b.view.sel().head, b.version(), 0, 0));
 }
 
+/// A plain press on char `ch` of a preview buffer: follows the link whose text covers it.
+/// An anchor target moves the caret and top to the heading; any other target is pushed as
+/// `Effect::MarkdownLink`. False (nothing changed) without a preview or a link at `ch`.
+#[allow(dead_code)] // called by the preview press, Task 2
+pub(super) fn link_press(b: &mut Buffer, ch: usize, cx: &mut Ctx) -> bool {
+    let Some(p) = b.preview.as_ref() else { return false };
+    let Some(target) = p.marks.link_at(ch).map(str::to_owned) else { return false };
+    let source = p.source;
+    if let Some(slug) = target.strip_prefix('#') {
+        match p.marks.anchor_line(slug) {
+            Some(line) => {
+                let line = line.min(b.len_lines() - 1);
+                let at = b.rope().line_to_char(line);
+                b.view.set_sel(Selection::point(at));
+                pin_top(b, line);
+            }
+            None => cx.notify(Level::Info, format!("No heading for #{slug}")),
+        }
+    } else {
+        cx.effects.push(Effect::MarkdownLink { source, target });
+    }
+    true
+}
+
 impl Editor {
     /// Before either pane of a Split tab is drawn: when the preview moved
     /// since the last sync and the source did not, the source follows it.
@@ -318,6 +344,7 @@ mod tests {
     use ratatui::style::Modifier;
 
     use super::*;
+    use crate::ctx::with_cx;
 
     fn buf(path: Option<&str>) -> Buffer {
         Buffer::from_text(1, path.map(PathBuf::from), "", false)
@@ -373,5 +400,77 @@ mod tests {
         let out = preview_spans(vec![(0..1, Style::default().add_modifier(Modifier::BOLD)), (1..2, own)], &theme);
         assert_eq!(out[0].1, Style::default().fg(theme.fg).add_modifier(Modifier::BOLD));
         assert_eq!(out[1].1, own);
+    }
+
+    fn src_text() -> String {
+        let filler = (0..40).map(|i| format!("para {i}\n\n")).collect::<String>();
+        format!("see [x](#b) and [w](https://e.com) and [f](docs/a.md) and [n](#nope)\n\n{filler}# b\n")
+    }
+
+    /// An editor with the source open and its preview made; (editor, source id, preview id).
+    fn fixture() -> (Editor, BufferId, BufferId) {
+        let theme = Theme::default();
+        let mut ed = Editor::new(&crate::config::Config::default());
+        let text = src_text();
+        ed.open_text(PathBuf::from("/tmp/a.md"), &text, false, &theme);
+        let src = ed.focused_group().tab_id().unwrap();
+        let pv = ed.new_markdown_preview(src, crate::ui::markdown::render(&text, &theme), &theme);
+        (ed, src, pv)
+    }
+
+    fn link_start(ed: &Editor, pv: BufferId, target: &str) -> usize {
+        let b = &ed.buffers[ed.index_of_id(pv).unwrap()];
+        b.preview.as_ref().unwrap().marks.links.iter().find(|(_, t)| t == target).unwrap().0.start
+    }
+
+    fn press_at(ed: &mut Editor, id: BufferId, ch: usize) -> (bool, Vec<Effect>) {
+        let i = ed.index_of_id(id).unwrap();
+        let mut res = false;
+        let fx = with_cx(|cx| res = link_press(&mut ed.buffers[i], ch, cx));
+        (res, fx)
+    }
+
+    #[test]
+    fn link_press_jumps_to_an_anchor() {
+        let (mut ed, _, pv) = fixture();
+        let i = ed.index_of_id(pv).unwrap();
+        let l = ed.buffers[i].preview.as_ref().unwrap().marks.anchor_line("b").unwrap();
+        assert!(l > 20, "{l}");
+        let ch = link_start(&ed, pv, "#b");
+        let (ok, fx) = press_at(&mut ed, pv, ch);
+        assert!(ok);
+        assert!(fx.is_empty(), "{fx:?}");
+        let b = &ed.buffers[i];
+        assert_eq!(b.view.sel().head, b.rope().line_to_char(l));
+        assert_eq!(b.view.scroll_line, l);
+    }
+
+    #[test]
+    fn link_press_without_heading_toasts() {
+        let (mut ed, _, pv) = fixture();
+        let i = ed.index_of_id(pv).unwrap();
+        let before = (ed.buffers[i].view.sel(), ed.buffers[i].view.scroll_line);
+        let ch = link_start(&ed, pv, "#nope");
+        let (ok, fx) = press_at(&mut ed, pv, ch);
+        assert!(ok);
+        assert!(matches!(fx.as_slice(), [Effect::Notify(Level::Info, t)] if t == "No heading for #nope"), "{fx:?}");
+        assert_eq!((ed.buffers[i].view.sel(), ed.buffers[i].view.scroll_line), before);
+    }
+
+    #[test]
+    fn link_press_pushes_other_targets() {
+        let (mut ed, src, pv) = fixture();
+        assert_ne!(src, pv);
+        for t in ["https://e.com", "docs/a.md"] {
+            let ch = link_start(&ed, pv, t);
+            let (ok, fx) = press_at(&mut ed, pv, ch);
+            assert!(ok);
+            assert!(matches!(fx.as_slice(), [Effect::MarkdownLink { source, target }] if *source == src && target == t), "{fx:?}");
+        }
+        // The space after "see" is outside every link; the source buffer has no preview.
+        let (ok, fx) = press_at(&mut ed, pv, 3);
+        assert!(!ok && fx.is_empty(), "{fx:?}");
+        let (ok, fx) = press_at(&mut ed, src, 5);
+        assert!(!ok && fx.is_empty(), "{fx:?}");
     }
 }
