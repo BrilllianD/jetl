@@ -22,18 +22,27 @@ fn decode_once(b: &[u8]) -> Vec<u8> {
     out
 }
 
-/// True when the text of `url` after its scheme, percent-decoded until nothing changes and
+/// Most decode passes `attaches_file` runs; a URL still changing after them is refused.
+const MAX_DECODE_PASSES: usize = 8;
+
+/// True when the text of `url` after its scheme, percent-decoded until nothing changes (at most
+/// `MAX_DECODE_PASSES` passes; a URL still changing then counts as attaching) and
 /// ASCII-lowercased, contains `attach`: some mail clients attach a named local file, and they
 /// parse the URL in different ways.
 fn attaches_file(url: &str) -> bool {
     let rest = url.split_once(':').map_or(url, |(_, r)| r);
     let mut cur = rest.as_bytes().to_vec();
-    loop {
+    let mut settled = false;
+    for _ in 0..MAX_DECODE_PASSES {
         let next = decode_once(&cur);
         if next == cur {
+            settled = true;
             break;
         }
         cur = next;
+    }
+    if !settled {
+        return true;
     }
     cur.make_ascii_lowercase();
     cur.windows(6).any(|w| w == b"attach")
@@ -44,7 +53,8 @@ fn attaches_file(url: &str) -> bool {
 /// The URL is the one argument, never run through a shell; the scheme starts with a letter,
 /// so the opener never reads it as an option. A mailto URL whose text after the scheme, fully
 /// percent-decoded and ASCII-lowercased, contains `attach` is refused, because some mail
-/// clients would attach the named local file.
+/// clients would attach the named local file; so is one that needs more than
+/// `MAX_DECODE_PASSES` decode passes.
 pub fn opener(url: &str) -> Option<Command> {
     let (scheme, _) = url.split_once(':')?;
     let allowed = ["http", "https", "mailto"].iter().any(|s| scheme.eq_ignore_ascii_case(s));
@@ -89,5 +99,15 @@ mod tests {
         ] {
             assert!(opener(url).is_none(), "{url}");
         }
+    }
+
+    #[test]
+    fn mailto_nested_deeper_than_the_decode_cap_is_refused_fast() {
+        let deep = format!("mailto:a@b.c?x=%{}61ttach=f", "25".repeat(MAX_DECODE_PASSES + 2));
+        assert!(opener(&deep).is_none());
+        let huge = format!("mailto:a@b.c?x=%{}", "25".repeat(100_000));
+        let t = std::time::Instant::now();
+        assert!(opener(&huge).is_none());
+        assert!(t.elapsed() < std::time::Duration::from_millis(500), "{:?}", t.elapsed());
     }
 }

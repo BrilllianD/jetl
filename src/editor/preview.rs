@@ -266,7 +266,8 @@ impl Editor {
         pin_top(&mut self.buffers[pi], line);
     }
 
-    /// After the follow step, before the focused preview is drawn: note its top.
+    /// After the follow step, before the preview is drawn (focused, or aside on the source's own
+    /// draw): note its top.
     pub(super) fn scroll_sync_hold_preview(&self, s: &mut ScrollSync) {
         s.preview_pre = self.index_of_id(s.preview).map(|pi| self.buffers[pi].view.scroll_line);
     }
