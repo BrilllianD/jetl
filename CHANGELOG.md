@@ -7,9 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.20.0] - 2026-12-17
+
+### Added
+
+- A Markdown tab has three modes: Source, Split (source and rendered preview side by side in one tab) and Preview. Alt+Shift+V (`markdown.preview`) turns Source or Preview into Split and Split back into Source; Alt+Shift+O (`markdown.toggle_view`) switches between source and preview; View > Markdown Source / Preview does the same. The separate preview tab is gone (yman 689).
+- In Split, the two panes keep their top lines in step through the render's line map, whichever pane scrolls; a press or wheel goes to the pane under the pointer (yman 689).
+- Links in a Markdown preview follow on a plain click: an anchor jumps to its heading, a file link opens relative to the source file, an http, https or mailto link opens in the platform opener (`xdg-open` / `open`, one argument, no shell); other targets show a toast. A mailto link that names an attachment in any form is refused (yman 689, 700).
+- `editor.markdown_open` (`"source"`, `"split"` or `"preview"`) picks the mode a newly opened Markdown file shows in (yman 689).
+- The Git tool window's sub-panels resize: drag a separator on the Log tab; the Commit, Stash and Shelf tabs use the stored widths, and the session saves and restores them (yman 687).
+
 ### Changed
 
 - With breadcrumbs or sticky scroll on, a large edit (Replace All in a big file) no longer reads the file's scopes twice; the first frame after it is shorter (yman 678).
+- Re-rooting the Project tree on a large directory (20k entries) reads the new root off the event loop, so the UI no longer stalls (yman 581).
+- GitHub CI (`.github/workflows/ci.yml`) runs only when started by hand; Bitbucket Pipelines still runs on every push. The release workflow is unchanged.
+
+### Fixed
+
+- One right-click on another item while a context menu is open closes it and opens the menu under the pointer, instead of only closing the old one (yman 686).
+- A link watcher no longer keeps redundant old watchers, and releases a kept one when its target's tab closes (yman 683).
+- The `jetl --query` daemon's build id comes from the loaded binary, not the file on disk, so a client is not misled after an upgrade in place (yman 682).
+- The release workflow keeps no persisted git token, checks that the tag points at the built commit, and its scripts ignore `CDPATH` (yman 681).
 
 ## [0.19.0] - 2026-12-16
 
@@ -1103,7 +1122,8 @@ First release.
   for Phase 11).
 - No 3-pane conflict resolver; conflicted files show as `U` and are resolved in the editor.
 
-[Unreleased]: https://bitbucket.org/BrilllianD/jetl-ide/branches/compare/HEAD..v0.19.0
+[Unreleased]: https://bitbucket.org/BrilllianD/jetl-ide/branches/compare/HEAD..v0.20.0
+[0.20.0]: https://bitbucket.org/BrilllianD/jetl-ide/src/v0.20.0/
 [0.19.0]: https://bitbucket.org/BrilllianD/jetl-ide/src/v0.19.0/
 [0.18.0]: https://bitbucket.org/BrilllianD/jetl-ide/src/v0.18.0/
 [0.17.0]: https://bitbucket.org/BrilllianD/jetl-ide/src/v0.17.0/
