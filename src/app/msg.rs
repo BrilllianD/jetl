@@ -35,7 +35,11 @@ impl App {
                 } else if let Some(ticket) = view {
                     self.debug_file_loaded(ticket, path, mtime, result, focus);
                 } else {
+                    let fresh = self.editor.index_of(&path).is_none();
                     self.file_loaded(path.clone(), mtime, result, focus, None);
+                    if fresh {
+                        self.open_markdown_in_mode(&path);
+                    }
                     // An explicit load of the preview's path (a double click during its read) promotes it.
                     if let Some(i) = self.editor.index_of(&path)
                         && self.editor.preview() == Some(self.editor.buffers[i].id)

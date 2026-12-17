@@ -3,6 +3,7 @@
 
 use super::edit::Value;
 use super::{Autosave, ColorMode, Config, FileIcons, Icons};
+use crate::editor::preview::MarkdownMode;
 
 /// How a key is shown and edited.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -204,6 +205,17 @@ pub static SETTINGS: &[Setting] = &[
         "Tab after a snippet's prefix expands it; snippets are listed in completion. Files: snippets/<language>.toml and all.toml.",
         Kind::Bool,
         |c| Value::Bool(c.editor.snippets)
+    ),
+    row!(
+        "editor.markdown_open",
+        "Open Markdown files in",
+        "\"source\" (the text), \"split\" (text and preview side by side) or \"preview\" (the rendered page). Applies to files opened from now on, not to restored tabs.",
+        Kind::Choice { options: &["source", "split", "preview"], custom: false },
+        |c| s(match c.editor.markdown_open {
+            MarkdownMode::Source => "source",
+            MarkdownMode::Split => "split",
+            MarkdownMode::Preview => "preview",
+        })
     ),
     row!(
         "editor.max_tabs",
@@ -542,6 +554,7 @@ pub static PAGES: &[Page] = &[
             "editor.breadcrumbs",
             "editor.sticky_scroll",
             "editor.snippets",
+            "editor.markdown_open",
             "editor.max_tabs",
             "editor.max_highlight_bytes"
         ]

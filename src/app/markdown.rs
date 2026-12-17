@@ -68,6 +68,21 @@ impl App {
         g.active.and_then(|a| g.views.get(a)).and_then(|v| v.md.as_ref()).map_or(MarkdownMode::Source, |f| f.mode)
     }
 
+    /// Show the Markdown file just opened at `path` in `editor.markdown_open`.
+    pub(super) fn open_markdown_in_mode(&mut self, path: &std::path::Path) {
+        let mode = self.config.editor.markdown_open;
+        if mode == MarkdownMode::Source {
+            return;
+        }
+        let Some(src) = self.editor.focused_group().tab_id() else { return };
+        let Some(si) = self.editor.index_of_id(src) else { return };
+        let b = &self.editor.buffers[si];
+        if b.path.as_deref() != Some(path) || !crate::editor::preview::is_markdown(b) {
+            return;
+        }
+        self.set_markdown_mode(mode);
+    }
+
     /// Switch the focused group's shown Markdown tab to `mode`, mapping the
     /// top line through the render's line map. Source closes the preview.
     pub(super) fn set_markdown_mode(&mut self, mode: MarkdownMode) {

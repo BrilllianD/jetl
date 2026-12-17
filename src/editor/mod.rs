@@ -370,6 +370,8 @@ impl Editor {
             sticky_scroll,
             // Read by the app where used (`app/snippets.rs`).
             snippets: _,
+            // Read by `App::open_markdown_in_mode`.
+            markdown_open: _,
             trim_trailing_whitespace,
             final_newline,
             autosave,

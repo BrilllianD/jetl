@@ -135,6 +135,7 @@ bracket_pair_colours = false   # colour (), [] and {} by nesting depth (theme st
 inline_blame = false           # author, date and summary of the caret line's commit after its text (theme style inline_blame)
 breadcrumbs = false            # a row at the bottom of each editor pane naming the definitions around the caret, e.g. "impl Point › fn new"; click one to go there (theme style breadcrumbs)
 sticky_scroll = false          # pin the header lines of the definitions scrolled past at the top of each pane; click one to go there (theme style sticky_scroll)
+markdown_open = "source"       # mode a newly opened Markdown file shows in: "source", "split" or "preview"; Alt+Shift+O and Alt+Shift+V switch later; restored tabs and preview-on-select tabs open in source
 snippets = true                # live templates: Tab after a snippet's prefix expands it, snippets listed in completion (see "Live templates")
 trim_trailing_whitespace = true # on save, strip trailing spaces and tabs (not on the caret line, never in Markdown)
 final_newline = true           # on save, end a non-empty file with a line break

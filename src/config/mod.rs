@@ -182,6 +182,8 @@ pub struct EditorConfig {
     /// Live templates: Tab after a snippet prefix, snippet rows in completion (config/snippets.rs).
     /// Read where used (`app/snippets.rs`), so `apply_config` has nothing to do.
     pub snippets: bool,
+    /// The mode a newly opened Markdown file shows in; read where used, so `apply_config` has nothing to do.
+    pub markdown_open: crate::editor::preview::MarkdownMode,
     pub trim_trailing_whitespace: bool,
     pub final_newline: bool,
     pub autosave: Autosave,
@@ -392,6 +394,7 @@ impl Default for EditorConfig {
             breadcrumbs: false,
             sticky_scroll: false,
             snippets: true,
+            markdown_open: crate::editor::preview::MarkdownMode::Source,
             trim_trailing_whitespace: true,
             final_newline: true,
             autosave: Autosave::Focus,
@@ -675,6 +678,12 @@ mod tests {
         assert_eq!(Config::parse("[editor]\nautosave = \"off\"\n").unwrap().editor.autosave, Autosave::Off);
         assert_eq!(Config::parse("[editor]\nautosave = \"idle\"\n").unwrap().editor.autosave, Autosave::Idle);
         assert!(Config::parse("[editor]\nautosave = \"Idle\"\n").is_err());
+        use crate::editor::preview::MarkdownMode;
+        assert_eq!(cfg.editor.markdown_open, MarkdownMode::Source);
+        assert_eq!(Config::parse("[editor]\nmarkdown_open = \"split\"\n").unwrap().editor.markdown_open, MarkdownMode::Split);
+        assert_eq!(Config::parse("[editor]\nmarkdown_open = \"preview\"\n").unwrap().editor.markdown_open, MarkdownMode::Preview);
+        assert!(Config::parse("[editor]\nmarkdown_open = \"Split\"\n").is_err());
+        assert!(Config::warnings("[editor]\nmarkdown_open = \"preview\"\n").is_empty());
         assert_eq!(cfg.ui.icons, Icons::Unicode);
         assert_eq!(Config::parse("[ui]\nicons = \"emoji\"\n").unwrap().ui.icons, Icons::Emoji);
         assert_eq!(cfg.ui.file_icons, FileIcons::Nerd);
