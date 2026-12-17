@@ -236,7 +236,6 @@ fn pin_top(b: &mut Buffer, line: usize) {
 /// A plain press on char `ch` of a preview buffer: follows the link whose text covers it.
 /// An anchor target moves the caret and top to the heading; any other target is pushed as
 /// `Effect::MarkdownLink`. False (nothing changed) without a preview or a link at `ch`.
-#[allow(dead_code)] // called by the preview press, Task 2
 pub(super) fn link_press(b: &mut Buffer, ch: usize, cx: &mut Ctx) -> bool {
     let Some(p) = b.preview.as_ref() else { return false };
     let Some(target) = p.marks.link_at(ch).map(str::to_owned) else { return false };
@@ -472,5 +471,115 @@ mod tests {
         assert!(!ok && fx.is_empty(), "{fx:?}");
         let (ok, fx) = press_at(&mut ed, src, 5);
         assert!(!ok && fx.is_empty(), "{fx:?}");
+    }
+
+    /// The editor with the tab faced as a Preview; (editor, source id, preview id).
+    fn faced() -> (Editor, BufferId, BufferId) {
+        let theme = Theme::default();
+        let mut ed = Editor::new(&crate::config::Config::default());
+        let text = src_text();
+        ed.open_text(PathBuf::from("/tmp/a.md"), &text, false, &theme);
+        let src = ed.focused_group().tab_id().unwrap();
+        ed.open_markdown_preview(src, crate::ui::markdown::render(&text, &theme), &theme);
+        let pv = ed.active_buffer().unwrap().id;
+        (ed, src, pv)
+    }
+
+    fn draw(ed: &mut Editor, w: u16, h: u16) {
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(w, h)).unwrap();
+        let theme = Theme::default();
+        term.draw(|f| ed.render(f, Rect::new(0, 0, w, 1), Rect::new(0, 1, w, h - 1), true, &theme)).unwrap();
+    }
+
+    /// The screen cell of preview char `ch` (short ASCII lines, no wrap).
+    fn cell(ed: &Editor, pv: BufferId, ch: usize) -> (u16, u16) {
+        let b = &ed.buffers[ed.index_of_id(pv).unwrap()];
+        let line = b.rope().char_to_line(ch);
+        let col = ch - b.rope().line_to_char(line);
+        let ta = ed.text_area();
+        (ta.x + col as u16, ta.y + (line - b.view.scroll_line) as u16)
+    }
+
+    fn press(ed: &mut Editor, at: (u16, u16), clicks: u8, mods: crossterm::event::KeyModifiers) -> Vec<Effect> {
+        use crossterm::event::{MouseButton, MouseEventKind};
+        let m = crate::editor::Mouse { kind: MouseEventKind::Down(MouseButton::Left), x: at.0, y: at.1, clicks, mods };
+        with_cx(|cx| ed.handle_mouse(&m, Rect::default(), cx))
+    }
+
+    #[test]
+    fn a_plain_press_on_a_link_follows_it() {
+        use crossterm::event::KeyModifiers;
+        let (mut ed, src, pv) = faced();
+        draw(&mut ed, 80, 30);
+        let i = ed.index_of_id(pv).unwrap();
+        let caret = ed.buffers[i].view.sel();
+        let at = cell(&ed, pv, link_start(&ed, pv, "https://e.com"));
+        let fx = press(&mut ed, at, 1, KeyModifiers::NONE);
+        assert!(
+            matches!(fx.as_slice(), [Effect::MarkdownLink { source, target }] if *source == src && target == "https://e.com"),
+            "{fx:?}"
+        );
+        assert_eq!(ed.buffers[i].view.sel(), caret);
+        assert!(ed.drag.is_none());
+        let at = cell(&ed, pv, link_start(&ed, pv, "#b"));
+        press(&mut ed, at, 1, KeyModifiers::NONE);
+        draw(&mut ed, 80, 30);
+        let b = &ed.buffers[i];
+        let l = b.preview.as_ref().unwrap().marks.anchor_line("b").unwrap();
+        assert_eq!(b.view.sel().head, b.rope().line_to_char(l));
+        assert_eq!(b.view.scroll_line, l);
+    }
+
+    #[test]
+    fn modified_and_double_presses_do_not_follow() {
+        use crossterm::event::KeyModifiers;
+        let (mut ed, _, pv) = faced();
+        draw(&mut ed, 80, 30);
+        let i = ed.index_of_id(pv).unwrap();
+        let ch = link_start(&ed, pv, "https://e.com");
+        let at = cell(&ed, pv, ch);
+        let follows = |fx: &[Effect]| fx.iter().any(|e| matches!(e, Effect::MarkdownLink { .. }));
+        let fx = press(&mut ed, at, 1, KeyModifiers::CONTROL);
+        assert!(fx.iter().any(|e| matches!(e, Effect::Lsp(_))), "{fx:?}");
+        assert!(!follows(&fx));
+        // A plain press elsewhere puts the caret at the start; Shift extends from it.
+        let home = cell(&ed, pv, 0);
+        let fx = press(&mut ed, home, 1, KeyModifiers::NONE);
+        assert!(!follows(&fx));
+        let fx = press(&mut ed, at, 1, KeyModifiers::SHIFT);
+        assert!(!follows(&fx), "{fx:?}");
+        assert!(!ed.buffers[i].view.sel().is_empty(), "Shift extended the selection");
+        let fx = press(&mut ed, at, 2, KeyModifiers::NONE);
+        assert!(!follows(&fx), "{fx:?}");
+        let s = ed.buffers[i].view.sel();
+        assert!(!s.is_empty() && s.range().start >= ch, "the word is selected: {s:?}");
+    }
+
+    #[test]
+    fn a_split_preview_pane_press_follows() {
+        use crossterm::event::KeyModifiers;
+        let theme = Theme::default();
+        let mut ed = Editor::new(&crate::config::Config::default());
+        let text = src_text();
+        ed.open_text(PathBuf::from("/tmp/a.md"), &text, false, &theme);
+        let src = ed.focused_group().tab_id().unwrap();
+        let pv = ed.new_markdown_preview(src, crate::ui::markdown::render(&text, &theme), &theme);
+        let slot = ed.focused_group().active.unwrap();
+        ed.face_markdown(ed.focused, slot, pv, MarkdownMode::Split);
+        draw(&mut ed, 100, 30);
+        let (_, pane) = ed.focused_group().aside_pane().expect("a split");
+        // A cell on the first line right of its text: outside every link; the press flips the side.
+        let fx = press(&mut ed, (pane.right() - 2, pane.y), 1, KeyModifiers::NONE);
+        assert!(fx.is_empty(), "{fx:?}");
+        draw(&mut ed, 100, 30);
+        let side = |ed: &Editor| ed.focused_group().views[slot].md.as_ref().unwrap().side;
+        assert_eq!(side(&ed), Side::Preview);
+        let at = cell(&ed, pv, link_start(&ed, pv, "https://e.com"));
+        let fx = press(&mut ed, at, 1, KeyModifiers::NONE);
+        assert!(
+            matches!(fx.as_slice(), [Effect::MarkdownLink { source, target }] if *source == src && target == "https://e.com"),
+            "{fx:?}"
+        );
+        assert_eq!(side(&ed), Side::Preview);
     }
 }

@@ -1856,6 +1856,18 @@ impl Editor {
                 // Past a wrapped row's end `p` is the next row's first char:
                 // what is looked up there is the char before.
                 let at = click_target(b, p, up, b.rows().seg_range(b.rope(), row_at(b, m.y)).start);
+                // A plain press on a Markdown preview's link text follows the link.
+                if m.clicks == 1
+                    && m.mods.is_empty()
+                    && !up
+                    && m.x >= text_area.x
+                    && m.y < text_area.bottom()
+                    && row_here(b).is_some()
+                    && preview::link_press(b, p, cx)
+                {
+                    self.drag = None;
+                    return true;
+                }
                 let from = nav_pos(b);
                 if b.rope().char_to_line(b.view.sel().head).abs_diff(b.rope().char_to_line(p)) > NAV_JUMP_LINES {
                     self.nav.push(from);
