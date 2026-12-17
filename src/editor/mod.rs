@@ -1667,6 +1667,9 @@ impl Editor {
         handled
     }
 
+    /// One mouse event. In a drawn Split tab the pane under the pointer takes
+    /// it: a press on the separator column is eaten, but a wheel there is not,
+    /// it scrolls the focused pane like any event outside the aside pane.
     fn mouse(&mut self, m: &Mouse, _area: Rect, cx: &mut Ctx) -> bool {
         // A drawn Split tab: the pane under the pointer takes the event.
         let p = ratatui::layout::Position::new(m.x, m.y);
@@ -2209,26 +2212,11 @@ impl Editor {
         };
         let opts = RenderOpts {
             focused,
-            tab_width: self.tab_display(&self.buffers[i]),
-            wrap_extra_indent: self.soft_wrap_extra_indent,
-            scrolloff: self.scrolloff,
-            hscrolloff: self.hscrolloff,
-            occurrences: self.highlight_occurrences,
-            indent_guides: self.indent_guides && self.buffers[i].preview.is_none() && self.buffers[i].search_tab.is_none(),
-            rulers: if self.buffers[i].preview.is_none() && self.buffers[i].patch.is_none() && self.buffers[i].search_tab.is_none() {
-                &self.rulers
-            } else {
-                &[]
-            },
-            bracket_colours: self.bracket_pair_colours && self.buffers[i].preview.is_none() && self.buffers[i].patch.is_none(),
-            fold_marks: self.buffers[i].preview.is_none() && self.buffers[i].search_tab.is_none(),
-            inline_blame: self.inline_blame,
-            theme,
-            follow,
             decor,
             execution_line,
             frame_line,
             coverage,
+            ..self.pane_opts(&self.buffers[i], &self.rulers, theme, follow)
         };
         let crumbs_on = self.breadcrumbs && self.merge.is_none();
         let sticky_on = self.sticky_scroll && self.merge.is_none();
@@ -2290,15 +2278,12 @@ impl Editor {
         }
     }
 
-    /// Draw the unfocused pane of a Split tab: buffer `id` in `pane`, no
-    /// find bar, breadcrumbs, sticky rows or cursor. Its text rect goes to
-    /// `TabGroup::aside`.
-    fn render_aside(&mut self, frame: &mut Frame, gi: usize, id: BufferId, pane: Rect, follow: bool, theme: &Theme) {
-        let Some(i) = self.index_of_id(id) else {
-            return;
-        };
-        let b = &self.buffers[i];
-        let opts = RenderOpts {
+    /// The `RenderOpts` every pane of buffer `b` shares: settings and what
+    /// the buffer kind switches off. Focus, decorations and debug or coverage
+    /// marks are the caller's. `rulers` is `&self.rulers`, passed in so the
+    /// result borrows that field only, not `self`.
+    fn pane_opts<'a>(&self, b: &Buffer, rulers: &'a [usize], theme: &'a Theme, follow: bool) -> RenderOpts<'a> {
+        RenderOpts {
             focused: false,
             tab_width: self.tab_display(b),
             wrap_extra_indent: self.soft_wrap_extra_indent,
@@ -2306,7 +2291,7 @@ impl Editor {
             hscrolloff: self.hscrolloff,
             occurrences: self.highlight_occurrences,
             indent_guides: self.indent_guides && b.preview.is_none() && b.search_tab.is_none(),
-            rulers: if b.preview.is_none() && b.patch.is_none() && b.search_tab.is_none() { &self.rulers } else { &[] },
+            rulers: if b.preview.is_none() && b.patch.is_none() && b.search_tab.is_none() { rulers } else { &[] },
             bracket_colours: self.bracket_pair_colours && b.preview.is_none() && b.patch.is_none(),
             fold_marks: b.preview.is_none() && b.search_tab.is_none(),
             inline_blame: self.inline_blame,
@@ -2316,7 +2301,17 @@ impl Editor {
             execution_line: None,
             frame_line: None,
             coverage: None,
+        }
+    }
+
+    /// Draw the unfocused pane of a Split tab: buffer `id` in `pane`, no
+    /// find bar, breadcrumbs, sticky rows or cursor. Its text rect goes to
+    /// `TabGroup::aside`.
+    fn render_aside(&mut self, frame: &mut Frame, gi: usize, id: BufferId, pane: Rect, follow: bool, theme: &Theme) {
+        let Some(i) = self.index_of_id(id) else {
+            return;
         };
+        let opts = RenderOpts { focused: false, ..self.pane_opts(&self.buffers[i], &self.rulers, theme, follow) };
         let b = &mut self.buffers[i];
         let rope = b.rope().clone();
         if let Some(s) = &mut b.syntax {

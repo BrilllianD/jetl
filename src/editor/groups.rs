@@ -108,10 +108,22 @@ impl TabGroup {
         super::preview::split_panes(self.body())
     }
 
+    /// The last drawn `aside`, only while it still belongs to the shown tab
+    /// in Split mode: its preview on the Source side, the tab itself on the
+    /// Preview side. After a tab or mode change and before the next draw it is
+    /// stale, and nothing may act on it.
+    fn live_aside(&self) -> Option<(BufferId, Rect)> {
+        let aside = self.aside?;
+        let v = self.views.get(self.active?)?;
+        let f = v.md.as_ref().filter(|f| f.mode == MarkdownMode::Split)?;
+        let want = if f.side == Side::Source { f.preview } else { v.id };
+        (aside.0 == want).then_some(aside)
+    }
+
     /// The unfocused pane of a drawn Split tab: its buffer and the whole pane
     /// rect (gutter included).
     pub fn aside_pane(&self) -> Option<(BufferId, Rect)> {
-        let (id, _) = self.aside?;
+        let (id, _) = self.live_aside()?;
         let side = self.views.get(self.active?)?.md.as_ref()?.side;
         let rects = self.split_rects()?;
         Some((id, if side == Side::Source { rects[2] } else { rects[0] }))
@@ -120,7 +132,7 @@ impl TabGroup {
     /// Hand focus to the other pane of a drawn Split tab: the sides swap, and
     /// so do `text_area` and the `aside` rect. Hit rects of the old pane go.
     pub fn flip_side(&mut self) {
-        let Some((_, other)) = self.aside else { return };
+        let Some((_, other)) = self.live_aside() else { return };
         let Some(slot) = self.active else { return };
         let Some(was) = self.active_id() else { return };
         let Some(md) = self.views.get_mut(slot).and_then(|v| v.md.as_mut()) else { return };
@@ -1420,6 +1432,16 @@ mod tests {
         let (s0, p0) = (head(&ed, source), head(&ed, preview));
         mouse(&mut ed, K::Down(B::Left), (sep.x, sep.y + 2), none);
         assert_eq!((side(&ed), head(&ed, source), head(&ed, preview)), (Side::Source, s0, p0));
+        ed.check_invariants();
+        // A wheel over the separator scrolls the focused pane, never the other.
+        let (st, pt) = (top(&ed, source), top(&ed, preview));
+        mouse(&mut ed, K::ScrollDown, (sep.x, sep.y + 2), none);
+        ed.check_invariants();
+        assert_ne!(top(&ed, source), st);
+        assert_eq!(top(&ed, preview), pt);
+        mouse(&mut ed, K::ScrollUp, (sep.x, sep.y + 2), none);
+        ed.check_invariants();
+        assert_eq!((top(&ed, source), top(&ed, preview)), (st, pt));
 
         // (c) A drag from the source pane into the preview pane stays in the source.
         let (_, prev_rect) = ed.focused_group().aside.unwrap();
@@ -1431,7 +1453,7 @@ mod tests {
         assert_eq!(side(&ed), Side::Source);
         assert_eq!(head(&ed, preview), p0);
         let sb = &ed.buffers[ed.index_of_id(source).unwrap()];
-        assert!(sb.view.sel().head <= sb.rope().line_to_char(0) + "para 0".len());
+        assert_eq!(sb.view.sel().head, sb.rope().line_to_char(0) + "para 0".len());
 
         // A press in the preview's text maps with the preview's rect.
         draw(&mut ed, 200, 20, false);
@@ -1461,6 +1483,32 @@ mod tests {
         assert_eq!(top(&ed, source), st);
         assert_ne!(top(&ed, preview), pt);
         ed.check_invariants();
+    }
+
+    #[test]
+    fn a_stale_aside_takes_no_pointer_event() {
+        use super::super::preview::MarkdownMode as M;
+        use crate::editor::fold::tests::editor::mouse;
+        use crossterm::event::{KeyModifiers, MouseEventKind as K};
+        let none = KeyModifiers::NONE;
+        let mut ed = Editor::new(&Config::default());
+        let text: String = (0..60).map(|i| format!("para {i}\n\n")).collect();
+        open(&mut ed, "a.md", &text);
+        let (_, a_prev) = face(&mut ed, M::Split);
+        open(&mut ed, "c.md", &text);
+        let (c_src, c_prev) = face(&mut ed, M::Split);
+        draw(&mut ed, 200, 20, false);
+        let (id, r) = ed.focused_group().aside.unwrap();
+        assert_eq!(id, c_prev);
+        // Switch to the other faced tab with no redraw in between.
+        ed.focused_group_mut().active = Some(0);
+        ed.check_invariants();
+        let top = |ed: &Editor, id| ed.buffers[ed.index_of_id(id).unwrap()].view.top();
+        let tops = (top(&ed, c_src), top(&ed, c_prev), top(&ed, a_prev));
+        mouse(&mut ed, K::ScrollDown, (r.x + 1, r.y + 1), none);
+        ed.check_invariants();
+        assert_eq!((top(&ed, c_src), top(&ed, c_prev), top(&ed, a_prev)), tops);
+        assert!(ed.focused_group().aside_pane().is_none());
     }
 
     #[test]
