@@ -938,6 +938,9 @@ mod tests {
         std::fs::write(root.join("notes/a#b.md"), "x").unwrap();
         load(&mut app, "notes/README.md", "# R\n");
         let source = active_id(&app);
+        std::fs::create_dir_all(root.join("other")).unwrap();
+        load(&mut app, "other/x.md", "# X\n");
+        assert_ne!(active_id(&app), source);
         assert!(matches!(app.resolve_link(source, "docs/a%20b.md#x"), LinkAction::Open(p) if p == root.join("notes/docs/a b.md")));
         assert!(matches!(app.resolve_link(source, "a%23b.md"), LinkAction::Open(p) if p == root.join("notes/a#b.md")));
         app.apply_effects(vec![Effect::MarkdownLink { source, target: "docs/a%20b.md".into() }]);
