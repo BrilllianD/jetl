@@ -2179,6 +2179,7 @@ impl Editor {
         // A Split tab: separator between the panes, the focused side drawn
         // by the pipeline below in its pane, the other one plain.
         let mut aside = None;
+        let mut sync = None;
         let mut area = area;
         let face = group.views.get(group.active.unwrap_or(usize::MAX)).and_then(|v| v.md.clone().map(|f| (v.id, f)));
         if let Some((tab, f)) = face
@@ -2194,8 +2195,12 @@ impl Editor {
                 preview::Side::Source => (src, prev, f.preview),
                 preview::Side::Preview => (prev, src, tab),
             };
+            sync = self.scroll_sync_start(tab, &f);
             if f.side == preview::Side::Preview {
                 self.render_aside(frame, gi, other_id, other, follow, theme);
+                if let Some(s) = &sync {
+                    self.scroll_sync_follow(s);
+                }
             } else {
                 aside = Some((other_id, other));
             }
@@ -2274,8 +2279,16 @@ impl Editor {
         {
             frame.set_cursor_position((x, y));
         }
+        if let Some(s) = &sync
+            && aside.is_some()
+        {
+            self.scroll_sync_follow(s);
+        }
         if let Some((id, pane)) = aside {
             self.render_aside(frame, gi, id, pane, follow, theme);
+        }
+        if let Some(s) = &sync {
+            self.scroll_sync_end(gi, s);
         }
     }
 

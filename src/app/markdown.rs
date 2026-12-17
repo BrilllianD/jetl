@@ -658,4 +658,57 @@ mod tests {
         assert!(app.editor.index_of_id(src).is_some());
         let _ = std::fs::remove_dir_all(dir);
     }
+
+    fn caret_at(app: &mut App, line: usize) {
+        let b = app.editor.active_buffer_mut().unwrap();
+        let at = b.rope().line_to_char(line);
+        b.view.sels = Selections::single(Selection::point(at));
+    }
+
+    #[tokio::test]
+    async fn split_sync_maps_the_preview_on_the_first_frame() {
+        let (mut app, dir) = test_app("md-sync-first");
+        let src = fenced();
+        load(&mut app, "README.md", &src);
+        caret_at(&mut app, 50);
+        app.editor.active_buffer_mut().unwrap().view.scroll_line = 40;
+        app.set_markdown_mode(MarkdownMode::Split);
+        draw(&mut app, 100, 30);
+        app.editor.check_invariants();
+        let p = face(&app).unwrap().preview;
+        let marks = &buf(&app, p).preview.as_ref().unwrap().marks;
+        let want = marks.preview_line(40);
+        assert_ne!(want, 40, "the map is not the identity");
+        assert_eq!(buf(&app, p).view.scroll_line, want);
+        assert_eq!(buf(&app, src_id(&app)).view.scroll_line, 40);
+        assert_eq!(face(&app).unwrap().synced, Some((40, want)));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn split_sync_skips_a_stale_preview() {
+        let (mut app, dir) = test_app("md-sync-stale");
+        load(&mut app, "README.md", &fenced());
+        caret_at(&mut app, 50);
+        app.editor.active_buffer_mut().unwrap().view.scroll_line = 40;
+        app.set_markdown_mode(MarkdownMode::Split);
+        draw(&mut app, 100, 30);
+        let p = face(&app).unwrap().preview;
+        let before = buf(&app, p).view.scroll_line;
+        let stale = buf(&app, p).preview.as_ref().unwrap().marks.clone();
+        caret_at(&mut app, 2);
+        app.perform(Action::Editor(EditorAction::InsertText("x\n".into())));
+        caret_at(&mut app, 55);
+        app.editor.active_buffer_mut().unwrap().view.scroll_line = 51;
+        let fresh = crate::ui::markdown::render(&app.editor.active_buffer().unwrap().text(), &app.theme).marks;
+        assert_ne!(stale.preview_line(51), fresh.preview_line(51));
+        draw(&mut app, 100, 30);
+        assert_eq!(buf(&app, p).view.scroll_line, before, "a stale preview is left alone");
+        app.markdown_preview_tick();
+        draw(&mut app, 100, 30);
+        app.editor.check_invariants();
+        assert_eq!(buf(&app, p).view.scroll_line, fresh.preview_line(51));
+        assert_eq!(buf(&app, src_id(&app)).view.scroll_line, 51);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

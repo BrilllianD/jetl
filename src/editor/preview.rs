@@ -210,6 +210,68 @@ impl Editor {
     }
 }
 
+/// One frame's scroll sync of a drawn Split tab (C11).
+pub(super) struct ScrollSync {
+    source: BufferId,
+    preview: BufferId,
+    expect: Option<usize>,
+}
+
+/// Move the top of `b` to `line` and pin its follow key, so the render does
+/// not scroll it back to its caret.
+fn pin_top(b: &mut Buffer, line: usize) {
+    use super::rows::Row;
+    let (w, h) = b.view.follow_key.map_or((0, 0), |k| (k.2, k.3));
+    b.view.set_top(Row::line(line.min(b.len_lines() - 1)));
+    b.view.follow_key = Some((b.view.sel().head, b.version(), w, h));
+}
+
+impl Editor {
+    /// Before either pane of a Split tab is drawn: when the preview moved
+    /// since the last sync and the source did not, the source follows it.
+    /// None (nothing written) when the preview is stale.
+    pub(super) fn scroll_sync_start(&mut self, source: BufferId, face: &MdFace) -> Option<ScrollSync> {
+        let si = self.index_of_id(source)?;
+        let pi = self.index_of_id(face.preview)?;
+        let p = self.buffers[pi].preview.as_ref().filter(|p| p.version == self.buffers[si].version())?;
+        let (st, pt) = (self.buffers[si].view.scroll_line, self.buffers[pi].view.scroll_line);
+        let expect = match face.synced {
+            None => None,
+            Some((ss, ps)) if st == ss && pt != ps => {
+                let line = p.marks.source_line(pt);
+                let b = &mut self.buffers[si];
+                pin_top(b, line);
+                Some(b.view.scroll_line)
+            }
+            Some((ss, _)) => Some(ss),
+        };
+        Some(ScrollSync { source, preview: face.preview, expect })
+    }
+
+    /// After the source is drawn: a source whose top moved moves the preview.
+    pub(super) fn scroll_sync_follow(&mut self, s: &ScrollSync) {
+        let (Some(si), Some(pi)) = (self.index_of_id(s.source), self.index_of_id(s.preview)) else { return };
+        let st = self.buffers[si].view.scroll_line;
+        if s.expect == Some(st) {
+            return;
+        }
+        let Some(line) = self.buffers[pi].preview.as_ref().map(|p| p.marks.preview_line(st)) else { return };
+        pin_top(&mut self.buffers[pi], line);
+    }
+
+    /// After both panes are drawn: remember both tops.
+    pub(super) fn scroll_sync_end(&mut self, gi: usize, s: &ScrollSync) {
+        let (Some(si), Some(pi)) = (self.index_of_id(s.source), self.index_of_id(s.preview)) else { return };
+        let tops = (self.buffers[si].view.scroll_line, self.buffers[pi].view.scroll_line);
+        let g = &mut self.groups[gi];
+        if let Some(f) = g.active.and_then(|a| g.views.get_mut(a)).and_then(|v| v.md.as_mut())
+            && f.preview == s.preview
+        {
+            f.synced = Some(tops);
+        }
+    }
+}
+
 impl Buffer {
     /// Replace a preview's text, keeping its first visible line and caret
     /// line. The edit is not undoable and leaves the buffer clean. Shared
