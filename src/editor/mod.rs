@@ -1642,7 +1642,8 @@ impl Editor {
             | E::PipeSelection
             | E::CompareWithClipboard
             | E::CompareWithFile
-            | E::MarkdownPreview => {}
+            | E::MarkdownPreview
+            | E::MarkdownToggleView => {}
             // Only a diff tab handles these (`diff_tab_action`).
             E::DiffNextFile | E::DiffPrevFile => return false,
             // `App::perform` takes the keyboard macro actions (`app/macros.rs`).

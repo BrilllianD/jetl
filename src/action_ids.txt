@@ -567,3 +567,4 @@ palette.toggle_item
 mode.normal
 mode.insert
 mode.visual
+markdown.toggle_view

@@ -1,4 +1,4 @@
-//! The `markdown.preview` action and the tick that keeps previews current.
+//! The Markdown mode actions and the tick that keeps previews current.
 
 use super::*;
 use crate::editor::preview::MarkdownMode;
@@ -13,6 +13,13 @@ impl App {
     /// to Source and closes the preview.
     pub(super) fn markdown_preview(&mut self) {
         let to = if self.markdown_mode() == MarkdownMode::Split { MarkdownMode::Source } else { MarkdownMode::Split };
+        self.set_markdown_mode(to);
+    }
+
+    /// `markdown.toggle_view`: Source or Split becomes Preview; Preview goes
+    /// back to Source.
+    pub(super) fn markdown_toggle_view(&mut self) {
+        let to = if self.markdown_mode() == MarkdownMode::Preview { MarkdownMode::Source } else { MarkdownMode::Preview };
         self.set_markdown_mode(to);
     }
 
@@ -201,6 +208,53 @@ mod tests {
         let f = face(&app).unwrap();
         assert_eq!((f.mode, f.preview), (MarkdownMode::Split, p));
         assert_eq!(toasts(&app), toasted);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn toggle(app: &mut App) {
+        app.perform(Action::Editor(EditorAction::MarkdownToggleView));
+    }
+
+    #[tokio::test]
+    async fn toggle_view_cycles() {
+        let (mut app, dir) = test_app("md-toggle");
+        load(&mut app, "README.md", &fenced());
+        let count = app.editor.buffers.len();
+        let toasted = toasts(&app);
+        toggle(&mut app);
+        app.editor.check_invariants();
+        assert_eq!(face(&app).unwrap().mode, MarkdownMode::Preview);
+        assert!(app.editor.tab_names()[0].ends_with(" · Preview"), "{:?}", app.editor.tab_names());
+        toggle(&mut app);
+        app.editor.check_invariants();
+        assert!(face(&app).is_none());
+        assert_eq!(app.editor.buffers.len(), count);
+        app.set_markdown_mode(MarkdownMode::Split);
+        let p = face(&app).unwrap().preview;
+        toggle(&mut app);
+        app.editor.check_invariants();
+        let f = face(&app).unwrap();
+        assert_eq!((f.mode, f.preview), (MarkdownMode::Preview, p));
+        toggle(&mut app);
+        app.editor.check_invariants();
+        assert!(face(&app).is_none());
+        assert_eq!(toasts(&app), toasted);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn alt_shift_o_toggles_and_needs_markdown() {
+        use crate::config::keymap::{default_keymap, parse_chord};
+        let km = default_keymap();
+        let bound = km.table("editor").unwrap().bindings.get(&parse_chord("alt-shift-o").unwrap());
+        assert_eq!(bound, Some(&Action::Editor(EditorAction::MarkdownToggleView)));
+        let (mut app, dir) = test_app("md-toggle-hint");
+        load(&mut app, "main.rs", "fn main() {}\n");
+        let count = app.editor.buffers.len();
+        toggle(&mut app);
+        assert!(face(&app).is_none());
+        assert_eq!(app.editor.buffers.len(), count);
+        assert!(toasts(&app).iter().any(|t| t == NEEDS_MARKDOWN), "{:?}", toasts(&app));
         let _ = std::fs::remove_dir_all(dir);
     }
 

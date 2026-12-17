@@ -1310,6 +1310,11 @@ impl App {
                 self.markdown_preview();
                 return;
             }
+            Action::Editor(EditorAction::MarkdownToggleView) => {
+                drop(cx);
+                self.markdown_toggle_view();
+                return;
+            }
             // Group commands take the keyboard to the editor, as in JetBrains.
             Action::Editor(
                 a @ (EditorAction::SplitRight

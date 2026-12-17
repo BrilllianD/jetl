@@ -387,8 +387,9 @@
 "ctrl-alt-h" = "lsp.call_hierarchy"
 "ctrl-alt-shift-h" = "lsp.type_hierarchy"
 "esc" = "editor.escape"
-# Markdown preview of the active .md file.
+# Markdown: Split (Alt+Shift+V) and Source / Preview (Alt+Shift+O) of the active .md file.
 "alt-shift-v" = "markdown.preview"
+"alt-shift-o" = "markdown.toggle_view"
 
 # The conflict resolver (Git > Resolve Conflicts) while it is open.
 # JetBrains: F7/Shift+F7 step through the changes; Alt+Shift+Left/Right take
