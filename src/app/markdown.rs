@@ -49,10 +49,18 @@ fn percent_decode(s: &str) -> String {
 
 impl App {
     /// `markdown.preview`: Source or Preview becomes Split; Split goes back
-    /// to Source and closes the preview.
+    /// to Source and closes the preview. A Preview whose source is no longer
+    /// Markdown (Save As) goes back to Source too.
     pub(super) fn markdown_preview(&mut self) {
-        let to = if self.markdown_mode() == MarkdownMode::Split { MarkdownMode::Source } else { MarkdownMode::Split };
-        self.set_markdown_mode(to);
+        let mode = self.markdown_mode();
+        let leave = mode == MarkdownMode::Split || (mode == MarkdownMode::Preview && !self.focused_tab_is_markdown());
+        self.set_markdown_mode(if leave { MarkdownMode::Source } else { MarkdownMode::Split });
+    }
+
+    /// Whether the focused group's shown tab is a Markdown file.
+    fn focused_tab_is_markdown(&self) -> bool {
+        let Some(src) = self.editor.focused_group().tab_id() else { return false };
+        self.editor.index_of_id(src).is_some_and(|i| crate::editor::preview::is_markdown(&self.editor.buffers[i]))
     }
 
     /// `markdown.toggle_view`: Source or Split becomes Preview; Preview goes
@@ -103,6 +111,10 @@ impl App {
             return;
         }
         let face = self.editor.focused_group().views[slot].md.clone();
+        if face.as_ref().is_some_and(|f| f.mode == MarkdownMode::Preview) {
+            // A source edited since the last tick must not map through stale marks.
+            self.editor.refresh_markdown_previews(&self.theme);
+        }
         if let Some(f) = face.as_ref().filter(|f| f.mode == MarkdownMode::Preview)
             && let Some(pi) = self.editor.index_of_id(f.preview)
             && let Some(p) = self.editor.buffers[pi].preview.as_ref()
@@ -655,6 +667,52 @@ mod tests {
         assert!(face(&app).is_none());
         assert!(app.editor.index_of_id(p).is_none());
         assert_eq!(app.editor.buffers.len(), count);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn alt_shift_v_on_a_preview_saved_as_text_returns_to_source() {
+        let (mut app, dir) = test_app("md-v-saveas");
+        load(&mut app, "README.md", "# Title\n");
+        let (src, count) = (src_id(&app), app.editor.buffers.len());
+        app.set_markdown_mode(MarkdownMode::Preview);
+        app.editor.check_invariants();
+        let p = face(&app).unwrap().preview;
+        let b = buf_mut(&mut app, src);
+        b.path = Some(dir.join("x.txt"));
+        b.syntax = None;
+        b.detected_language = None;
+        assert!(!crate::editor::preview::is_markdown(b));
+        app.perform(Action::Editor(EditorAction::MarkdownPreview));
+        app.editor.check_invariants();
+        assert!(face(&app).is_none());
+        assert!(app.editor.index_of_id(p).is_none());
+        assert_eq!(app.editor.buffers.len(), count);
+        assert!(!toasts(&app).iter().any(|t| t == NEEDS_MARKDOWN), "{:?}", toasts(&app));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn leaving_preview_maps_through_a_fresh_render_after_a_line_insert() {
+        let (mut app, dir) = test_app("md-fresh-marks");
+        load(&mut app, "README.md", &fenced());
+        let src = src_id(&app);
+        app.set_markdown_mode(MarkdownMode::Split);
+        draw(&mut app, 80, 10);
+        let at = buf(&app, src).rope().line_to_char(0);
+        app.editor.active_buffer_mut().unwrap().view.sels = Selections::single(Selection::point(at));
+        app.perform(Action::Editor(EditorAction::InsertText("new\n\nmore\n\n".into())));
+        app.set_markdown_mode(MarkdownMode::Preview);
+        let p = face(&app).unwrap().preview;
+        assert_ne!(buf(&app, p).preview.as_ref().unwrap().version, buf(&app, src).version());
+        buf_mut(&mut app, p).view.scroll_line = 40;
+        let stale = buf(&app, p).preview.as_ref().unwrap().marks.source_line(40);
+        let fresh = crate::ui::markdown::render(&buf(&app, src).text(), &app.theme).marks.source_line(40);
+        assert_ne!(stale, fresh);
+        app.set_markdown_mode(MarkdownMode::Source);
+        app.editor.check_invariants();
+        draw(&mut app, 80, 10);
+        assert_eq!(buf(&app, src).view.scroll_line, fresh);
         let _ = std::fs::remove_dir_all(dir);
     }
 
