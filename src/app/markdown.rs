@@ -711,4 +711,80 @@ mod tests {
         assert_eq!(buf(&app, src_id(&app)).view.scroll_line, 51);
         let _ = std::fs::remove_dir_all(dir);
     }
+
+    fn draw_ui(app: &mut App) {
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
+        term.draw(|f| crate::ui::render(app, f)).unwrap();
+    }
+
+    fn mouse(app: &mut App, kind: crossterm::event::MouseEventKind, at: ratatui::layout::Rect) {
+        app.handle_mouse(crossterm::event::MouseEvent { kind, column: at.x + 1, row: at.y + at.height / 2, modifiers: KeyModifiers::NONE });
+    }
+
+    fn tops(app: &App) -> (usize, usize) {
+        let f = face(app).unwrap();
+        (buf(app, src_id(app)).view.scroll_line, buf(app, f.preview).view.scroll_line)
+    }
+
+    #[tokio::test]
+    async fn key_check_split_scroll_sync() {
+        use crossterm::event::{MouseButton, MouseEventKind};
+        let (mut app, dir) = test_app("md-sync-key");
+        load(&mut app, "README.md", &fenced());
+        caret_at(&mut app, 50);
+        app.editor.active_buffer_mut().unwrap().view.scroll_line = 40;
+        app.set_markdown_mode(MarkdownMode::Split);
+        draw_ui(&mut app);
+        let src = src_id(&app);
+        let p = face(&app).unwrap().preview;
+        let marks = buf(&app, p).preview.as_ref().unwrap().marks.clone();
+        assert_ne!(marks.preview_line(40), 40, "the map is not the identity");
+        assert_eq!(tops(&app), (40, marks.preview_line(40)));
+
+        // Wheel the preview (the aside): it keeps its top and the source follows.
+        let aside = app.editor.focused_group().aside_pane().unwrap();
+        assert_eq!(aside.0, p);
+        mouse(&mut app, MouseEventKind::ScrollDown, aside.1);
+        let q = buf(&app, p).view.scroll_line;
+        assert_ne!(q, marks.preview_line(40));
+        draw_ui(&mut app);
+        assert_eq!(tops(&app), (marks.source_line(q), q));
+        let settled = tops(&app);
+
+        // No input: nothing moves.
+        draw_ui(&mut app);
+        draw_ui(&mut app);
+        assert_eq!(tops(&app), settled);
+
+        // The other direction: focus the preview, so the source becomes the aside.
+        let aside = app.editor.focused_group().aside_pane().unwrap();
+        mouse(&mut app, MouseEventKind::Down(MouseButton::Left), aside.1);
+        mouse(&mut app, MouseEventKind::Up(MouseButton::Left), aside.1);
+        assert_eq!(face(&app).unwrap().side, crate::editor::preview::Side::Preview);
+        draw_ui(&mut app);
+        let aside = app.editor.focused_group().aside_pane().unwrap();
+        assert_eq!(aside.0, src);
+        mouse(&mut app, MouseEventKind::ScrollDown, aside.1);
+        let t = buf(&app, src).view.scroll_line;
+        assert_ne!(t, settled.0);
+        draw_ui(&mut app);
+        assert_eq!(tops(&app), (t, marks.preview_line(t)));
+
+        // Back to the source side, then an edit on screen keeps both tops.
+        let aside = app.editor.focused_group().aside_pane().unwrap();
+        mouse(&mut app, MouseEventKind::Down(MouseButton::Left), aside.1);
+        mouse(&mut app, MouseEventKind::Up(MouseButton::Left), aside.1);
+        draw_ui(&mut app);
+        assert_eq!(face(&app).unwrap().side, crate::editor::preview::Side::Source);
+        let before = tops(&app);
+        caret_at(&mut app, before.0 + 3);
+        app.perform(Action::Editor(EditorAction::InsertText("new ".into())));
+        draw_ui(&mut app);
+        app.markdown_preview_tick();
+        draw_ui(&mut app);
+        app.editor.check_invariants();
+        assert_eq!(tops(&app), before);
+        assert_eq!(buf(&app, p).preview.as_ref().unwrap().version, buf(&app, src).version());
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }
